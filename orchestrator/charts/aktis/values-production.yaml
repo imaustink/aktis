@@ -1,5 +1,5 @@
 # values-production.yaml — aktis system chart on the homelab
-# cluster (namespace controller-agent). Consumed automatically by
+# cluster (namespace aktis). Consumed automatically by
 # .github/workflows/deploy.yml on every push to main; formerly lived as
 # values-agent-controller.yaml in the private imaustink/homelab repo and was
 # fetched cross-repo via a GitHub App token on every deploy -- moved here to
@@ -13,7 +13,7 @@
 #
 #   helm dependency update orchestrator/charts/aktis/charts/agent-orchestrator
 #   helm dependency update orchestrator/charts/aktis
-#   helm install agent-controller orchestrator/charts/aktis -n controller-agent \
+#   helm install agent-controller orchestrator/charts/aktis -n aktis \
 #     -f orchestrator/charts/aktis/values-production.yaml
 #
 # Must be installed BEFORE the community-components chart (its Tool/Skill/Agent
@@ -50,7 +50,7 @@ agent-orchestrator:
   # signature error.
   #
   # Create/update with:
-  #   kubectl create secret generic agent-orchestrator-secrets -n controller-agent \
+  #   kubectl create secret generic agent-orchestrator-secrets -n aktis \
   #     --from-literal=OPENAI_API_KEY=sk-... \
   #     --from-literal=AGENT_CALLBACK_SECRET=<random-string> \
   #     --from-literal=IDENTITY_LINK_GATEWAY_TOKEN=<same value as
@@ -59,7 +59,7 @@ agent-orchestrator:
   #       integration-gateway-secrets' GATEWAY_SENDER_ASSERTION_SECRET below> \
   #     --from-literal=AGENT_TEMPORAL_ENGINE_TOKEN=<the token keyed in
   #       temporal-engine-static-identities, see temporal-engine.gateway.identity>
-  #   # (or `kubectl edit secret agent-orchestrator-secrets -n controller-agent`
+  #   # (or `kubectl edit secret agent-orchestrator-secrets -n aktis`
   #   # / patch it if the Secret already exists)
   secrets:
     existingSecret: agent-orchestrator-secrets
@@ -121,6 +121,8 @@ agent-orchestrator:
     # The Custom API "resource" provisioned in Pocket ID -- see
     # provision-agent-orchestrator.sh. integration-gateway requests this as
     # the client_credentials `resource` param.
+    # Only an identifier, not an address: it keeps the old namespace name
+    # (the stack moved to `aktis`); changing it means changing Pocket ID too.
     oidcAudience: "https://agent-orchestrator.controller-agent.svc.cluster.local"
     oidcRolesClaim: scp
     # JSON map of bearer token -> {subject, roles}, sourced from a Secret
@@ -230,7 +232,7 @@ temporal-engine:
   # Same NATS as core-controller.nats.agentUrl above. Without it the worker
   # cannot drive claude-code-swe-agent at all.
   nats:
-    url: "nats://agent-controller-nats.controller-agent.svc.cluster.local:4222"
+    url: "nats://agent-controller-nats.aktis.svc.cluster.local:4222"
 
   # Per-user credentials (docs/adr/0022/0027/0030), mirroring
   # agent-orchestrator.identityLink above. Unset, the worker falls back to an
@@ -264,9 +266,9 @@ temporal-engine:
     #
     # Create both halves with the same token:
     #   TOKEN="$(openssl rand -hex 32)"
-    #   kubectl create secret generic temporal-engine-static-identities -n controller-agent \
+    #   kubectl create secret generic temporal-engine-static-identities -n aktis \
     #     --from-literal=AGENT_STATIC_IDENTITIES="{\"$TOKEN\": {\"subject\": \"agent-orchestrator\", \"roles\": [\"reader\", \"writer\"]}}"
-    #   kubectl patch secret agent-orchestrator-secrets -n controller-agent \
+    #   kubectl patch secret agent-orchestrator-secrets -n aktis \
     #     --type merge -p "{\"stringData\": {\"AGENT_TEMPORAL_ENGINE_TOKEN\": \"$TOKEN\"}}"
     identity:
       staticIdentitiesExistingSecret: temporal-engine-static-identities
@@ -296,7 +298,7 @@ core-controller:
   # launches -- get it wrong and every delegated agent (opencode-swe-agent)
   # crashes on startup trying to reach NATS.
   nats:
-    agentUrl: "nats://agent-controller-nats.controller-agent.svc.cluster.local:4222"
+    agentUrl: "nats://agent-controller-nats.aktis.svc.cluster.local:4222"
 
   imagePullSecrets:
     - name: docker-registry-credentials
@@ -396,6 +398,7 @@ integration-gateway:
     enabled: true
     tokenEndpoint: "https://pocket-id.kurpuis.com/api/oidc/token"
     clientId: "integration-gateway"
+    # Must equal agentOrchestrator oidcAudience above (an identifier).
     resource: "https://agent-orchestrator.controller-agent.svc.cluster.local"
 
   # Bring-your-own secret: GITHUB_WEBHOOK_SECRET,
@@ -431,7 +434,7 @@ integration-gateway:
   # (CreateContainerConfigError, missing Secret keys).
   #
   # Create/update with:
-  #   kubectl create secret generic integration-gateway-secrets -n controller-agent \
+  #   kubectl create secret generic integration-gateway-secrets -n aktis \
   #     --from-literal=GITHUB_WEBHOOK_SECRET="$(openssl rand -hex 32)" \
   #     --from-literal=GATEWAY_ORCHESTRATOR_OIDC_CLIENT_SECRET=<Pocket ID client_secret> \
   #     --from-literal=GITHUB_TOKEN=github_pat_... \
@@ -440,7 +443,7 @@ integration-gateway:
   #     --from-literal=IDENTITY_LINK_STATE_SECRET="$(openssl rand -base64 32)" \
   #     --from-literal=GITHUB_APP_CLIENT_SECRET=<from the GitHub App's settings page> \
   #     --from-literal=GATEWAY_SENDER_ASSERTION_SECRET="$(openssl rand -hex 32)"
-  #   # (or `kubectl edit secret integration-gateway-secrets -n controller-agent`
+  #   # (or `kubectl edit secret integration-gateway-secrets -n aktis`
   #   # if it already exists -- just add/replace the relevant keys)
   secrets:
     existingSecret: integration-gateway-secrets
@@ -541,9 +544,9 @@ openwebui:
   # (CompositeIdentityResolver's static fallback -- see that comment).
   # Must be the same value as that Secret's one token entry. Create with:
   #   kubectl create secret generic agent-orchestrator-openwebui-static-identity \
-  #     -n controller-agent \
+  #     -n aktis \
   #     --from-literal=AGENT_STATIC_IDENTITIES='{"<token>": {"subject": "openwebui", "roles": ["reader", "writer"]}}'
-  #   kubectl create secret generic openwebui-openai-api-key -n controller-agent \
+  #   kubectl create secret generic openwebui-openai-api-key -n aktis \
   #     --from-literal=openai-api-key=<same token>
   #
   # GOTCHA (cost real debugging time): Open WebUI persists this Connection's
@@ -597,7 +600,7 @@ openwebui:
   # values-production.yaml's git history). If re-enabled, the client-secret
   # Secret and Google Cloud Console redirect URI are still:
   #   kubectl create secret generic controller-agent-openwebui-google-oauth \
-  #     -n controller-agent --from-literal=client-secret=<GOOGLE_CLIENT_SECRET>
+  #     -n aktis --from-literal=client-secret=<GOOGLE_CLIENT_SECRET>
   #   https://chat.kurpuis.com/oauth/google/login/callback
   #
   # Pocket ID OIDC SSO: real per-user login, roles managed via Pocket ID
@@ -606,7 +609,7 @@ openwebui:
   # imaustink/homelab) -- NOT the same Pocket ID client integration-gateway
   # uses (that one's client_credentials-only, no login flow). Create the
   # client-secret Secret first:
-  #   kubectl create secret generic openwebui-pocket-id-oauth -n controller-agent \
+  #   kubectl create secret generic openwebui-pocket-id-oauth -n aktis \
   #     --from-literal=client-secret=<POCKET_ID_CLIENT_SECRET>
   # Callback URLs registered on the Pocket ID client must include both
   # https://chat.kurpuis.com/oauth/oidc/callback (what this Open WebUI
@@ -720,7 +723,7 @@ nats:
 # Hand-authored SearXNG instance (chart templates/searxng.yaml, not a Helm
 # subchart) backing community-components' web-search Tool. ClusterIP only,
 # no Ingress. Requires the searxng-secrets Secret to already exist:
-#   kubectl create secret generic searxng-secrets -n controller-agent \
+#   kubectl create secret generic searxng-secrets -n aktis \
 #     --from-literal=secret-key="$(openssl rand -hex 32)"
 searxng:
   enabled: true
