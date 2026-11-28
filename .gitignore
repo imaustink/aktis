@@ -29,9 +29,14 @@ go.work.sum
 
 # Fetched Helm chart dependencies (run `helm dependency build` to refetch);
 # Chart.lock IS committed to pin versions, the downloaded .tgz artifacts are not.
-# Recursive so the umbrella chart's nested subchart deps are covered too
-# (e.g. orchestrator/charts/aktis/charts/agent-orchestrator/charts/qdrant-*.tgz).
+# Recursive so the umbrella chart's nested subchart deps are covered too.
 orchestrator/charts/**/charts/*.tgz
+# Except the agent-orchestrator subchart's Qdrant, which IS committed: Argo CD
+# (production, homelab) runs `helm dependency build` on the umbrella chart only,
+# and Helm doesn't recurse into a local subchart's own dependencies. Bump it
+# together with that subchart's Chart.yaml/Chart.lock
+# (`helm dependency update orchestrator/charts/aktis/charts/agent-orchestrator`).
+!orchestrator/charts/aktis/charts/agent-orchestrator/charts/qdrant-*.tgz
 
 # Generated copy of the CRDs from orchestrator/controllers/core-controller/config/crd/bases/
 # (run `make manifests` there, or `make sync-crds` to just refresh the copy,

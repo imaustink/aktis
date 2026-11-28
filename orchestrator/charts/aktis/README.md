@@ -63,11 +63,25 @@ helm dependency update orchestrator/charts/aktis/charts/agent-orchestrator   # q
 helm dependency update orchestrator/charts/aktis                             # open-webui, nats
 ```
 
+> The Qdrant archive (`charts/agent-orchestrator/charts/qdrant-*.tgz`) is
+> committed so Argo CD can render the chart; the other fetched archives aren't.
+>
 > `helm dependency update` also writes redundant local subchart `.tgz` files
 > next to the unpacked subchart dirs. These are harmless (gitignored, and Helm
 > dedupes dir-vs-tgz at render time) — leave them or delete them, either works.
 > Prefer `helm dependency build` (with `helm repo add open-webui
 > https://helm.openwebui.com/` once) if you want to avoid touching the lock.
+
+## Production
+
+The homelab runs this chart through Argo CD, not `helm install`
+(imaustink/homelab, `kubernetes/argocd/apps/aktis.yaml`): it renders the chart
+at this repo's `production` branch with `values-production.yaml`, as release
+`agent-controller` in namespace `aktis`, with the platform images tagged
+`:<that commit>`. `.github/workflows/release.yml` moves `production` once
+every platform image has that tag (`scripts/release-tag-images.sh`). The
+core-controller CRDs come from `orchestrator/controllers/core-controller/
+config/crd/bases` (Argo CD app `aktis-crds`), not this chart's `crds/`.
 
 ## Install
 

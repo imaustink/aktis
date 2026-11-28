@@ -5,10 +5,10 @@ name: CI
 # Split into one job per toolchain so a failure points straight at the thing
 # that broke (Node build vs. a Go module vs. the controller) instead of one
 # opaque red X, and so the jobs run in parallel. All jobs run on
-# GitHub-hosted `ubuntu-latest` runners -- never the self-hosted
-# `arc-runner-set-agent-controller` used by release.yml -- because a PR (fork
-# PRs included) is untrusted content that must not reach the internal
-# cluster/registry. See release.yml and validate-crds.yml for the same split.
+# GitHub-hosted `ubuntu-latest` runners, because a PR (fork PRs included) is
+# untrusted content. Nothing in this repo's CI reaches the cluster: production
+# is deployed by the homelab's Argo CD from the `production` branch that
+# release.yml moves.
 
 on:
   pull_request:

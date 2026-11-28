@@ -180,10 +180,10 @@ claudeCodeSweAgent:
   # Claude Code Remote Control (claude.ai/code session takeover) for
   # ai-triage runs, replacing the old session-page link in the triage
   # comment. Also requires: (1) the cluster's Agent CRD to actually have the
-  # initContainers field -- once a manual `kubectl apply` of that CRD, now done
-  # by the deploy job's "Apply CRDs" step on every push
-  # (.github/workflows/release.yml), since `helm upgrade` never updates CRDs on
-  # an existing release. (2) integration-gateway's claudeAuth.enabled=true (see
+  # initContainers field -- once a manual `kubectl apply` of that CRD, now
+  # applied by the homelab's Argo CD app `aktis-crds` from
+  # orchestrator/controllers/core-controller/config/crd/bases on every release
+  # (Helm never updated CRDs on an existing release). (2) integration-gateway's claudeAuth.enabled=true (see
   # orchestrator/charts/aktis/values-production.yaml) so its `mode=login` PTY
   # flow is actually wired up, not just the setup-token one.
   #

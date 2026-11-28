@@ -322,6 +322,8 @@ controller launches them as one-shot Jobs via `ToolRun`/`AgentRun` CRs.
 > [docs/aktis-migration.md](docs/aktis-migration.md) **before** upgrading,
 > or the new release starts with an empty catalog and no linked accounts.
 
+Production (the homelab) runs both charts through Argo CD from this repo's
+`production` branch; see [orchestrator/charts/aktis/README.md](orchestrator/charts/aktis/README.md#production).
 From a local checkout:
 
 ```bash
