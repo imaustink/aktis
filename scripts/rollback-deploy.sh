@@ -37,7 +37,7 @@
 set -uo pipefail
 
 # --- configuration (env-overridable, defaults match the deploy job) ----------
-NAMESPACE="${NAMESPACE:-controller-agent}"
+NAMESPACE="${NAMESPACE:-aktis}"
 # Long-running Deployments restarted by the deploy job's "Rollout restart" step.
 DEPLOYMENTS="${DEPLOYMENTS:-agent-orchestrator core-controller agent-controller-integration-gateway agent-controller-temporal-engine-worker agent-controller-temporal-engine-gateway agent-controller-temporal-engine-catalog-sync}"
 

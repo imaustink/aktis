@@ -1,5 +1,5 @@
 # values-production.yaml — Tool/Skill/Agent catalog on the homelab cluster
-# (namespace controller-agent). Consumed automatically by
+# (namespace aktis). Consumed automatically by
 # .github/workflows/deploy.yml on every push to main; formerly lived as
 # values-community-components.yaml in the private imaustink/homelab repo and
 # was fetched cross-repo via a GitHub App token on every deploy -- moved here
@@ -8,7 +8,7 @@
 # First-time manual install AFTER the aktis chart (its CRs need the CRDs
 # that chart installs):
 #
-#   helm install community-components orchestrator/charts/community-components -n controller-agent \
+#   helm install community-components orchestrator/charts/community-components -n aktis \
 #     -f orchestrator/charts/community-components/values-production.yaml
 
 enabled: true
@@ -80,7 +80,7 @@ recipePublisher:
   mealieBaseUrl: "https://recipes.kurpuis.com"
   ingredientParser: "nlp"
   # Create first:
-  #   kubectl create secret generic recipe-publisher-secrets -n controller-agent \
+  #   kubectl create secret generic recipe-publisher-secrets -n aktis \
   #     --from-literal=MEALIE_API_TOKEN=<token>
   secretName: recipe-publisher-secrets
   secretKey: MEALIE_API_TOKEN
@@ -327,7 +327,7 @@ githubTool:
 # together, same as console's note above.
 #
 # Prerequisite:
-#   kubectl create secret generic ssh-tool-secrets -n controller-agent \
+#   kubectl create secret generic ssh-tool-secrets -n aktis \
 #     --from-file=SSH_PRIVATE_KEY=~/.ssh/id_rsa \
 #     --from-literal=SSH_KNOWN_HOSTS="$(ssh-keyscan -t ed25519 \
 #       166.113.38.187 192.168.1.43 192.168.1.71 \
