@@ -38,10 +38,10 @@ IMAGES=(
 # All tags of one repository (GHCR, anonymous pull token; paginated).
 list_tags() {
   local repo="$1" token url
-  token="$(curl -fsS "https://${REGISTRY}/token?scope=repository:${repo}:pull" | jq -r .token)"
+  token="$(curl -fsS --retry 5 --retry-all-errors "https://${REGISTRY}/token?scope=repository:${repo}:pull" | jq -r .token)"
   url="https://${REGISTRY}/v2/${repo}/tags/list?n=1000"
   while [[ -n "$url" ]]; do
-    curl -fsS -D "$TMP/headers" -H "Authorization: Bearer ${token}" "$url" | jq -r '.tags[]?'
+    curl -fsS --retry 5 --retry-all-errors -D "$TMP/headers" -H "Authorization: Bearer ${token}" "$url" | jq -r '.tags[]?'
     url="$(tr -d '\r' <"$TMP/headers" | awk -F'[<>]' 'tolower($0) ~ /^link:/ {print $2}')"
     if [[ -n "$url" && "$url" != http* ]]; then
       url="https://${REGISTRY}${url}"
@@ -67,7 +67,12 @@ for image in "${IMAGES[@]}"; do
   fi
   echo "▸ ${repo}:${COMMIT} <- :${src}"
   if [[ "${DRY_RUN:-}" != 1 ]]; then
-    docker buildx imagetools create -t "${REGISTRY}/${repo}:${COMMIT}" "${REGISTRY}/${repo}:${src}"
+    # Retried: ghcr.io occasionally drops a request under load.
+    for attempt in 1 2 3 4 5; do
+      docker buildx imagetools create -t "${REGISTRY}/${repo}:${COMMIT}" "${REGISTRY}/${repo}:${src}" && break
+      if (( attempt == 5 )); then exit 1; fi
+      sleep $(( attempt * 10 + RANDOM % 10 ))
+    done
   fi
 done
 echo "✓ every platform image has :${COMMIT}"

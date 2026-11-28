@@ -203,14 +203,48 @@ jobs:
       # just an entry in release-images.json. GITHUB_TOKEN can push because
       # the workflow grants `packages: write`.
       - name: Log in to GHCR
+        # Retried: with dozens of matrix jobs logging in at once, ghcr.io's token
+        # endpoint sometimes drops a request (`Get .../token: EOF`).
         run: |
-          echo "$GITHUB_TOKEN" | docker login ghcr.io \
-            -u "${{ github.actor }}" --password-stdin
+          for attempt in 1 2 3 4 5; do
+            echo "$GITHUB_TOKEN" | docker login ghcr.io \
+              -u "${{ github.actor }}" --password-stdin && exit 0
+            sleep $(( attempt * 10 + RANDOM % 10 ))
+          done
+          exit 1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build & push ${{ matrix.img.image }} (linux/${{ matrix.arch }}) by digest
         id: build
+        # A registry hiccup mid-push fails the step; the retry below runs it
+        # once more (fast: layers come from the registry cache).
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.img.context }}
+          file: ${{ matrix.img.dockerfile }}
+          build-args: ${{ matrix.img.build_args }}
+          platforms: linux/${{ matrix.arch }}
+          # Links each package to this repo on GHCR, so it shows up on the
+          # repo page and can inherit its access settings.
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          # Untagged, by digest: tags are applied to the multi-arch manifest in
+          # `publish-images`, so a single arch never lands under :latest alone.
+          outputs: type=image,name=ghcr.io/imaustink/agent-controller/${{ matrix.img.image }},push-by-digest=true,name-canonical=true,push=true
+          # Registry cache, per image AND arch, in the image's own GHCR package.
+          # Not the GHA cache backend: ~24 images x 2 arches with `mode=max`
+          # (which also caches the npm ci / go mod download / apt-get build
+          # stages) would blow through the repo's 10GB Actions cache and evict
+          # itself every run. `ignore-error` so a cache-export hiccup can never
+          # fail a publish; `image-manifest`/`oci-mediatypes` for GHCR.
+          cache-from: type=registry,ref=ghcr.io/imaustink/agent-controller/${{ matrix.img.image }}:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=ghcr.io/imaustink/agent-controller/${{ matrix.img.image }}:buildcache-${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
+
+      - name: Retry build & push ${{ matrix.img.image }} (linux/${{ matrix.arch }})
+        id: build_retry
+        if: steps.build.outcome == 'failure'
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.img.context }}
@@ -236,7 +270,7 @@ jobs:
       - name: Export digest
         run: |
           mkdir -p "$RUNNER_TEMP/digests"
-          digest="${{ steps.build.outputs.digest }}"
+          digest="${{ steps.build.outputs.digest || steps.build_retry.outputs.digest }}"
           touch "$RUNNER_TEMP/digests/${digest#sha256:}"
 
       # `__` delimiters so one image's pattern can never match another image
@@ -271,9 +305,15 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to GHCR
+        # Retried: with dozens of matrix jobs logging in at once, ghcr.io's token
+        # endpoint sometimes drops a request (`Get .../token: EOF`).
         run: |
-          echo "$GITHUB_TOKEN" | docker login ghcr.io \
-            -u "${{ github.actor }}" --password-stdin
+          for attempt in 1 2 3 4 5; do
+            echo "$GITHUB_TOKEN" | docker login ghcr.io \
+              -u "${{ github.actor }}" --password-stdin && exit 0
+            sleep $(( attempt * 10 + RANDOM % 10 ))
+          done
+          exit 1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -286,11 +326,15 @@ jobs:
           # multi-arch package to this repo (the per-arch label alone isn't).
           refs=()
           for digest in *; do refs+=("$IMAGE@sha256:$digest"); done
-          docker buildx imagetools create \
-            --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            -t "$IMAGE:latest" \
-            -t "$IMAGE:$GITHUB_SHA" \
-            "${refs[@]}"
+          for attempt in 1 2 3 4 5; do
+            docker buildx imagetools create \
+              --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+              -t "$IMAGE:latest" \
+              -t "$IMAGE:$GITHUB_SHA" \
+              "${refs[@]}" && exit 0
+            sleep $(( attempt * 10 + RANDOM % 10 ))
+          done
+          exit 1
 
       - name: Verify both architectures are published
         env:
@@ -480,9 +524,15 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to GHCR
+        # Retried: with dozens of matrix jobs logging in at once, ghcr.io's token
+        # endpoint sometimes drops a request (`Get .../token: EOF`).
         run: |
-          echo "$GITHUB_TOKEN" | docker login ghcr.io \
-            -u "${{ github.actor }}" --password-stdin
+          for attempt in 1 2 3 4 5; do
+            echo "$GITHUB_TOKEN" | docker login ghcr.io \
+              -u "${{ github.actor }}" --password-stdin && exit 0
+            sleep $(( attempt * 10 + RANDOM % 10 ))
+          done
+          exit 1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
