@@ -31,6 +31,11 @@ in, cluster state (text/JSON) out.
 
 ### Secrets: keys and lengths only, never values
 
+**Off by default in the chart:** the ClusterRole grants `secrets` only with
+`kubectlReadonly.readSecrets: true` (community-components values). Without
+it the API server refuses `get`/`describe secret`, whatever the allowlist
+says. The rest of this section applies when it's on.
+
 `secrets` is in the allowed resource-kind list, but only for `get` (default
 table output -- NAME/TYPE/DATA count/AGE, no values) and `describe` (which
 prints each data key with its byte length, e.g. `password: 12 bytes`,

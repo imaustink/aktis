@@ -11,14 +11,21 @@ spec:
     describe, logs, events, or top) to inspect the live state of pods,
     deployments, services, nodes, and related resources for debugging.
     Strictly read-only: RBAC and an in-tool allowlist both block any
-    mutating verb, and Secret values are never returned (only key names and
-    byte lengths, via "get"/"describe").
+    mutating verb.
+    {{- if .Values.kubectlReadonly.readSecrets }}
+    Secret values are never returned (only key names and byte lengths, via
+    "get"/"describe").
+    {{- else }}
+    Secrets can't be read at all.
+    {{- end }}
   input: >-
     A single kubectl command line, everything after "kubectl" (e.g.
     "get pods -n prod", "describe pod my-pod-abc123 -n prod",
     "logs -n prod my-pod-abc123 -c app --tail=200 --previous",
-    "get events -n prod --sort-by=.lastTimestamp",
-    "describe secret my-secret -n prod" to see its keys and byte lengths).
+    "get events -n prod --sort-by=.lastTimestamp"
+    {{- if .Values.kubectlReadonly.readSecrets }},
+    "describe secret my-secret -n prod" to see its keys and byte lengths
+    {{- end }}).
     Only the verbs get/describe/logs/events/top and a fixed set of read-only
     flags are accepted; anything else is rejected before it reaches the
     cluster.

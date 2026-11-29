@@ -8,14 +8,13 @@ allowlist (catalog/tools/kubectl-readonly/src/allowlist.ts) independently enforc
 
 RBAC objects (Roles/RoleBindings/ClusterRoles/ClusterRoleBindings/
 ServiceAccounts' bound tokens), CustomResourceDefinitions, and arbitrary CRs
-are intentionally never granted here. `secrets` IS granted get/list/watch --
-see catalog/tools/kubectl-readonly/README.md's "Secrets: keys and lengths only"
-section for why that's an application-layer (not RBAC-layer) restriction,
-and the trade-off that implies: this ServiceAccount's token, if it ever
-leaked, could read full secret values directly against the API server,
-bypassing this tool's CLI entirely. If that risk isn't acceptable for your
-cluster, drop `secrets` from the rule below and lose the keys/lengths
-debugging feature.
+are intentionally never granted here. `secrets` is granted get/list/watch
+only with kubectlReadonly.readSecrets=true (default false) -- see
+catalog/tools/kubectl-readonly/README.md's "Secrets: keys and lengths only"
+section: hiding the values is an application-layer (not RBAC-layer)
+restriction, so with it on, this ServiceAccount's token, if it ever leaked,
+could read full secret values directly against the API server, bypassing
+this tool's CLI entirely.
 
 If you'd rather scope this to specific namespaces instead of the whole
 cluster, set kubectlReadonly.clusterWide=false and instead create a
@@ -41,7 +40,9 @@ rules:
       - nodes
       - namespaces
       - configmaps
+      {{- if .Values.kubectlReadonly.readSecrets }}
       - secrets
+      {{- end }}
       - persistentvolumes
       - persistentvolumeclaims
       - resourcequotas
