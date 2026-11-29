@@ -661,14 +661,26 @@ openwebui:
     # password account registered under someone else's address could
     # receive their connections.
     #
-    # Blocks password SIGN-IN (and LDAP) only. SIGN-UP is gated by "Enable
-    # New Sign Ups" and the login-form setting, which live in Open WebUI's
-    # database and ignore env after first boot -- an admin must turn sign-ups
-    # off in Admin Settings > General (routers/auths.py, checked at v0.10.2).
+    # ENABLE_PASSWORD_AUTH blocks password SIGN-IN (and LDAP) only. SIGN-UP
+    # (/api/v1/auths/signup) is gated by ENABLE_SIGNUP and ENABLE_LOGIN_FORM,
+    # which are PersistentConfig: read from env on the FIRST boot only, then
+    # Open WebUI's database (config keys ui.enable_signup /
+    # ui.enable_login_form, Admin Settings > General) wins and these env vars
+    # are ignored. They're here so a fresh database starts locked down; on the
+    # running deployment they were set false in the database by hand
+    # (2026-11-28) after scanners registered pending accounts through the open
+    # sign-up endpoint. homelab's Traefik also 403s signup/signin/ldap on
+    # chat.kurpuis.com (kubernetes/workloads/aktis/manifests/
+    # 005-openwebui-block-password-auth.yaml). Pocket ID sign-ups are separate
+    # (ENABLE_OAUTH_SIGNUP, from sso.enableSignup) and stay on.
     #
     # No local-admin break-glass remains: if Pocket ID is down, nobody can
     # log in until it is back.
     - name: ENABLE_PASSWORD_AUTH
+      value: "false"
+    - name: ENABLE_SIGNUP
+      value: "false"
+    - name: ENABLE_LOGIN_FORM
       value: "false"
     - name: ENABLE_FORWARD_USER_INFO_HEADERS
       value: "true"
