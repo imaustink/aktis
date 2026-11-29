@@ -130,6 +130,12 @@ kubectlReadonly:
   enabled: false
   image: kubectl-readonly:latest
   serviceAccountName: kubectl-readonly
+  # Grant get/list/watch on Secrets cluster-wide, for the tool's "keys and byte
+  # lengths only" view of a Secret. Off by default: that redaction is the
+  # tool's own code, while the RBAC lets the Job's ServiceAccount token read
+  # every Secret value in the cluster, and the tool is driven by an LLM acting
+  # on user input. With it off, "describe/get secret" is refused by the API.
+  readSecrets: false
   # Creates the ServiceAccount named above. Set to false and pre-create it
   # yourself if you need annotations managed elsewhere (e.g. IRSA) that this
   # chart doesn't own. Note this does NOT gate the ClusterRole/
