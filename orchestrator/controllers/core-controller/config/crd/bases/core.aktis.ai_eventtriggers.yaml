@@ -74,6 +74,40 @@ spec:
                       Ready until the source exists and is a run source.
                     minLength: 1
                     type: string
+                  inFlight:
+                    description: |-
+                      inFlight has the gateway read, when it publishes the completion event
+                      (after any hold above is released), which work is open in the
+                      repository named by repositoryParam: its open pull requests and its
+                      open issues carrying one of issueLabels, other than the issue named by
+                      numberParam. The event's body then carries
+                      inFlight: {pullRequests: [N...], issues: [N...]}, so triggers can route
+                      on an empty board (docs/adr/0055 §3). A failed read leaves the field
+                      out. A completion published onto an empty board does not hand its
+                      serialize queue to the run it starts.
+                    properties:
+                      issueLabels:
+                        description: issueLabels are the labels that mark an open
+                          issue as in flight.
+                        items:
+                          type: string
+                        maxItems: 10
+                        type: array
+                      numberParam:
+                        description: |-
+                          numberParam names the spec.params key holding the issue's own number,
+                          which is never reported as in flight.
+                        minLength: 1
+                        type: string
+                      repositoryParam:
+                        description: repositoryParam names the spec.params key holding
+                          "owner/name".
+                        minLength: 1
+                        type: string
+                    required:
+                    - numberParam
+                    - repositoryParam
+                    type: object
                   serialize:
                     description: |-
                       serialize emits completion events one at a time per group and key: an

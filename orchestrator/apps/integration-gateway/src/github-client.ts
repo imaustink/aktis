@@ -270,6 +270,25 @@ export class GithubReplyClient {
     return body.state === "open" ? "open" : "closed";
   }
 
+  /**
+   * A repository's open work (docs/adr/0055 §3): its open pull requests, and
+   * its open issues carrying any of `issueLabels`. One page of 100 per list:
+   * what this is read for is whether the board is empty, and a page cut short
+   * is not.
+   */
+  async listOpenWork(owner: string, repo: string, issueLabels: string[]): Promise<{ pullRequests: number[]; issues: number[] }> {
+    const numbers = (body: unknown, keep: (item: Record<string, unknown>) => boolean): number[] =>
+      Array.isArray(body) ? body.flatMap((x) => (isRecord(x) && typeof x.number === "number" && keep(x) ? [x.number] : [])) : [];
+    const pulls = await this.getJson(`/repos/${owner}/${repo}/pulls?state=open&per_page=100`);
+    const issues = new Set<number>();
+    for (const label of issueLabels) {
+      const body = await this.getJson(`/repos/${owner}/${repo}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`);
+      // The issues endpoint lists pull requests too; those are counted above.
+      for (const n of numbers(body, (item) => item.pull_request === undefined)) issues.add(n);
+    }
+    return { pullRequests: numbers(pulls, () => true), issues: [...issues].sort((a, b) => a - b) };
+  }
+
   /** GET a REST path; `undefined` on 404 when `allow404`, throws on any other failure. */
   private async getJson(path: string, allow404 = false): Promise<unknown> {
     const token = await resolveGithubToken(this.options);

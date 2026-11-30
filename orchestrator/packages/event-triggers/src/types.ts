@@ -199,6 +199,21 @@ export interface EventTriggerOnComplete {
   waitUntilClosed?: OnCompleteWaitUntilClosed;
   /** Emit at most one completion event at a time per (group, key): held until the run the previous one started finishes. */
   serialize?: OnCompleteSerialize;
+  /**
+   * At publish time, read the repository's open work into the event body as
+   * `inFlight: {pullRequests, issues}` (docs/adr/0055 §3). Left out when the
+   * read fails. An empty board does not hand the serialize queue on.
+   */
+  inFlight?: OnCompleteInFlight;
+}
+
+export interface OnCompleteInFlight {
+  /** Name of the param holding `owner/repo`. */
+  repositoryParam: string;
+  /** Name of the param holding the issue's own number (never reported as in flight). */
+  numberParam: string;
+  /** Labels that mark an open issue as in flight. */
+  issueLabels?: string[];
 }
 
 export interface OnCompleteWaitUntilClosed {
@@ -219,6 +234,7 @@ export interface AcceptedOnComplete {
   emitTo: string;
   waitUntilClosed?: OnCompleteWaitUntilClosed;
   serialize?: OnCompleteSerialize;
+  inFlight?: OnCompleteInFlight;
 }
 
 export interface EventTriggerStatus {

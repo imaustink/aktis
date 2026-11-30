@@ -192,6 +192,7 @@ interface Harness {
   searchOpenPullRequests: ReturnType<typeof vi.fn>;
   getPullRequest: ReturnType<typeof vi.fn>;
   getAssignmentActors: ReturnType<typeof vi.fn>;
+  listOpenWork: ReturnType<typeof vi.fn>;
   replyFetch: ReturnType<typeof vi.fn>;
   secretsGet: ReturnType<typeof vi.fn>;
   resolve: ReturnType<typeof vi.spyOn>;
@@ -255,6 +256,7 @@ async function start(
   const searchOpenPullRequests = vi.fn(async (): Promise<Array<{ owner: string; repo: string; number: number }>> => []);
   const getPullRequest = vi.fn(async (): Promise<unknown> => undefined);
   const getAssignmentActors = vi.fn(async (): Promise<Map<string, string>> => new Map());
+  const listOpenWork = vi.fn(async (): Promise<{ pullRequests: number[]; issues: number[] }> => ({ pullRequests: [], issues: [] }));
   const replyFetch = vi.fn(async () => {
     order.push("http");
     return new Response(null, { status: 204 });
@@ -280,6 +282,7 @@ async function start(
       searchOpenPullRequests,
       getPullRequest,
       getAssignmentActors,
+      listOpenWork,
     } as unknown as GithubReplyClient,
     replyFetch: replyFetch as unknown as typeof fetch,
     log: (line) => logs.push(line),
@@ -311,6 +314,7 @@ async function start(
     searchOpenPullRequests,
     getPullRequest,
     getAssignmentActors,
+    listOpenWork,
     replyFetch,
     secretsGet,
     resolve,
@@ -1868,6 +1872,68 @@ describe("held run events and conflict events (docs/adr/0055)", () => {
     finishFirst();
     await waitFor(() => expect(runEvents(h)).toHaveLength(2));
     await waitFor(async () => expect(await held(h)).toEqual([]));
+  });
+
+  describe("onComplete.inFlight (docs/adr/0055 §3)", () => {
+    const READING: AcceptedTrigger = {
+      ...INTAKE,
+      onComplete: {
+        ...INTAKE.onComplete!,
+        inFlight: { repositoryParam: "repository", numberParam: "number", issueLabels: ["ai-triage", "ai-waiting"] },
+      },
+    };
+    const TRIAGE: AcceptedTrigger = { ...COORDINATE, name: "factory-triage", sessionId: "github:acme/widgets#7" };
+
+    it("reads the board when the queue frees up, leaves out the run's own issue, and keeps the queue for a busy board", async () => {
+      const h = await start();
+      h.listOpenWork.mockResolvedValue({ pullRequests: [12], issues: [7, 9] });
+      chain(h, READING, COORDINATE, READING, COORDINATE);
+      let finishFirst!: () => void;
+      const first = new Promise<OrchestratorInvokeResult>((resolve) => {
+        finishFirst = () => resolve({ status: "succeeded", result: "decided" });
+      });
+      h.poll.mockImplementation(async (id: string) => (id === "inv-2" ? first : { status: "succeeded", result: "ok" }));
+
+      await postGithub(h);
+      await waitFor(() => expect(runEvents(h)).toHaveLength(1));
+      expect(h.listOpenWork).toHaveBeenCalledWith("acme", "widgets", ["ai-triage", "ai-waiting"]);
+      expect(runEvents(h)[0]?.body).toMatchObject({ trigger: "factory-intake", inFlight: { pullRequests: [12], issues: [9] } });
+
+      // The coordinator it started holds the queue, as without inFlight.
+      await postGithub(h);
+      await waitFor(async () => expect(await held(h)).toHaveLength(1));
+      await settle();
+      expect(runEvents(h)).toHaveLength(1);
+      finishFirst();
+      await waitFor(() => expect(runEvents(h)).toHaveLength(2));
+    });
+
+    it("on an empty board, the run it starts does not hold the queue", async () => {
+      const h = await start();
+      h.listOpenWork.mockResolvedValue({ pullRequests: [], issues: [7] });
+      chain(h, READING, TRIAGE, READING, TRIAGE);
+      // The first triage run never finishes during this test.
+      h.poll.mockImplementation(async (id: string) => (id === "inv-2" ? new Promise(() => {}) : { status: "succeeded", result: "ok" }));
+
+      await postGithub(h);
+      await waitFor(() => expect(runEvents(h)).toHaveLength(1));
+      expect(runEvents(h)[0]?.body).toMatchObject({ inFlight: { pullRequests: [], issues: [] } });
+      expect(h.logs.some((l) => l.includes("nothing in flight in acme/widgets"))).toBe(true);
+
+      await postGithub(h);
+      await waitFor(() => expect(runEvents(h)).toHaveLength(2));
+      await waitFor(async () => expect(await held(h)).toEqual([]));
+    });
+
+    it("leaves inFlight out when GitHub cannot be read, so the board is never mistaken for empty", async () => {
+      const h = await start();
+      h.listOpenWork.mockRejectedValue(new Error("GitHub GET /repos/acme/widgets/pulls failed: 502"));
+      chain(h, READING);
+      await postGithub(h);
+      await waitFor(() => expect(runEvents(h)).toHaveLength(1));
+      expect(runEvents(h)[0]?.body).not.toHaveProperty("inFlight");
+      expect(h.logs.some((l) => l.includes("in-flight work could not be read"))).toBe(true);
+    });
   });
 
   it("frees the queue when the held event is not accepted", async () => {

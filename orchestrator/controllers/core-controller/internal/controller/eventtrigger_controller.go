@@ -130,9 +130,10 @@ func (r *EventTriggerReconciler) check(ctx context.Context, trigger *corev1alpha
 		}
 	}
 
-	// onComplete.waitUntilClosed / serialize read their values from the
-	// trigger's own rendered params (docs/adr/0055), so each must name one:
-	// a missing param would leave the gateway nothing to wait on or queue by.
+	// onComplete.waitUntilClosed / serialize / inFlight read their values from
+	// the trigger's own rendered params (docs/adr/0055), so each must name one:
+	// a missing param would leave the gateway nothing to wait on, queue by or
+	// read the in-flight work of.
 	if oc := trigger.Spec.OnComplete; oc != nil {
 		var refs [][2]string
 		if w := oc.WaitUntilClosed; w != nil {
@@ -140,6 +141,9 @@ func (r *EventTriggerReconciler) check(ctx context.Context, trigger *corev1alpha
 		}
 		if q := oc.Serialize; q != nil {
 			refs = append(refs, [2]string{"serialize.keyParam", q.KeyParam})
+		}
+		if f := oc.InFlight; f != nil {
+			refs = append(refs, [2]string{"inFlight.repositoryParam", f.RepositoryParam}, [2]string{"inFlight.numberParam", f.NumberParam})
 		}
 		for _, ref := range refs {
 			if _, ok := trigger.Spec.Params[ref[1]]; !ok {

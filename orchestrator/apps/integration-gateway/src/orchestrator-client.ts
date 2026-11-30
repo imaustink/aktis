@@ -253,6 +253,8 @@ function parseOnComplete(oc: Record<string, unknown>): { onComplete?: AcceptedOn
   const nonEmpty = (v: unknown): v is string => typeof v === "string" && v !== "";
   const w = isPlainObject(oc.waitUntilClosed) ? oc.waitUntilClosed : undefined;
   const s = isPlainObject(oc.serialize) ? oc.serialize : undefined;
+  const f = isPlainObject(oc.inFlight) ? oc.inFlight : undefined;
+  const labels = f && Array.isArray(f.issueLabels) ? f.issueLabels.filter(nonEmpty) : [];
   return {
     onComplete: {
       emitTo,
@@ -260,6 +262,11 @@ function parseOnComplete(oc: Record<string, unknown>): { onComplete?: AcceptedOn
         ? { waitUntilClosed: { repositoryParam: w.repositoryParam, numberParam: w.numberParam } }
         : {}),
       ...(s && nonEmpty(s.group) && nonEmpty(s.keyParam) ? { serialize: { group: s.group, keyParam: s.keyParam } } : {}),
+      // Malformed, it is dropped: the event then carries no `inFlight`, which
+      // routes like an unknown board -- to the coordinator.
+      ...(f && nonEmpty(f.repositoryParam) && nonEmpty(f.numberParam)
+        ? { inFlight: { repositoryParam: f.repositoryParam, numberParam: f.numberParam, ...(labels.length ? { issueLabels: labels } : {}) } }
+        : {}),
     },
   };
 }

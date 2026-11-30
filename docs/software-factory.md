@@ -30,6 +30,7 @@ The manifests themselves are in [`examples/event-triggers/`](../examples/event-t
 ## 1. What it does
 
 ```
+ (nothing else in flight: factory-intake ─► factory-triage directly, no coordinator run)
  human: ai-triage on issue ─► factory-intake ─(queued per repo)─► factory-coordinate (read-only)
                                                                     │ aktis-coordinate …
                          ┌──────────────────────────────────────────┼─────────────────────────┐
@@ -102,6 +103,10 @@ machinery; the factory itself is just EventTrigger CRs.
   - `onComplete.waitUntilClosed` holds a completion until an issue or PR
     closes. That's how "wait for #N to merge" works. The wait has a cycle
     guard, and closing the waiting issue cancels it.
+  - `onComplete.inFlight` reads the repository's open PRs and labeled
+    issues into the completion as `body.inFlight`. When nothing else is in
+    flight there is nothing to coordinate against, so `factory-triage` takes
+    the issue straight from `factory-intake` and the coordinator never runs.
 - **Conflict sweep:** an EventSource with `spec.conflicts` makes the gateway
   poll the App's open PRs every `intervalSeconds`. It emits one
   `kind: "conflict"` event per (PR, base commit) for each PR GitHub reports
@@ -120,7 +125,7 @@ Check each one before installing triggers. The commands are read-only.
 
 | # | Requirement | How to check |
 | --- | --- | --- |
-| P1 | Aktis is deployed with the **Temporal engine** (the only engine since ADR 0053), and its CRDs are recent enough to have `EventSource.spec.run`/`spec.conflicts` and `EventTrigger.spec.onComplete.serialize`/`waitUntilClosed` and `target.outcome`/`target.none` | `kubectl explain eventtrigger.spec.onComplete.serialize` and `kubectl explain eventsource.spec.conflicts` both succeed |
+| P1 | Aktis is deployed with the **Temporal engine** (the only engine since ADR 0053), and its CRDs are recent enough to have `EventSource.spec.run`/`spec.conflicts` and `EventTrigger.spec.onComplete.serialize`/`waitUntilClosed`/`inFlight` and `target.outcome`/`target.none` | `kubectl explain eventtrigger.spec.onComplete.serialize` and `kubectl explain eventsource.spec.conflicts` both succeed |
 | P2 | **integration-gateway** enabled, with `integration-gateway.temporal.address` and `.namespace` pointing at the engine's Temporal (the namespace must already exist; the gateway doesn't create it) | gateway pod is Ready; its logs show the Temporal worker started on task queue `integration-gateway` |
 | P3 | A public HTTPS route to the gateway's `POST /webhooks/github` | `curl -sS -o /dev/null -w '%{http_code}' -X POST https://<host>/webhooks/github` gives `401` (signature refused), not `404`/`502` |
 | P4 | A **GitHub App** installed on the target repositories ([§4.1](#41-github-app)) | App settings page, "Install App" |
@@ -304,6 +309,21 @@ also gets a `labeled` delivery, and without the clause it would be queued
 twice. The `author_association` check keeps strangers on public repositories
 out.
 
+Also give `factory-intake` a reply that labels the issue on acceptance:
+
+```yaml
+reply:
+  github:
+    repository: "{{repository}}"
+    issueNumber: "{{number}}"
+    addLabels: ["ai-triage"]
+```
+
+An opened issue has no `ai-triage` until something adds it. On a busy board
+the coordinator adds it, but on an empty board the coordinator is skipped.
+Without this reply, the issue would be worked unlabeled, and the next issue's
+`inFlight` read would not see it.
+
 With `--no-coordination` there is no `factory-intake`; put this CEL on
 `github-issue-triage` instead, and change its `label: body.label.name` param
 to `label: 'has(body.label) ? body.label.name : "ai-triage"'`. An `opened`
@@ -317,11 +337,11 @@ Every trigger lives in `examples/event-triggers/eventtrigger-<name>.yaml`.
 
 | Trigger | Source | Fires on | Target | GitHub side effects | Emits to `runs` |
 | --- | --- | --- | --- | --- | --- |
-| `factory-intake` | github | `ai-triage` labeled on an issue (priority 10) | `none` | none | yes, serialized per repo (`factory-coordinate:<repo>`) |
-| `factory-coordinate` | runs | `factory-intake` or `factory-park` completed | agent, `readOnly`, `outcome: coordination` | ack + result on issue; adds `ai-triage`, removes `ai-waiting` | yes |
+| `factory-intake` | github | `ai-triage` labeled on an issue (priority 10) | `none` | none | yes, serialized per repo (`factory-coordinate:<repo>`), with `inFlight` |
+| `factory-coordinate` | runs | `factory-park` completed, or `factory-intake` completed with something (or something unknown) in flight | agent, `readOnly`, `outcome: coordination` | ack + result on issue; adds `ai-triage`, removes `ai-waiting` | yes |
 | `factory-park` | runs | coordinate succeeded, `wait <N>`, N ≠ own issue, < 5 parks | `none` | ack; adds `ai-waiting`, removes `ai-triage` | yes, held until #N closes, plus the same serialize queue |
 | `factory-triage-stacked` | runs | coordinate succeeded, `stack <N>`, N ≠ own issue | agent | ack + result; removes `ai-triage`; `Closes #issue` | yes |
-| `factory-triage` | runs | every other coordinate completion (exact complement of park + stacked) | agent | ack + result; removes `ai-triage`; `Closes #issue` | yes |
+| `factory-triage` | runs | every other coordinate completion (exact complement of park + stacked), and an intake completion onto an empty board | agent | ack + result; removes `ai-triage`; `Closes #issue` | yes |
 | `github-issue-triage` | github | `ai-triage` on an issue. Only used with `--no-coordination`; intake outranks it otherwise | agent | ack + result; removes label | yes |
 | `github-pr-triage` | github | `ai-triage` labeled on a PR | agent | ack + result; removes label | yes |
 | `github-pr-review` | github | `ai-review` labeled on any PR | agent, `readOnly` | ack; removes label (the review is the output) | yes |
@@ -362,6 +382,9 @@ obvious:
      factory puts on PRs it is working: `ai-triage`, `ai-review`,
      `ai-waiting`.
    - The coordinator prompt finds in-flight issues by `--label ai-triage`.
+   - `factory-intake`'s `onComplete.inFlight.issueLabels` must list
+     `ai-triage` and `ai-waiting`. A label it misses makes the board look
+     empty, and the coordinator is then skipped.
    - Rename all of these together.
 6. **`conflicts.author` must be `app/<slug>`** of the App that opens the PRs
    **and** whose installation token the gateway uses. Otherwise the sweep finds

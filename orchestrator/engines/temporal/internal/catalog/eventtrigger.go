@@ -150,6 +150,18 @@ type EventTriggerOnComplete struct {
 	// it decides when to emit the completion event.
 	WaitUntilClosed *OnCompleteWaitUntilClosed `json:"waitUntilClosed,omitempty"`
 	Serialize       *OnCompleteSerialize       `json:"serialize,omitempty"`
+	// InFlight (docs/adr/0055 §3) is passed through the same way: the gateway
+	// reads the repository's open work when it publishes the completion.
+	InFlight *OnCompleteInFlight `json:"inFlight,omitempty"`
+}
+
+// OnCompleteInFlight names the params holding the repository and issue whose
+// in-flight work the completion event reports, and the labels that mark an
+// open issue as in flight.
+type OnCompleteInFlight struct {
+	RepositoryParam string   `json:"repositoryParam"`
+	NumberParam     string   `json:"numberParam"`
+	IssueLabels     []string `json:"issueLabels,omitempty"`
 }
 
 // OnCompleteWaitUntilClosed names the params holding the GitHub issue/PR the

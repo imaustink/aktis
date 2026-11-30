@@ -579,6 +579,11 @@ export class RunEffects {
     }
     const claims = await this.senderClaims(emitTo, { login: origin.login, ...(origin.accountId ? { accountId: origin.accountId } : {}) });
 
+    // Read now, after every hold was released: with `serialize`, whatever
+    // was ahead in the queue is on the board by the time this one reads it.
+    const inFlight = await this.readInFlight(trigger, tag);
+    const idle = inFlight !== undefined && inFlight.pullRequests.length === 0 && inFlight.issues.length === 0;
+
     const event: Envelope = {
       source: emitTo,
       kind: "run",
@@ -593,6 +598,7 @@ export class RunEffects {
         params: trigger.params ?? {},
         outcome: (finished.outcome ?? {}) as JsonValue,
         chain: next as unknown as JsonValue,
+        ...(inFlight ? { inFlight } : {}),
       },
     };
     // Its own span, in the finished run's trace, so a chain reads as one trace.
@@ -605,9 +611,15 @@ export class RunEffects {
         "aktis.chain_depth": next.depth,
       },
     });
+    // docs/adr/0055 §3: the queue orders runs that decide something against
+    // the work in flight. Published onto an empty board there is nothing to
+    // decide against, and this event's issue is already marked in flight, so
+    // the run it starts does not hold the queue: the publish frees it.
+    const handsQueue = idle ? undefined : opts.holdsQueue;
+    if (idle) this.o.log(`${tag}: nothing in flight in ${trigger.params?.[trigger.onComplete!.inFlight!.repositoryParam] ?? "?"}`);
     let relayed: WebhookOutcome;
     try {
-      relayed = await this.relayEvent(event, claims, span, opts.holdsQueue);
+      relayed = await this.relayEvent(event, claims, span, handsQueue);
     } catch (error) {
       span.fail("internal_error");
       throw error;
@@ -627,10 +639,36 @@ export class RunEffects {
         this.o.log(`${tag}: accepted, but its run could not be started`);
         return "accepted-not-started";
       }
-      return "accepted";
+      return opts.holdsQueue && !handsQueue ? "accepted-queue-free" : "accepted";
     }
     relayed.after?.().catch(this.o.report);
     return relayed.relay === "failed" ? "failed" : "not-accepted";
+  }
+
+  /**
+   * `onComplete.inFlight` (docs/adr/0055 §3): the repository's open pull
+   * requests and labeled open issues, other than the run's own issue.
+   * Undefined when unset, unusable, or unreadable -- routed as an unknown
+   * board, never as an empty one.
+   */
+  private async readInFlight(trigger: AcceptedTrigger, tag: string): Promise<{ pullRequests: number[]; issues: number[] } | undefined> {
+    const spec = trigger.onComplete?.inFlight;
+    if (!spec) return undefined;
+    const params = trigger.params ?? {};
+    const repoMatch = REPOSITORY.exec(params[spec.repositoryParam] ?? "");
+    const own = positiveInt(params[spec.numberParam]);
+    if (!repoMatch || !own) {
+      this.o.log(`${tag}: in-flight work not read (inFlight params ${spec.repositoryParam}/${spec.numberParam} are not a repository and number)`);
+      return undefined;
+    }
+    try {
+      const work = await this.o.githubReplyClient.listOpenWork(repoMatch[1] as string, repoMatch[2] as string, spec.issueLabels ?? []);
+      return { pullRequests: work.pullRequests.filter((n) => n !== own), issues: work.issues.filter((n) => n !== own) };
+    } catch (error) {
+      this.o.report(error);
+      this.o.log(`${tag}: in-flight work could not be read`);
+      return undefined;
+    }
   }
 
   // --- conflicts (docs/adr/0055 §1) -----------------------------------------

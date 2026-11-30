@@ -288,7 +288,8 @@ async function publish(
       return;
     }
     if (result !== "failed") {
-      // "accepted-not-started" too: no run exists to release it.
+      // "accepted-not-started" too: no run exists to release it. And
+      // "accepted-queue-free": its run was not handed the queue.
       if (opts.holdsQueue && result !== "accepted") await effects.releaseQueue(opts.holdsQueue);
       return;
     }

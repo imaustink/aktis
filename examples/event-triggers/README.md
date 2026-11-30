@@ -43,10 +43,10 @@ installs production's GitHub triggers. `extraManifests` runs each entry through
 | `eventtrigger-factory-review.yaml` | runs | agent, `readOnly` | factory: review the PR an issue-triage/PR-triage/fix run ended on (max 3 reviews per chain); `addLabels: [ai-review]` |
 | `eventtrigger-factory-fix.yaml` | runs | agent | factory: a `changes-requested` verdict (from `factory-review` or `github-pr-review`) sends the PR to a fix run, which loops back to review (max 2 fix rounds); a `github-pr-review` verdict only for a same-repo branch |
 | `eventtrigger-factory-handoff.yaml` | runs | `none` | factory: any other review outcome (or a fix/resync that failed or pushed nothing) assigns the PR to the human who started the chain |
-| `eventtrigger-factory-intake.yaml` | github | `none` | coordination: `ai-triage` on an issue (priority 10, beats `github-issue-triage`) queues it; `onComplete.serialize` coordinates a repository's issues one at a time |
+| `eventtrigger-factory-intake.yaml` | github | `none` | coordination: `ai-triage` on an issue (priority 10, beats `github-issue-triage`) queues it; `onComplete.serialize` coordinates a repository's issues one at a time; `onComplete.inFlight` sends it straight to `factory-triage` when nothing else is in flight |
 | `eventtrigger-factory-coordinate.yaml` | runs | agent, `readOnly`, `outcome: coordination` | coordination: compares the issue with in-flight PRs/issues and records `aktis-coordinate proceed \| wait <N> \| stack <N>` |
 | `eventtrigger-factory-park.yaml` | runs | `none` | coordination: `wait <N>` holds the issue (`onComplete.waitUntilClosed`) until #N merges or closes, then coordinates it again (max 5 waits) |
-| `eventtrigger-factory-triage.yaml` | runs | agent | coordination: `proceed` (or no decision) works the issue from the default branch |
+| `eventtrigger-factory-triage.yaml` | runs | agent | coordination: `proceed` (or no decision), or an intake onto an empty board, works the issue from the default branch |
 | `eventtrigger-factory-triage-stacked.yaml` | runs | agent | coordination: `stack <N>` branches from open PR #N and targets its branch |
 | `eventtrigger-factory-resync.yaml` | pr-conflicts | agent | conflict sweep: merge the base into a factory PR that now conflicts, as its assignee; re-reviewed after |
 

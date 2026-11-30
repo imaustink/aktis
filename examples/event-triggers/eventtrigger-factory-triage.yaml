@@ -4,6 +4,11 @@
 # already, or it named this issue). Exactly the complement of factory-park and
 # factory-triage-stacked among coordinate completions, so every coordinated
 # issue gets worked. Its PR enters factory-review like issue triage's did.
+#
+# It also takes an intake completion directly, skipping the coordinator, when
+# the gateway found nothing else in flight in the repository (body.inFlight is
+# present and empty): with nothing to coordinate against, the decision is
+# always `proceed`.
 apiVersion: core.aktis.ai/v1alpha1
 kind: EventTrigger
 metadata:
@@ -13,13 +18,16 @@ spec:
   match:
     cel: >-
       source == "runs" && kind == "run" &&
-      body.trigger == "factory-coordinate" &&
-      !(body.status == "succeeded" && has(body.outcome.coordination) &&
-        has(body.outcome.coordination.number) &&
-        string(body.outcome.coordination.number) != body.params.number &&
-        ((body.outcome.coordination.decision == "wait" &&
-          (!("factory-park" in body.chain.counts) || body.chain.counts["factory-park"] < 5)) ||
-         body.outcome.coordination.decision == "stack"))
+      ((body.trigger == "factory-intake" &&
+        has(body.inFlight) && size(body.inFlight.pullRequests) == 0 &&
+        size(body.inFlight.issues) == 0) ||
+       (body.trigger == "factory-coordinate" &&
+        !(body.status == "succeeded" && has(body.outcome.coordination) &&
+          has(body.outcome.coordination.number) &&
+          string(body.outcome.coordination.number) != body.params.number &&
+          ((body.outcome.coordination.decision == "wait" &&
+            (!("factory-park" in body.chain.counts) || body.chain.counts["factory-park"] < 5)) ||
+           body.outcome.coordination.decision == "stack"))))
   params:
     repository: body.params.repository
     number: body.params.number

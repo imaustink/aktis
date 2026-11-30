@@ -828,7 +828,12 @@ extraManifests:
   # requires it absent). Runs nothing: its completion is held in the
   # factory-coordinate queue, so a repository's issues are coordinated one at a
   # time, then factory-coordinate decides how the work integrates with what is
-  # already in flight.
+  # already in flight. When its turn comes the gateway reads what else is open
+  # in the repository (onComplete.inFlight); on an empty board there is
+  # nothing to coordinate against, so factory-triage takes the issue directly.
+  # It applies ai-triage at acceptance (bot-authored, so it never re-routes):
+  # an issue that came in through `opened` is marked in flight from the
+  # moment it is queued, whichever way it is then routed.
   - |
     apiVersion: core.aktis.ai/v1alpha1
     kind: EventTrigger
@@ -851,11 +856,20 @@ extraManifests:
         title: body.issue.title
       target:
         none: {}
+      reply:
+        github:
+          repository: "{{`{{repository}}`}}"
+          issueNumber: "{{`{{number}}`}}"
+          addLabels: ["ai-triage"]
       onComplete:
         emitTo: runs
         serialize:
           group: factory-coordinate
           keyParam: repository
+        inFlight:
+          repositoryParam: repository
+          numberParam: number
+          issueLabels: ["ai-triage", "ai-waiting"]
   # eventtrigger-factory-coordinate
   # A read-only coordinator compares the issue with the open PRs and in-flight
   # issues and records proceed / wait <N> / stack <N> with aktis-coordinate
@@ -873,7 +887,10 @@ extraManifests:
       match:
         cel: >-
           source == "runs" && kind == "run" &&
-          body.trigger in ["factory-intake", "factory-park"]
+          (body.trigger == "factory-park" ||
+           (body.trigger == "factory-intake" &&
+            !(has(body.inFlight) && size(body.inFlight.pullRequests) == 0 &&
+              size(body.inFlight.issues) == 0)))
       params:
         repository: body.params.repository
         number: body.params.number
@@ -971,7 +988,9 @@ extraManifests:
           keyParam: repository
   # eventtrigger-factory-triage
   # proceed / no decision / failed coordinator / unroutable wait: work the
-  # issue from the default branch (the complement of park and stacked).
+  # issue from the default branch (the complement of park and stacked). Also
+  # an intake completion onto an empty board (nothing else in flight), with no
+  # coordinator run at all.
   - |
     apiVersion: core.aktis.ai/v1alpha1
     kind: EventTrigger
@@ -982,13 +1001,16 @@ extraManifests:
       match:
         cel: >-
           source == "runs" && kind == "run" &&
-          body.trigger == "factory-coordinate" &&
-          !(body.status == "succeeded" && has(body.outcome.coordination) &&
-            has(body.outcome.coordination.number) &&
-            string(body.outcome.coordination.number) != body.params.number &&
-            ((body.outcome.coordination.decision == "wait" &&
-              (!("factory-park" in body.chain.counts) || body.chain.counts["factory-park"] < 5)) ||
-             body.outcome.coordination.decision == "stack"))
+          ((body.trigger == "factory-intake" &&
+            has(body.inFlight) && size(body.inFlight.pullRequests) == 0 &&
+            size(body.inFlight.issues) == 0) ||
+           (body.trigger == "factory-coordinate" &&
+            !(body.status == "succeeded" && has(body.outcome.coordination) &&
+              has(body.outcome.coordination.number) &&
+              string(body.outcome.coordination.number) != body.params.number &&
+              ((body.outcome.coordination.decision == "wait" &&
+                (!("factory-park" in body.chain.counts) || body.chain.counts["factory-park"] < 5)) ||
+               body.outcome.coordination.decision == "stack"))))
       params:
         repository: body.params.repository
         number: body.params.number
