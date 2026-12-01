@@ -293,8 +293,14 @@ func Dial(url string) (Conn, func(), error) {
 	return &natsConn{conn: conn}, func() { conn.Close() }, nil
 }
 
+// bridgeQueue is the queue group every worker's bridge subscribes in. A run
+// can be attached in more than one worker (the launching one, and one that
+// re-attached after taking over the workflow); in a group each up-message
+// reaches only one of them, so it is signalled once.
+const bridgeQueue = "aktis-agent-bridge"
+
 func (c *natsConn) Subscribe(subject string, handler func(data []byte)) (Subscription, error) {
-	sub, err := c.conn.Subscribe(subject, func(m *nats.Msg) { handler(m.Data) })
+	sub, err := c.conn.QueueSubscribe(subject, bridgeQueue, func(m *nats.Msg) { handler(m.Data) })
 	if err != nil {
 		return nil, err
 	}

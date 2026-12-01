@@ -55,6 +55,15 @@ const (
 	// speaks the identical NATS protocol regardless of which is driving the
 	// episode.
 	defaultBridgedIdleTimeout = 10 * time.Minute
+
+	// bridgedReattachInterval is how long an agent may be quiet before the
+	// workflow re-attaches its bridge (AttachAgentRun). The subscription that
+	// carries the agent's messages lives in one worker process; after a
+	// rollout the replacement worker has none, and a working agent's
+	// heartbeats (every 20s) go nowhere. Re-attaching on a quiet minute
+	// reconnects it long before BridgedIdleTimeout, and never runs for an
+	// agent that is heartbeating.
+	bridgedReattachInterval = time.Minute
 )
 
 // BridgedIdleTimeout bounds silence from a READY bridged agent. Upstream
@@ -157,17 +166,31 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 	// replays or re-attaches may still see one twice, so the terminal decision
 	// is idempotent here too.
 	handledSeq := map[int]bool{}
+	// Since when nothing has arrived. Versioned: a run started before the
+	// change waits the whole timeout on one timer, as it did then.
+	reattach := workflow.GetVersion(ctx, "bridged-reattach-when-quiet", workflow.DefaultVersion, 1) == 1
+	quietSince := workflow.Now(ctx)
 
 	for {
 		timeout := BridgedIdleTimeout
 		if !ready {
 			timeout = bridgedReadyTimeout
 		}
+		wait := timeout
+		if reattach {
+			wait = timeout - workflow.Now(ctx).Sub(quietSince)
+			if wait > bridgedReattachInterval {
+				wait = bridgedReattachInterval
+			}
+			if wait < time.Millisecond {
+				wait = time.Millisecond
+			}
+		}
 
 		var msg agentrun.UpMessage
 		var received, timedOut bool
 		timerCtx, cancelTimer := workflow.WithCancel(ctx)
-		timer := workflow.NewTimer(timerCtx, timeout)
+		timer := workflow.NewTimer(timerCtx, wait)
 
 		selector := workflow.NewSelector(ctx)
 		selector.AddReceive(upCh, func(c workflow.ReceiveChannel, _ bool) {
@@ -187,6 +210,18 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 		selector.Select(ctx)
 		cancelTimer()
 
+		if !timedOut {
+			quietSince = workflow.Now(ctx)
+		}
+		if timedOut && reattach && workflow.Now(ctx).Sub(quietSince) < timeout {
+			// Quiet, but not for the whole window yet: make sure this worker is
+			// listening (it may have replaced the one that launched the run).
+			if err := workflow.ExecuteActivity(actx, activities.AttachAgentRunActivityName, runID).Get(ctx, nil); err != nil {
+				logger.Warn("could not re-attach to the agent run", "runId", runID, "error", err)
+			}
+			continue
+		}
+
 		if timedOut {
 			// The CR's mirrored Job phase is the crash backstop, exactly as for
 			// a tool: silence plus a terminal phase means the pod is gone, not
@@ -195,6 +230,7 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 			_ = workflow.ExecuteActivity(actx, activities.GetAgentRunPhaseActivityName, runID).Get(ctx, &status)
 			if !ready && (status.Starting || wasStarting) && workflow.Now(ctx).Sub(launchedAt) < bridgedStartupTimeout {
 				wasStarting = status.Starting
+				quietSince = workflow.Now(ctx)
 				continue
 			}
 			_ = send(activities.AgentDownInput{Type: agentrun.DownCancel, Reason: "timed out"})

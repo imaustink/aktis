@@ -516,6 +516,72 @@ func TestBridgedAgentIdleTimeoutIsConfigurableAndReportsMilliseconds(t *testing.
 	require.Contains(t, result.Reply, "went silent for 30000ms")
 }
 
+// aktis#392's fix run: the engine worker rolled 40s after launching the agent,
+// the replacement worker had no subscription to the run's messages, and the
+// agent's heartbeats went nowhere until "went silent for 600000ms". A quiet
+// minute now re-attaches the bridge, so messages that resume after it (the
+// agent's next heartbeat) finish the turn.
+func TestBridgedAgentReattachesWhenQuiet(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	// Lost to the rollout: nothing for over two minutes, then the agent is
+	// heard again and finishes.
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Message: "pushed the fix", Final: true}, 150*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Contains(t, result.Reply, "pushed the fix")
+	require.Len(t, le.agentRunAttaches, 2, "one re-attach per quiet minute")
+	require.Equal(t, le.agentRunLaunches[0].RunID, le.agentRunAttaches[0])
+}
+
+// An agent that heartbeats is never re-attached: the quiet clock restarts on
+// every message.
+func TestBridgedAgentThatHeartbeatsIsNotReattached(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	for i := 1; i <= 10; i++ {
+		le.deliverUp(agentrun.UpMessage{Seq: 1 + i, Type: agentrun.UpProgress, Message: "still working"}, time.Duration(i)*20*time.Second)
+	}
+	le.deliverUp(agentrun.UpMessage{Seq: 20, Type: agentrun.UpReply, Message: "done", Final: true}, 210*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.Contains(t, result.Reply, "done")
+	require.Empty(t, le.agentRunAttaches)
+}
+
+// Re-attaching doesn't stretch the silence bound: an agent that stays quiet
+// still times out after the whole window, re-attached once a minute until then.
+func TestBridgedAgentStillTimesOutAfterReattaching(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.Contains(t, result.Reply, "went silent for 600000ms")
+	require.Len(t, le.agentRunAttaches, 9)
+}
+
 // registerAgentRunActivities fakes the bridge's activity surface.
 func registerAgentRunActivities(le *loopEnv) {
 	reg := func(name string, fn any) {
@@ -536,6 +602,10 @@ func registerAgentRunActivities(le *loopEnv) {
 		return toolrun.Status{Phase: "Running"}, nil
 	})
 	reg(activities.DetachAgentRunActivityName, func(context.Context, string) error { return nil })
+	reg(activities.AttachAgentRunActivityName, func(_ context.Context, runID string) error {
+		le.agentRunAttaches = append(le.agentRunAttaches, runID)
+		return nil
+	})
 	reg(activities.StopAgentRunActivityName, func(_ context.Context, runID string) error {
 		le.agentRunStops = append(le.agentRunStops, runID)
 		return nil
