@@ -47,6 +47,7 @@ describe("createSink", () => {
     fetchTimeoutMs: 1,
     maxRedirects: 1,
     userAgent: "x",
+    archiveFallback: false,
     transport: "stdout",
     jobId: "job",
     eventsPath: "/tmp/recipe-events.ndjson",

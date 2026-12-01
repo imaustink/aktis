@@ -1,75 +1,26 @@
 import { classify } from "./classify.js";
+import { cleanUrl } from "./clean-url.js";
 import { config } from "./config.js";
-import { extractImage } from "./extractors/image.js";
-import { extractTikTokPhoto } from "./extractors/tiktok-photo.js";
-import { extractVideo } from "./extractors/video.js";
-import { PageUnavailableError, SiteBlockedError } from "./extractors/page-status.js";
-import { extractWeb } from "./extractors/web.js";
+import { extract } from "./extract.js";
 import { hasRecipeContent } from "./has-recipe-content.js";
 import { formatRecipe } from "./llm/format.js";
 import { renderMarkdown } from "./markdown.js";
 import { createSink, JobEmitter } from "./messaging/index.js";
+import { EXIT, fail, toPipelineError } from "./pipeline-error.js";
 import { sanitizeTitle } from "./sanitize-title.js";
-import { EnvelopeSchema, type ErrorCode } from "./schema.js";
-import { clip } from "./security/redact.js";
-import { assertUrlAllowed, UrlGuardError } from "./security/url-guard.js";
-import type { Extraction } from "./types.js";
+import { EnvelopeSchema } from "./schema.js";
+import { assertUrlAllowed } from "./security/url-guard.js";
 
-/** Process exit codes, so the parent agent can branch on failure class. */
-const EXIT = {
-  usage: 2,
-  blockedUrl: 3,
-  extraction: 4,
-  formatting: 5,
-  siteBlocked: 6,
-  general: 1,
-} as const;
-
-/**
- * A failure classified for both the process exit code and the structured
- * `failed` event. Thrown by {@link fail} and handled centrally in {@link main}
- * so the event stream is always closed cleanly before the process exits.
- */
-class PipelineError extends Error {
-  constructor(
-    readonly code: ErrorCode,
-    readonly exitCode: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-function fail(code: ErrorCode, exitCode: number, message: string): never {
-  throw new PipelineError(code, exitCode, clip(message, 2000));
-}
-
-async function run(emitter: JobEmitter, rawUrl: string): Promise<void> {
-  const safe = await assertUrlAllowed(rawUrl);
+async function run(emitter: JobEmitter, url: string): Promise<void> {
+  const safe = await assertUrlAllowed(url);
 
   await emitter.progress("classify");
   const sourceType = await classify(safe);
 
-  let extraction: Extraction;
   await emitter.progress("extract", { message: sourceType });
-  try {
-    switch (sourceType) {
-      case "video":
-        extraction = await extractVideo(safe.url.toString());
-        break;
-      case "image":
-        extraction = await extractImage(safe.url.toString());
-        break;
-      case "web":
-        extraction = await extractWeb(safe);
-        break;
-      case "tiktok_photo":
-        extraction = await extractTikTokPhoto(safe);
-        break;
-    }
-  } catch (err) {
-    fail("extraction", EXIT.extraction, `Extraction failed: ${(err as Error).message}`);
-  }
+  const extraction = await extract(sourceType, safe, {
+    onArchiveFallback: () => emitter.progress("extract", { message: "archive" }),
+  });
 
   const warnings = [...extraction.warnings];
   if (!extraction.text.trim()) {
@@ -116,7 +67,7 @@ async function run(emitter: JobEmitter, rawUrl: string): Promise<void> {
 
   const envelope = EnvelopeSchema.parse({
     source_type: sourceType,
-    url: rawUrl,
+    url,
     title: recipe.name ?? sanitizeTitle(extraction.title),
     recipe,
     provenance: { ...extraction.provenance, sourceType },
@@ -140,8 +91,9 @@ async function main(): Promise<void> {
     if (!rawUrl) {
       fail("usage", EXIT.usage, "Usage: recipe-scraper <url>");
     }
-    await emitter.accepted(rawUrl);
-    await run(emitter, rawUrl);
+    const url = cleanUrl(rawUrl);
+    await emitter.accepted(url);
+    await run(emitter, url);
     await emitter.close();
   } catch (err) {
     const { code, exitCode, message } = toPipelineError(err);
@@ -155,48 +107,6 @@ async function main(): Promise<void> {
     }
     process.exit(exitCode);
   }
-}
-
-function toPipelineError(err: unknown): {
-  code: ErrorCode;
-  exitCode: number;
-  message: string;
-} {
-  if (err instanceof PipelineError) {
-    return { code: err.code, exitCode: err.exitCode, message: err.message };
-  }
-  if (err instanceof SiteBlockedError) {
-    // Worded for the person in the chat: the skill relays it, and pasting
-    // the recipe is what works when a site refuses automated access.
-    return {
-      code: "site_blocked",
-      exitCode: EXIT.siteBlocked,
-      message: clip(
-        `${err.host} blocked automated access to this page (${err.detail}), so the recipe could not be read. ` +
-          `Open the page in a browser and paste the recipe text instead.`,
-        2000,
-      ),
-    };
-  }
-  if (err instanceof PageUnavailableError) {
-    return {
-      code: "extraction",
-      exitCode: EXIT.extraction,
-      message: clip(`The page could not be loaded: ${err.host} answered with HTTP ${err.status}.`, 2000),
-    };
-  }
-  if (err instanceof UrlGuardError) {
-    return {
-      code: "blocked_url",
-      exitCode: EXIT.blockedUrl,
-      message: clip(`Blocked URL: ${err.message}`, 2000),
-    };
-  }
-  return {
-    code: "general",
-    exitCode: EXIT.general,
-    message: clip(`Unexpected error: ${(err as Error).message}`, 2000),
-  };
 }
 
 void main();

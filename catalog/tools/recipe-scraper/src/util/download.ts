@@ -1,10 +1,24 @@
 import { config } from "../config.js";
 import { assertUrlAllowed, UrlGuardError } from "../security/url-guard.js";
 
+/**
+ * User-Agent for plain HTTP fetches (images, audio) when `RECIPE_USER_AGENT`
+ * is unset. No browser is involved here, so nothing can contradict it; it
+ * only has to look like a browser, because some CDNs refuse Node's default.
+ */
+const FETCH_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36";
+
 export interface GuardedFetchOptions {
   method?: "GET" | "HEAD";
   headers?: Record<string, string>;
   timeoutMs?: number;
+  /**
+   * Caller's abort signal. Unlike the per-request timeout (cleared once
+   * headers arrive), it stays attached to the response, so aborting it also
+   * cancels a body read that is still in progress.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -21,6 +35,7 @@ export async function guardedFetch(
   let current = rawUrl;
 
   for (let hop = 0; hop <= config.maxRedirects; hop++) {
+    options.signal?.throwIfAborted();
     const safe = await assertUrlAllowed(current);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -28,9 +43,9 @@ export async function guardedFetch(
     try {
       res = await fetch(safe.url, {
         method,
-        headers: { "user-agent": config.userAgent, ...options.headers },
+        headers: { "user-agent": config.userAgent ?? FETCH_USER_AGENT, ...options.headers },
         redirect: "manual",
-        signal: controller.signal,
+        signal: options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
       });
     } finally {
       clearTimeout(timer);
@@ -60,8 +75,9 @@ export interface DownloadResult {
 export async function downloadBytes(
   rawUrl: string,
   maxBytes: number,
+  options: { signal?: AbortSignal } = {},
 ): Promise<DownloadResult> {
-  const res = await guardedFetch(rawUrl);
+  const res = await guardedFetch(rawUrl, { signal: options.signal });
   if (!res.ok) {
     throw new Error(`Download failed with HTTP ${res.status}`);
   }

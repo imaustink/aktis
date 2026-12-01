@@ -1,5 +1,3 @@
-import { Readability } from "@mozilla/readability";
-import { JSDOM } from "jsdom";
 // playwright-extra wraps the real playwright chromium with a plugin system.
 import { chromium } from "playwright-extra";
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
@@ -8,6 +6,7 @@ import { assertUrlAllowed } from "../security/url-guard.js";
 import type { SafeUrl } from "../security/url-guard.js";
 import type { Extraction } from "../types.js";
 import { assertPageUsable } from "./page-status.js";
+import { readableText } from "./readable.js";
 
 // Apply stealth evasions once at module load.
 chromium.use(StealthPlugin());
@@ -89,23 +88,16 @@ export async function extractWeb(safe: SafeUrl): Promise<Extraction> {
       html,
     });
 
-    const dom = new JSDOM(html, { url: safe.url.toString() });
-    const reader = new Readability(dom.window.document);
-    const article = reader.parse();
-
-    let text = article?.textContent?.trim() ?? "";
-    if (!text) {
-      text = dom.window.document.body?.textContent?.trim() ?? "";
-      warnings.push("Readability found no main content; used raw body text");
-    }
+    const { text, title, readabilityUsed } = readableText(html, safe.url.toString());
+    if (!readabilityUsed) warnings.push("Readability found no main content; used raw body text");
 
     return {
       text,
-      title: article?.title?.trim() || pageTitle || null,
+      title: title || pageTitle || null,
       sourceType: "web",
       provenance: {
         extractor: "playwright-stealth+readability",
-        readabilityUsed: Boolean(article?.textContent),
+        readabilityUsed,
       },
       warnings,
     };
