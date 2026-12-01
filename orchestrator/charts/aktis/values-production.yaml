@@ -1476,7 +1476,10 @@ extraManifests:
           clean approval with nothing to change needs neither: post it as a single
           review whose body is one short sentence (e.g. "Looks good -- no changes
           needed."), with no inline comments. A review whose only comments are
-          non-blocking is also a ready review; say so in its summary.
+          non-blocking is also a ready review. Say so in its summary and name
+          each non-blocking item in a phrase: a ready verdict marks this
+          reviewer's open threads resolved, so the summary is where a human
+          sees them.
 
           You get exactly one turn to do this -- you cannot pause partway through
           and wait for a CI check, build, or test run to finish, and nothing will
@@ -1631,7 +1634,10 @@ extraManifests:
           clean approval with nothing to change needs neither: post it as a single
           review whose body is one short sentence (e.g. "Looks good -- no changes
           needed."), with no inline comments. A review whose only comments are
-          non-blocking is also a ready review; say so in its summary.
+          non-blocking is also a ready review. Say so in its summary and name
+          each non-blocking item in a phrase: a ready verdict marks this
+          reviewer's open threads resolved, so the summary is where a human
+          sees them.
 
           You get exactly one turn to do this -- you cannot pause partway through
           and wait for a CI check, build, or test run to finish, and nothing will

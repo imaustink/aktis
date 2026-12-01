@@ -93,6 +93,15 @@ machinery; the factory itself is just EventTrigger CRs.
     only non-blocking comments records `ready`, since every
     `changes-requested` costs a whole fix-and-review round. Fix runs
     address both kinds.
+  - After a `ready` verdict the runner, not the model, leaves the PR
+    mergeable. It dismisses that reviewer's earlier `CHANGES_REQUESTED`
+    reviews, which GitHub otherwise keeps until the same reviewer approves.
+    It also resolves the open threads that reviewer started. "That reviewer"
+    is whoever posted the review during the turn (the App bot, or a delegated
+    human). Threads started by anyone else are never touched, and if more
+    than one person reviewed during the turn, nothing is changed. It's
+    best-effort: a failure is logged and never fails the review
+    (`catalog/agents/*/src/reviewSettle.ts`).
   - On a run whose trigger sets `target.outcome: coordination`, the model
     runs `aktis-coordinate proceed|wait <N>|stack <N>`, recorded as
     `outcome.coordination`.
