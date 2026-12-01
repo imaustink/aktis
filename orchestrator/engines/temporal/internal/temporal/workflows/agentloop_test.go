@@ -70,6 +70,8 @@ type loopEnv struct {
 	// answers GetAgentRunPhase (default: a started, running pod).
 	agentRunStops  []string
 	agentRunStatus func() toolrun.Status
+	// agentRunAttaches records AttachAgentRun calls (a re-attach while quiet).
+	agentRunAttaches []string
 	// agentTools is what ResolveAgentTools returns for a child agent's own
 	// declared toolRefs (ADR 0028).
 	agentTools []catalog.ToolDescriptor

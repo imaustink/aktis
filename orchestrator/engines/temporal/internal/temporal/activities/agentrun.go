@@ -18,6 +18,7 @@ const (
 	SendAgentDownActivityName    = "SendAgentDown"
 	DetachAgentRunActivityName   = "DetachAgentRun"
 	StopAgentRunActivityName     = "StopAgentRun"
+	AttachAgentRunActivityName   = "AttachAgentRun"
 )
 
 type LaunchAgentRunInput struct {
@@ -176,6 +177,24 @@ func (a *AgentRunActivities) SendAgentDown(ctx context.Context, in AgentDownInpu
 	default:
 		return fmt.Errorf("unsupported down-message type %q", in.Type)
 	}
+}
+
+// AttachAgentRun (re-)subscribes this worker to a running agent's up-messages,
+// for the calling workflow. Idempotent: a worker that already bridges the run
+// only rebinds it.
+//
+// The bridge's subscription lives in the worker process that launched the
+// run. A worker restarted mid-run (a rollout) has none, and nothing else would
+// make one until the workflow next sends the agent something, which a working
+// agent rarely needs. Its heartbeats then go nowhere and the run is reported
+// as having gone silent. The bridged workflow calls this whenever the agent
+// has been quiet for a while, so a replacement worker reconnects within that.
+func (a *AgentRunActivities) AttachAgentRun(ctx context.Context, runID string) error {
+	workflowID := workflowIDFromContext(ctx)
+	if runID == "" || workflowID == "" {
+		return fmt.Errorf("attach requires a runId and a calling workflow")
+	}
+	return a.Bridge.Attach(runID, workflowID)
 }
 
 // StopAgentRun deletes a run the workflow gave up on, pod included.
