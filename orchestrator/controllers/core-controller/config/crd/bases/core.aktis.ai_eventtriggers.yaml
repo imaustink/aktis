@@ -142,6 +142,41 @@ spec:
                     - group
                     - keyParam
                     type: object
+                  waitForChecks:
+                    description: |-
+                      waitForChecks holds the completion event back until the checks on the
+                      current head commit of the pull request named by two of this trigger's
+                      params have all finished (check runs and commit statuses), the pull
+                      request is closed or merged, or timeoutMinutes pass. The event is then
+                      published with body.checks: {state, headSha, failing, pending}, state
+                      being passing, failing, pending (timed out), none (no checks at all) or
+                      closed. Params that are not a repository and a positive number publish
+                      at once without body.checks. With waitUntilClosed, the checks are
+                      waited for after the close; with serialize, before the queue.
+                    properties:
+                      numberParam:
+                        description: numberParam names the spec.params key holding
+                          the pull request number.
+                        minLength: 1
+                        type: string
+                      repositoryParam:
+                        description: repositoryParam names the spec.params key holding
+                          "owner/name".
+                        minLength: 1
+                        type: string
+                      timeoutMinutes:
+                        default: 60
+                        description: |-
+                          timeoutMinutes is how long the event waits for the checks to finish
+                          before it is published with state "pending". Default 60.
+                        format: int32
+                        maximum: 360
+                        minimum: 1
+                        type: integer
+                    required:
+                    - numberParam
+                    - repositoryParam
+                    type: object
                   waitUntilClosed:
                     description: |-
                       waitUntilClosed holds the completion event back until the GitHub issue

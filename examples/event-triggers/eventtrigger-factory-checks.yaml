@@ -1,0 +1,53 @@
+# Software factory, step 3c (docs/adr/0062): a review judged the pull request
+# ready. Before it goes to a human (factory-handoff) or the next phase starts
+# on top of it (factory-phase), its checks have to finish. A review runs
+# minutes after a push, usually while CI is still running, and a ready verdict
+# used to hand off a PR whose checks then failed (#390).
+#
+# Runs nothing (target none). Its completion is held by the gateway
+# (`onComplete.waitForChecks`) until every check on the PR's current head
+# commit has finished, the PR closes, or `timeoutMinutes` passes, and arrives
+# with `body.checks.state`:
+#
+#   passing / none   -> factory-phase (a phase that isn't the last), else factory-handoff
+#   failing          -> factory-fix (it fixes or re-runs failing checks), within the fix cap
+#   pending / closed -> factory-handoff, saying why
+#
+# The phase and cap params are carried through unchanged. `origin` and
+# `headRepository` keep github-pr-review's fork rule: a fork PR's failing
+# checks are never handed to a write-credentialed fix run.
+apiVersion: core.aktis.ai/v1alpha1
+kind: EventTrigger
+metadata:
+  name: factory-checks
+spec:
+  sourceRef: runs
+  match:
+    cel: >-
+      source == "runs" && kind == "run" &&
+      body.trigger in ["factory-review", "github-pr-review"] && body.status == "succeeded" &&
+      has(body.outcome.verdict) && body.outcome.verdict == "ready"
+  params:
+    repository: body.params.repository
+    number: body.params.number
+    origin: body.trigger
+    headRepository: 'has(body.params.headRepository) ? body.params.headRepository : ""'
+    issue: 'has(body.params.issue) ? body.params.issue : ""'
+    phase: 'has(body.params.phase) ? body.params.phase : ""'
+    phases: 'has(body.params.phases) ? body.params.phases : ""'
+    stack: 'has(body.params.stack) ? body.params.stack : ""'
+    fixBase: 'has(body.params.fixBase) ? body.params.fixBase : ""'
+    reviewBase: 'has(body.params.reviewBase) ? body.params.reviewBase : ""'
+  target:
+    none: {}
+  reply:
+    github:
+      repository: "{{repository}}"
+      issueNumber: "{{number}}"
+      ack: "⏳ The automated review found no blocking issues. Waiting for this pull request's checks to finish before handing it over."
+  onComplete:
+    emitTo: runs
+    waitForChecks:
+      repositoryParam: repository
+      numberParam: number
+      timeoutMinutes: 60

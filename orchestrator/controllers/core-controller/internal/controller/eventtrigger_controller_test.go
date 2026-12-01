@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -494,6 +495,40 @@ var _ = Describe("EventTrigger Controller", func() {
 			err := k8sClient.Create(ctx, emitting("emit-empty", ""))
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("emitTo"))
+		})
+
+		It("is Ready when waitForChecks names params, and defaults its timeout to 60 minutes", func() {
+			source := runSource()
+			Expect(k8sClient.Create(ctx, source)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, source) })
+
+			t := emitting("emit-checks-ok", runsName)
+			t.Spec.OnComplete.WaitForChecks = &corev1alpha1.OnCompleteWaitForChecks{RepositoryParam: "repo", NumberParam: "number"}
+			Expect(readyAfterReconcile(t).Status).To(Equal(metav1.ConditionTrue))
+
+			var got corev1alpha1.EventTrigger
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "emit-checks-ok", Namespace: "default"}, &got)).To(Succeed())
+			Expect(got.Spec.OnComplete.WaitForChecks.TimeoutMinutes).NotTo(BeNil())
+			Expect(*got.Spec.OnComplete.WaitForChecks.TimeoutMinutes).To(Equal(int32(60)))
+		})
+
+		It("is InvalidOnComplete when waitForChecks names a missing param", func() {
+			t := emitting("emit-checks-missing", runsName)
+			t.Spec.OnComplete.WaitForChecks = &corev1alpha1.OnCompleteWaitForChecks{RepositoryParam: "repo", NumberParam: "pr"}
+			cond := readyAfterReconcile(t)
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(cond.Reason).To(Equal("InvalidOnComplete"))
+			Expect(cond.Message).To(ContainSubstring("waitForChecks.numberParam"))
+		})
+
+		It("rejects a waitForChecks timeout outside 1-360 minutes at admission", func() {
+			for i, minutes := range []int32{0, 361} {
+				t := emitting(fmt.Sprintf("emit-checks-timeout-%d", i), runsName)
+				t.Spec.OnComplete.WaitForChecks = &corev1alpha1.OnCompleteWaitForChecks{RepositoryParam: "repo", NumberParam: "number", TimeoutMinutes: &minutes}
+				err := k8sClient.Create(ctx, t)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("timeoutMinutes"))
+			}
 		})
 	})
 

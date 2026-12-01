@@ -19,7 +19,8 @@ import { workflowIds, type IssueRef } from "./model.js";
  *
  * It drives each workflow through the paths a change is most likely to
  * reorder -- queue turns with a release, a handoff and a claim; a held
- * `waitUntilClosed` with a failed publish; an identity-link resume with a
+ * `waitUntilClosed` with a failed publish; a held `waitForChecks` with a
+ * failed read and a push; an identity-link resume with a
  * retried label removal; a conflict sweep -- and writes each history to
  * src/runs/__histories__/. Re-capture only alongside a change that is meant
  * to break replay (one shipped behind Worker Versioning, say), never to make
@@ -72,6 +73,7 @@ function activities(overrides: Partial<RunActivities>): RunActivities {
     removeLabel: async () => {},
     planHold: async () => ({}),
     holdState: async () => "released",
+    readChecks: async () => ({ state: "passing", headSha: "a".repeat(40), failing: [], pending: [] }),
     emitRunEvent: async () => "accepted",
     commentChainDropped: async () => {},
     enqueue: async () => {},
@@ -184,6 +186,38 @@ describe.skipIf(!process.env.CAPTURE_WORKFLOW_HISTORIES)("capture workflow histo
     expect(labelTries).toBe(2);
     await save(t, "eventRun-identity-link", ids.run);
     await save(t, "heldRunEvent-wait-until-closed", ids.held);
+    await t.stop();
+  });
+
+  it("waitForChecks: a pending read, a failed read, a push, then passing checks published", async () => {
+    const t = await testRuns({ checksPollMs: 20 }, { taskQueue: HISTORY_TASK_QUEUE });
+    let reads = 0;
+    let published: unknown;
+    await t.serve(
+      activities({
+        planHold: async () => ({ waitForChecks: { pr: { ...ISSUE, number: 12 }, timeoutMs: 60 * 60 * 1000 } }),
+        readChecks: async () => {
+          reads++;
+          // The second read fails once; its activity retry is the third.
+          if (reads === 2) throw new Error("GitHub GET failed: 502");
+          if (reads <= 3) return { state: "pending", headSha: "a".repeat(40), failing: [], pending: ["test"] };
+          return { state: "passing", headSha: "b".repeat(40), failing: [], pending: [] };
+        },
+        emitRunEvent: async (_completed, opts) => {
+          published = opts.checks;
+          return "accepted";
+        },
+      }),
+    );
+    await t.runs.startEventRun({
+      invocationId: "checked",
+      envelope: envelope("checked"),
+      trigger: trigger("checks", { emitTo: "next", waitForChecks: { repositoryParam: "repository", numberParam: "number" } }),
+    });
+    const ids = { run: workflowIds.eventRun(t.taskQueue, "checked"), held: workflowIds.heldRunEvent(t.taskQueue, "checked") };
+    await until(async () => (await closed(t, ids.run)) && published !== undefined && (await closed(t, ids.held)), "the checked publish");
+    expect(published).toEqual({ state: "passing", headSha: "b".repeat(40), failing: [], pending: [] });
+    await save(t, "heldRunEvent-wait-for-checks", ids.held);
     await t.stop();
   });
 

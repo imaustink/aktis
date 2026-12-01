@@ -193,6 +193,7 @@ interface Harness {
   getPullRequest: ReturnType<typeof vi.fn>;
   getAssignmentActors: ReturnType<typeof vi.fn>;
   listOpenWork: ReturnType<typeof vi.fn>;
+  getCommitChecks: ReturnType<typeof vi.fn>;
   replyFetch: ReturnType<typeof vi.fn>;
   secretsGet: ReturnType<typeof vi.fn>;
   resolve: ReturnType<typeof vi.spyOn>;
@@ -257,6 +258,7 @@ async function start(
   const getPullRequest = vi.fn(async (): Promise<unknown> => undefined);
   const getAssignmentActors = vi.fn(async (): Promise<Map<string, string>> => new Map());
   const listOpenWork = vi.fn(async (): Promise<{ pullRequests: number[]; issues: number[] }> => ({ pullRequests: [], issues: [] }));
+  const getCommitChecks = vi.fn(async (): Promise<{ checkRuns: unknown[]; statuses: unknown[] }> => ({ checkRuns: [], statuses: [] }));
   const replyFetch = vi.fn(async () => {
     order.push("http");
     return new Response(null, { status: 204 });
@@ -283,6 +285,7 @@ async function start(
       getPullRequest,
       getAssignmentActors,
       listOpenWork,
+      getCommitChecks,
     } as unknown as GithubReplyClient,
     replyFetch: replyFetch as unknown as typeof fetch,
     log: (line) => logs.push(line),
@@ -315,6 +318,7 @@ async function start(
     getPullRequest,
     getAssignmentActors,
     listOpenWork,
+    getCommitChecks,
     replyFetch,
     secretsGet,
     resolve,
@@ -1943,6 +1947,165 @@ describe("held run events and conflict events (docs/adr/0055)", () => {
     finishFirst();
     await waitFor(() => expect(runEvents(h)).toHaveLength(2));
     await waitFor(async () => expect(await held(h)).toEqual([]));
+  });
+
+  describe("onComplete.waitForChecks", () => {
+    const SHA = "a".repeat(40);
+    const PUSHED = "b".repeat(40);
+    const CHECKS: AcceptedTrigger = {
+      name: "factory-checks",
+      sessionId: "event:checks",
+      reply: { github: { repository: "acme/widgets", issueNumber: 12 } },
+      params: { repository: "acme/widgets", number: "12" },
+      onComplete: { emitTo: "runs", waitForChecks: { repositoryParam: "repository", numberParam: "number" } },
+    };
+    const pr = (headSha = SHA, state: "open" | "closed" = "open") => ({ number: 12, state, headSha });
+    const checkRun = (id: number, name: string, status: string, conclusion: string | null = null) => ({ id, name, status, conclusion });
+    const checksOf = (h: Harness, i = 0) => (runEvents(h)[i]?.body as { checks?: unknown }).checks;
+    /** Checks still running on the PR's head. */
+    const running = (h: Harness, headSha = SHA) => {
+      h.getPullRequest.mockResolvedValue(pr(headSha));
+      h.getCommitChecks.mockResolvedValue({ checkRuns: [checkRun(1, "build", "completed", "success"), checkRun(2, "test", "in_progress")], statuses: [] });
+    };
+
+    it("holds the completion while checks run, then publishes it with body.checks once they pass", async () => {
+      const h = await start();
+      running(h);
+      chain(h, CHECKS);
+      await postGithub(h);
+      await waitFor(async () => expect(await held(h)).toHaveLength(1));
+      await waitFor(() => expect(h.getCommitChecks).toHaveBeenCalledWith("acme", "widgets", SHA));
+      await settle();
+      expect(runEvents(h)).toHaveLength(0);
+      expect(h.logs.some((l) => l.includes("held until the checks on acme/widgets#12 finish (at most 60 minutes)"))).toBe(true);
+
+      h.getCommitChecks.mockResolvedValue({
+        checkRuns: [checkRun(1, "build", "completed", "success"), checkRun(2, "test", "completed", "success")],
+        statuses: [{ context: "ci/legacy", state: "success" }],
+      });
+      await waitFor(() => expect(runEvents(h)).toHaveLength(1));
+      expect(runEvents(h)[0]?.body).toMatchObject({ trigger: "factory-checks", params: { number: "12" } });
+      expect(checksOf(h)).toEqual({ state: "passing", headSha: SHA, failing: [], pending: [] });
+      await waitFor(async () => expect(await held(h)).toEqual([]));
+    });
+
+    it("evaluates the PR's current head: a push while held is what gets reported (failing)", async () => {
+      const h = await start();
+      running(h);
+      chain(h, CHECKS);
+      await postGithub(h);
+      await waitFor(() => expect(h.getCommitChecks).toHaveBeenCalledWith("acme", "widgets", SHA));
+
+      h.getPullRequest.mockResolvedValue(pr(PUSHED));
+      h.getCommitChecks.mockImplementation(async (_o: string, _r: string, sha: string) =>
+        sha === PUSHED
+          ? { checkRuns: [checkRun(3, "build", "completed", "success"), checkRun(4, "test", "completed", "failure")], statuses: [{ context: "ci/legacy", state: "error" }] }
+          : { checkRuns: [checkRun(2, "test", "in_progress")], statuses: [] },
+      );
+      await waitFor(() => expect(runEvents(h)).toHaveLength(1));
+      expect(checksOf(h)).toEqual({ state: "failing", headSha: PUSHED, failing: ["test", "ci/legacy"], pending: [] });
+    });
+
+    it("publishes closed when the PR is closed or merged while held", async () => {
+      const h = await start();
+      running(h);
+      chain(h, CHECKS);
+      await postGithub(h);
+      await waitFor(async () => expect(await held(h)).toHaveLength(1));
+      h.getPullRequest.mockResolvedValue(pr(SHA, "closed"));
+      await waitFor(() => expect(runEvents(h)).toHaveLength(1));
+      expect(checksOf(h)).toEqual({ state: "closed", headSha: SHA, failing: [], pending: [] });
+    });
+
+    it("waits out the grace when no checks are registered yet, then publishes none", async () => {
+      const h = await start({}, SECRETS, { checksGraceMs: 1500 });
+      h.getPullRequest.mockResolvedValue(pr());
+      chain(h, CHECKS);
+      await postGithub(h);
+      await waitFor(async () => expect(await held(h)).toHaveLength(1));
+      await waitFor(() => expect(h.getCommitChecks).toHaveBeenCalled());
+      expect(runEvents(h)).toHaveLength(0);
+      await waitFor(() => expect(runEvents(h)).toHaveLength(1));
+      expect(checksOf(h)).toEqual({ state: "none", headSha: SHA, failing: [], pending: [] });
+    });
+
+    it("times out to pending, listing the checks still running", async () => {
+      const h = await start();
+      running(h);
+      chain(h);
+      // Started directly: timeoutMinutes is at least 1, too long for a test.
+      await h.temporal.runs.startHeld("checks-timeout", {
+        completed: {
+          envelope: { source: "github", kind: "webhook", id: "d-1", time: "t", headers: {}, sender: {}, repository: "acme/widgets", body: {} },
+          sender: { login: "alice" },
+          trigger: CHECKS,
+          finished: { status: "succeeded" },
+        },
+        waitForChecks: { pr: { owner: "acme", repo: "widgets", number: 12 }, timeoutMs: 500 },
+      });
+      await waitFor(() => expect(runEvents(h)).toHaveLength(1));
+      expect(checksOf(h)).toEqual({ state: "pending", headSha: SHA, failing: [], pending: ["test"] });
+      expect(h.logs.some((l) => l.includes("checks on acme/widgets#12 at aaaaaaaaaaaa are pending"))).toBe(true);
+    });
+
+    it("retries a GitHub error: it never concludes a state", async () => {
+      const h = await start();
+      h.getPullRequest.mockResolvedValue(pr());
+      h.getCommitChecks.mockRejectedValueOnce(new Error("GitHub GET failed: 502")).mockResolvedValue({
+        checkRuns: [checkRun(1, "build", "completed", "success")],
+        statuses: [],
+      });
+      chain(h, CHECKS);
+      await postGithub(h);
+      await waitFor(() => expect(runEvents(h)).toHaveLength(1));
+      expect(h.getCommitChecks.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(checksOf(h)).toEqual({ state: "passing", headSha: SHA, failing: [], pending: [] });
+    });
+
+    it.each([
+      ["an unusable number", { number: "none" }],
+      ["an unusable repository", { repository: "not a repo" }],
+    ])("publishes at once without body.checks on %s", async (_, params) => {
+      const h = await start();
+      chain(h, { ...CHECKS, params: { ...CHECKS.params!, ...params } });
+      await postGithub(h);
+      await waitFor(() => expect(runEvents(h)).toHaveLength(1));
+      expect(runEvents(h)[0]?.body).not.toHaveProperty("checks");
+      expect(h.getCommitChecks).not.toHaveBeenCalled();
+      expect(h.logs.some((l) => l.includes("not waiting for checks") && l.includes("publishing without body.checks"))).toBe(true);
+    });
+
+    it("composes with waitUntilClosed: the wait first, then the checks; depth restarts only for the wait", async () => {
+      const BOTH: AcceptedTrigger = {
+        ...PARK,
+        params: { ...PARK.params!, pr: "12" },
+        onComplete: { ...PARK.onComplete!, waitForChecks: { repositoryParam: "repository", numberParam: "pr" } },
+      };
+      const h = await start();
+      h.getPullRequest.mockResolvedValue(pr());
+      h.getCommitChecks.mockResolvedValue({ checkRuns: [checkRun(1, "build", "completed", "success")], statuses: [] });
+      chain(h, BOTH);
+      await postGithub(h);
+      await waitFor(async () => expect(await held(h)).toEqual([{ parkedOn: "acme/widgets#7", waitFor: "acme/widgets#5" }]));
+      await settle();
+      expect(h.getCommitChecks).not.toHaveBeenCalled();
+      issueClosed(h, 5);
+      await waitFor(() => expect(runEvents(h)).toHaveLength(1));
+      expect(checksOf(h)).toEqual({ state: "passing", headSha: SHA, failing: [], pending: [] });
+      expect((runEvents(h)[0]?.body as { chain: unknown }).chain).toMatchObject({ depth: 1 });
+    });
+
+    it("does not reset the chain depth on its own", async () => {
+      const FIRST: AcceptedTrigger = { ...COORDINATE, name: "factory-review", onComplete: { emitTo: "runs" } };
+      const h = await start();
+      h.getPullRequest.mockResolvedValue(pr());
+      h.getCommitChecks.mockResolvedValue({ checkRuns: [checkRun(1, "build", "completed", "success")], statuses: [] });
+      chain(h, FIRST, CHECKS);
+      await postGithub(h);
+      await waitFor(() => expect(runEvents(h)).toHaveLength(2));
+      expect((runEvents(h)[1]?.body as { chain: unknown }).chain).toMatchObject({ depth: 2 });
+      expect(checksOf(h, 1)).toMatchObject({ state: "passing" });
+    });
   });
 
   describe("onComplete.inFlight (docs/adr/0055 §3)", () => {

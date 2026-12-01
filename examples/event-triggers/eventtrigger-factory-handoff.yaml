@@ -26,8 +26,13 @@ spec:
           (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] - (has(body.params.fixBase) && body.params.fixBase.matches('^[0-9]+$') ? int(body.params.fixBase) : 0) < 2) &&
           (body.trigger != "github-pr-review" ||
            (has(body.params.headRepository) && body.params.headRepository == body.params.repository))) &&
-        !(body.trigger == "factory-review" && body.status == "succeeded" &&
-        has(body.outcome.verdict) && body.outcome.verdict == "ready" &&
+        !(body.status == "succeeded" && has(body.outcome.verdict) && body.outcome.verdict == "ready")) ||
+       (body.trigger == "factory-checks" &&
+        !(has(body.checks) && body.checks.state == "failing" &&
+        (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] - (has(body.params.fixBase) && body.params.fixBase.matches('^[0-9]+$') ? int(body.params.fixBase) : 0) < 2) &&
+        (!has(body.params.origin) || body.params.origin != "github-pr-review" ||
+         (has(body.params.headRepository) && body.params.headRepository == body.params.repository))) &&
+        !((!has(body.checks) || body.checks.state in ["passing", "none"]) &&
         has(body.params.phase) && has(body.params.phases) && has(body.params.issue) && has(body.params.stack) &&
         body.params.phase.matches('^[1-5]$') && body.params.phases.matches('^[1-5]$') &&
         body.params.issue.matches('^[1-9][0-9]*$') &&
@@ -50,7 +55,20 @@ spec:
       body.trigger == "factory-phase" ?
         "phase " + body.params.phase + " of " + body.params.phases + " did not open a pull request, so the rest of" +
         " the plan needs a human (the earlier phases' pull requests are still drafts)" :
-      (body.status == "succeeded" && has(body.outcome.verdict) && body.outcome.verdict == "ready" &&
+      (body.trigger == "factory-checks" && has(body.checks) && body.checks.state == "pending") ?
+        "the reviewer judged it ready to merge, but its checks were still running after 60 minutes, so they" +
+        " need a look before it merges" :
+      (body.trigger == "factory-checks" && has(body.checks) && body.checks.state == "closed") ?
+        "the pull request was closed while waiting for its checks" :
+      (body.trigger == "factory-checks" && has(body.checks) && body.checks.state == "failing" &&
+       has(body.params.origin) && body.params.origin == "github-pr-review" &&
+       !(has(body.params.headRepository) && body.params.headRepository == body.params.repository)) ?
+        "the reviewer judged it ready, but its checks are failing, and the pull request's branch is not in this" +
+        " repository, so they are not fixed automatically" :
+      (body.trigger == "factory-checks" && has(body.checks) && body.checks.state == "failing") ?
+        "the reviewer judged it ready, but its checks are failing and the automated fix rounds are used up" +
+        " (see the pull request's checks)" :
+      (body.trigger == "factory-checks" &&
        has(body.params.phase) && has(body.params.phases) && body.params.phases != "" && body.params.phases != "1" &&
        body.params.phase == body.params.phases) ?
         "all " + body.params.phases + " phases are done and the last one was judged ready to merge. Every" +
@@ -60,7 +78,11 @@ spec:
       (body.trigger == "factory-resync" && body.status != "succeeded") ? "the automated conflict resolution did not succeed" :
       body.trigger == "factory-resync" ? "the automated conflict resolution pushed no changes, so the conflicts need a human" :
       body.status != "succeeded" ? "the review run did not succeed" :
-      (has(body.outcome.verdict) && body.outcome.verdict == "ready") ? "the reviewer judged it ready to merge" :
+      (body.trigger == "factory-checks" && !has(body.checks)) ?
+        "the reviewer judged it ready to merge (its checks could not be read)" :
+      (body.trigger == "factory-checks" && body.checks.state == "none") ?
+        "the reviewer judged it ready to merge (it has no checks)" :
+      body.trigger == "factory-checks" ? "the reviewer judged it ready to merge and its checks pass" :
       (body.trigger == "github-pr-review" && has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
        !(has(body.params.headRepository) && body.params.headRepository == body.params.repository)) ? "changes were requested, but the pull request's branch is not in this repository, so it is not fixed automatically" :
       (has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&

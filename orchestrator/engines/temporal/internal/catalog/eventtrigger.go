@@ -151,6 +151,10 @@ type EventTriggerOnComplete struct {
 	// it decides when to emit the completion event.
 	WaitUntilClosed *OnCompleteWaitUntilClosed `json:"waitUntilClosed,omitempty"`
 	Serialize       *OnCompleteSerialize       `json:"serialize,omitempty"`
+	// WaitForChecks is passed through the same way: the gateway holds the
+	// completion until the named PR's checks finish and publishes it with
+	// body.checks. Validated here (compile) like the CRD validates it.
+	WaitForChecks *OnCompleteWaitForChecks `json:"waitForChecks,omitempty"`
 	// InFlight (docs/adr/0055 §3) is passed through the same way: the gateway
 	// reads the repository's open work when it publishes the completion.
 	InFlight *OnCompleteInFlight `json:"inFlight,omitempty"`
@@ -175,6 +179,21 @@ type OnCompleteWaitUntilClosed struct {
 	RepositoryParam string `json:"repositoryParam"`
 	NumberParam     string `json:"numberParam"`
 }
+
+// OnCompleteWaitForChecks names the params holding the pull request whose
+// checks the completion event waits for, and how long (minutes, 1-360; the
+// gateway defaults an unset one to 60).
+type OnCompleteWaitForChecks struct {
+	RepositoryParam string `json:"repositoryParam"`
+	NumberParam     string `json:"numberParam"`
+	TimeoutMinutes  *int   `json:"timeoutMinutes,omitempty"`
+}
+
+// Bounds of onComplete.waitForChecks.timeoutMinutes (the CRD's too).
+const (
+	WaitForChecksMinMinutes = 1
+	WaitForChecksMaxMinutes = 360
+)
 
 // OnCompleteSerialize names the queue (group + key param) completion events
 // are emitted through one at a time.
@@ -638,6 +657,17 @@ func (d *EventTriggerDescriptor) compile() error {
 	// Identity modes apply to agent runs; a tool has none (docs/adr/0049).
 	if d.Spec.Target.ToolRef != "" && d.Spec.Target.Identity != "" {
 		return fmt.Errorf("identity cannot be set with toolRef")
+	}
+	// The CRD enforces these; re-checked because the gateway would otherwise
+	// hold on a missing param or for a timeout nobody configured.
+	if oc := d.Spec.OnComplete; oc != nil && oc.WaitForChecks != nil {
+		c := oc.WaitForChecks
+		if c.RepositoryParam == "" || c.NumberParam == "" {
+			return fmt.Errorf("onComplete.waitForChecks: repositoryParam and numberParam are required")
+		}
+		if t := c.TimeoutMinutes; t != nil && (*t < WaitForChecksMinMinutes || *t > WaitForChecksMaxMinutes) {
+			return fmt.Errorf("onComplete.waitForChecks.timeoutMinutes must be %d-%d, got %d", WaitForChecksMinMinutes, WaitForChecksMaxMinutes, *t)
+		}
 	}
 
 	if expr := strings.TrimSpace(d.Spec.Match.CEL); expr != "" {

@@ -24,11 +24,16 @@ spec:
   match:
     cel: >-
       source == "runs" && kind == "run" &&
-      body.trigger in ["factory-review", "github-pr-review"] &&
-      has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
-      (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] - (has(body.params.fixBase) && body.params.fixBase.matches('^[0-9]+$') ? int(body.params.fixBase) : 0) < 2) &&
-      (body.trigger != "github-pr-review" ||
-       (has(body.params.headRepository) && body.params.headRepository == body.params.repository))
+      ((body.trigger in ["factory-review", "github-pr-review"] &&
+        has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
+        (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] - (has(body.params.fixBase) && body.params.fixBase.matches('^[0-9]+$') ? int(body.params.fixBase) : 0) < 2) &&
+        (body.trigger != "github-pr-review" ||
+         (has(body.params.headRepository) && body.params.headRepository == body.params.repository))) ||
+       (body.trigger == "factory-checks" &&
+        has(body.checks) && body.checks.state == "failing" &&
+        (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] - (has(body.params.fixBase) && body.params.fixBase.matches('^[0-9]+$') ? int(body.params.fixBase) : 0) < 2) &&
+        (!has(body.params.origin) || body.params.origin != "github-pr-review" ||
+         (has(body.params.headRepository) && body.params.headRepository == body.params.repository))))
   params:
     repository: body.params.repository
     number: body.params.number
@@ -47,9 +52,9 @@ spec:
   target:
     agentRef: "opencode-swe-agent"
     promptTemplate: |
-      Pull request {{repository}}#{{number}} just received an automated code
-      review that requested changes. Read its title and description with
-      `gh pr view {{number}}`.
+      Pull request {{repository}}#{{number}} needs changes: an automated code
+      review requested them, or a review judged it ready but its checks are
+      failing. Read its title and description with `gh pr view {{number}}`.
 
       Address the automated review's feedback on this pull request and get it
       ready to merge. Work only in {{repository}} and only on this PR's

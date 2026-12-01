@@ -354,6 +354,7 @@ async function main(): Promise<void> {
     settings: {
       ...DEFAULT_RUN_SETTINGS,
       heldEventCheckMs: Math.max(1000, config.heldEventStateCheckIntervalMs ?? DEFAULT_RUN_SETTINGS.heldEventCheckMs),
+      checksPollMs: Math.max(1000, config.checksPollIntervalMs ?? DEFAULT_RUN_SETTINGS.checksPollMs!),
       // Each poll may also wait on an identity link and its resumed turn; the
       // slack keeps Temporal from cutting off a poll the gateway still allows.
       turnTimeoutMs: config.pollTimeoutMs + 10 * 60 * 1000,

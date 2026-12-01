@@ -244,15 +244,21 @@ export function parseAcceptedTrigger(raw: unknown): AcceptedTrigger {
 
 /**
  * `onComplete` as the engine echoed it. A malformed `waitUntilClosed` /
- * `serialize` is dropped rather than half-parsed -- the gateway then emits
- * straight away, which is the behaviour without the hold (docs/adr/0055 §2).
+ * `waitForChecks` / `serialize` is dropped rather than half-parsed -- the
+ * gateway then emits straight away, which is the behaviour without the hold
+ * (docs/adr/0055 §2). A `waitForChecks.timeoutMinutes` that is not an
+ * integer 1-360 is dropped on its own (the hold keeps its 60-minute default):
+ * the engine rejects one, so it never should arrive.
  */
 function parseOnComplete(oc: Record<string, unknown>): { onComplete?: AcceptedOnComplete } {
   const emitTo = oc.emitTo;
   if (typeof emitTo !== "string" || !emitTo) return {};
   const nonEmpty = (v: unknown): v is string => typeof v === "string" && v !== "";
   const w = isPlainObject(oc.waitUntilClosed) ? oc.waitUntilClosed : undefined;
+  const c = isPlainObject(oc.waitForChecks) ? oc.waitForChecks : undefined;
   const s = isPlainObject(oc.serialize) ? oc.serialize : undefined;
+  const timeout = c?.timeoutMinutes;
+  const timeoutOk = typeof timeout === "number" && Number.isInteger(timeout) && timeout >= 1 && timeout <= 360;
   const f = isPlainObject(oc.inFlight) ? oc.inFlight : undefined;
   const labels = f && Array.isArray(f.issueLabels) ? f.issueLabels.filter(nonEmpty) : [];
   return {
@@ -260,6 +266,9 @@ function parseOnComplete(oc: Record<string, unknown>): { onComplete?: AcceptedOn
       emitTo,
       ...(w && nonEmpty(w.repositoryParam) && nonEmpty(w.numberParam)
         ? { waitUntilClosed: { repositoryParam: w.repositoryParam, numberParam: w.numberParam } }
+        : {}),
+      ...(c && nonEmpty(c.repositoryParam) && nonEmpty(c.numberParam)
+        ? { waitForChecks: { repositoryParam: c.repositoryParam, numberParam: c.numberParam, ...(timeoutOk ? { timeoutMinutes: timeout } : {}) } }
         : {}),
       ...(s && nonEmpty(s.group) && nonEmpty(s.keyParam) ? { serialize: { group: s.group, keyParam: s.keyParam } } : {}),
       // Malformed, it is dropped: the event then carries no `inFlight`, which

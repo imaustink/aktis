@@ -1,4 +1,5 @@
 import { resolveGithubToken, type GithubAuthConfig } from "@aktis/github-app-auth";
+import type { CheckRunInfo, CommitStatusInfo } from "./runs/checks.js";
 
 /**
  * Marker prefixed onto every comment this gateway posts. Lets
@@ -56,6 +57,8 @@ const DEFAULT_REMOVE_LABEL_RETRY_ATTEMPTS = 3;
 const DEFAULT_REMOVE_LABEL_RETRY_DELAY_MS = 500;
 /** Timeline pages {@link GithubReplyClient.getAssignmentActors} reads: 1000 events is far past any factory PR's. */
 const TIMELINE_MAX_PAGES = 10;
+/** Pages of 100 {@link GithubReplyClient.getCommitChecks} reads per list: far past any real CI matrix. */
+const CHECKS_MAX_PAGES = 10;
 
 /** Minimal GitHub REST client: posts a reply comment on an issue, and removes a trigger label once a run finishes. */
 export class GithubReplyClient {
@@ -287,6 +290,48 @@ export class GithubReplyClient {
       for (const n of numbers(body, (item) => item.pull_request === undefined)) issues.add(n);
     }
     return { pullRequests: numbers(pulls, () => true), issues: [...issues].sort((a, b) => a - b) };
+  }
+
+  /**
+   * The check runs and legacy commit statuses on one commit -- what a held
+   * `waitForChecks` completion waits on (docs/event-triggers.md §10). Check
+   * runs with `filter=latest` (a re-run supersedes the attempt it re-ran),
+   * and the combined status's statuses (the latest per context), each read
+   * up to {@link CHECKS_MAX_PAGES} pages of 100. Throws on any failure: a
+   * partial read must never be classified.
+   */
+  async getCommitChecks(owner: string, repo: string, sha: string): Promise<{ checkRuns: CheckRunInfo[]; statuses: CommitStatusInfo[] }> {
+    const base = `/repos/${owner}/${repo}/commits/${encodeURIComponent(sha)}`;
+    const checkRuns: CheckRunInfo[] = [];
+    for (let page = 1; page <= CHECKS_MAX_PAGES; page++) {
+      const body = await this.getJson(`${base}/check-runs?filter=latest&per_page=100&page=${page}`);
+      const items = isRecord(body) && Array.isArray(body.check_runs) ? body.check_runs : [];
+      for (const run of items) {
+        if (!isRecord(run) || typeof run.id !== "number" || typeof run.name !== "string") continue;
+        const appId = isRecord(run.app) && typeof run.app.id === "number" ? run.app.id : undefined;
+        checkRuns.push({
+          id: run.id,
+          name: run.name,
+          ...(appId !== undefined ? { appId } : {}),
+          status: typeof run.status === "string" ? run.status : "queued",
+          conclusion: typeof run.conclusion === "string" ? run.conclusion : null,
+        });
+      }
+      const total = isRecord(body) && typeof body.total_count === "number" ? body.total_count : 0;
+      if (items.length < 100 || page * 100 >= total) break;
+    }
+    const statuses: CommitStatusInfo[] = [];
+    for (let page = 1; page <= CHECKS_MAX_PAGES; page++) {
+      const body = await this.getJson(`${base}/status?per_page=100&page=${page}`);
+      const items = isRecord(body) && Array.isArray(body.statuses) ? body.statuses : [];
+      for (const s of items) {
+        if (!isRecord(s) || typeof s.context !== "string") continue;
+        statuses.push({ context: s.context, state: typeof s.state === "string" ? s.state : "pending" });
+      }
+      const total = isRecord(body) && typeof body.total_count === "number" ? body.total_count : 0;
+      if (items.length < 100 || page * 100 >= total) break;
+    }
+    return { checkRuns, statuses };
   }
 
   /** GET a REST path; `undefined` on 404 when `allow404`, throws on any other failure. */

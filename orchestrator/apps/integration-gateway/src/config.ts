@@ -211,6 +211,12 @@ export interface AppConfig {
    */
   heldEventStateCheckIntervalMs: number | undefined;
   /**
+   * How often a completion held by `onComplete.waitForChecks` re-reads its
+   * PR's checks from GitHub (docs/event-triggers.md §10), in ms. Unset -> the
+   * gateway's default (1 minute); anything under a second is raised to one.
+   */
+  checksPollIntervalMs: number | undefined;
+  /**
    * The Temporal frontend the gateway's run workflows live on (docs/adr/0057)
    * -- the same cluster and namespace as the engine's. Required.
    */
@@ -291,6 +297,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     runEventMaxDepth: positiveInt(env.RUN_EVENT_MAX_DEPTH, 12),
     runEventMaxSegments: positiveInt(env.RUN_EVENT_MAX_SEGMENTS, 8),
     heldEventStateCheckIntervalMs: numOrUndefined(env.GATEWAY_HELD_EVENT_STATE_CHECK_INTERVAL_MS),
+    checksPollIntervalMs: numOrUndefined(env.GATEWAY_CHECKS_POLL_INTERVAL_MS),
     temporalAddress: env.TEMPORAL_ADDRESS ?? "",
     temporalNamespace: env.TEMPORAL_NAMESPACE || "default",
     temporalTaskQueue: env.TEMPORAL_TASK_QUEUE || "integration-gateway",

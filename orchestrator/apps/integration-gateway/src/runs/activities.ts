@@ -55,6 +55,7 @@ export function createRunActivities(effects: RunEffects, runs: TemporalRuns, log
 
     planHold: (completed) => effects.planHold(completed),
     holdState: (waitFor, parkedOn) => effects.holdState(waitFor, parkedOn),
+    readChecks: (pr) => effects.readChecks(pr),
     emitRunEvent: (completed, opts) => effects.emitRunEvent(completed, opts),
     commentChainDropped: (completed, parkedOn) => effects.commentChainDropped(completed, parkedOn),
     enqueue: (hold) => runs.enqueue(hold),

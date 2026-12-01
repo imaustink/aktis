@@ -1,5 +1,5 @@
-# Software factory, step 4 (docs/adr/0061): phase k of a planned stack was
-# judged ready by factory-review, and it isn't the last phase, so phase k+1
+# Software factory, step 4 (docs/adr/0061, docs/adr/0062): phase k of a planned
+# stack was judged ready by factory-review and its checks passed (factory-checks), and it isn't the last phase, so phase k+1
 # starts. It branches from phase k's pull request and opens its own pull
 # request on top of it. That PR enters factory-review like issue triage's did.
 #
@@ -42,8 +42,8 @@ spec:
   match:
     cel: >-
       source == "runs" && kind == "run" &&
-      body.trigger == "factory-review" && body.status == "succeeded" &&
-      has(body.outcome.verdict) && body.outcome.verdict == "ready" &&
+      body.trigger == "factory-checks" &&
+      (!has(body.checks) || body.checks.state in ["passing", "none"]) &&
       has(body.params.phase) && has(body.params.phases) && has(body.params.issue) && has(body.params.stack) &&
       body.params.phase.matches('^[1-5]$') && body.params.phases.matches('^[1-5]$') &&
       body.params.issue.matches('^[1-9][0-9]*$') &&

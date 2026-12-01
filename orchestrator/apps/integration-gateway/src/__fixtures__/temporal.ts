@@ -73,7 +73,7 @@ export async function testRuns(opts: Partial<RunSettings> = {}, queue: { taskQue
     client: e.client,
     taskQueue,
     // Fast enough to test: held events re-check, and failed publishes retry, every few ms.
-    settings: { ...DEFAULT_RUN_SETTINGS, heldEventCheckMs: 20, publishRetryMs: 20, publishRetryWindowMs: 60_000, ...opts },
+    settings: { ...DEFAULT_RUN_SETTINGS, heldEventCheckMs: 20, checksPollMs: 20, publishRetryMs: 20, publishRetryWindowMs: 60_000, ...opts },
     log: () => {},
     sleep: async () => {},
   });

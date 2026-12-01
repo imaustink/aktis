@@ -89,6 +89,35 @@ func runEvent(t *testing.T, trigger string, outcome map[string]any, status strin
 	return string(b)
 }
 
+// withChecks attaches the gateway's waitForChecks result (docs/adr/0062) to a
+// run event; state "" leaves body.checks out, as for unreadable params.
+func withChecks(t *testing.T, envelopeJSON, state string) string {
+	t.Helper()
+	if state == "" {
+		return envelopeJSON
+	}
+	var e map[string]any
+	require.NoError(t, json.Unmarshal([]byte(envelopeJSON), &e))
+	e["body"].(map[string]any)["checks"] = map[string]any{"state": state, "headSha": "abc", "failing": []string{}, "pending": []string{}}
+	b, err := json.Marshal(e)
+	require.NoError(t, err)
+	return string(b)
+}
+
+// afterChecks routes a ready review, which must go to factory-checks, and then
+// that step's completion with the given checks state.
+func afterChecks(t *testing.T, triggers []*EventTriggerDescriptor, reviewTrigger string, counts map[string]int, params map[string]string, state string) routed {
+	t.Helper()
+	held := route(t, triggers, runEvent(t, reviewTrigger, map[string]any{"verdict": "ready"}, "", counts, params))
+	require.Equal(t, "factory-checks", held.trigger, "a ready review waits for its checks")
+	next := map[string]int{}
+	for k, v := range counts {
+		next[k] = v
+	}
+	next["factory-checks"]++
+	return route(t, triggers, withChecks(t, runEvent(t, "factory-checks", map[string]any{}, "", next, held.params), state))
+}
+
 func TestExampleEventTriggersAllCompile(t *testing.T) {
 	triggers := exampleTriggers(t)
 	require.Greater(t, len(triggers), 10)
@@ -198,6 +227,94 @@ func TestFactoryCoordinationRouting(t *testing.T) {
 			require.Equal(t, "12", got.params["number"])
 		})
 	}
+}
+
+// A ready review waits for the PR's checks (docs/adr/0062); factory-fix,
+// factory-phase and factory-handoff partition the outcome.
+func TestFactoryChecksRouting(t *testing.T) {
+	triggers := exampleTriggers(t)
+	pr := map[string]string{"repository": "acme/widgets", "number": "12"}
+	phase1 := map[string]string{"repository": "acme/widgets", "number": "12", "issue": "7", "phase": "1", "phases": "3", "stack": ""}
+
+	t.Run("a ready review waits for its checks, carrying where it came from", func(t *testing.T) {
+		got := route(t, triggers, runEvent(t, "factory-review", map[string]any{"verdict": "ready"}, "", nil, phase1))
+		require.Equal(t, "factory-checks", got.trigger)
+		require.Equal(t, "factory-review", got.params["origin"])
+		require.Equal(t, "12", got.params["number"])
+		require.Equal(t, "1", got.params["phase"])
+		require.Equal(t, "7", got.params["issue"])
+	})
+
+	t.Run("a failed review run doesn't wait for checks", func(t *testing.T) {
+		got := route(t, triggers, runEvent(t, "factory-review", map[string]any{"verdict": "ready"}, "failed", nil, pr))
+		require.Equal(t, "factory-handoff", got.trigger)
+	})
+
+	for state, why := range map[string]string{
+		"passing": "ready to merge and its checks pass",
+		"none":    "it has no checks",
+		"":        "its checks could not be read",
+		"pending": "still running after 60 minutes",
+		"closed":  "closed while waiting for its checks",
+	} {
+		t.Run("checks "+state+" on an unphased PR hand off", func(t *testing.T) {
+			got := afterChecks(t, triggers, "factory-review", nil, pr, state)
+			require.Equal(t, "factory-handoff", got.trigger)
+			require.Equal(t, "12", got.params["number"])
+			require.Contains(t, got.params["reason"], why)
+		})
+	}
+
+	t.Run("failing checks go to a fix run, which knows why it runs", func(t *testing.T) {
+		got := afterChecks(t, triggers, "factory-review", map[string]int{"factory-fix": 1}, pr, "failing")
+		require.Equal(t, "factory-fix", got.trigger)
+		require.Equal(t, "12", got.params["number"])
+		require.Equal(t, "false", got.params["draft"])
+	})
+
+	t.Run("failing checks on a phase keep it a draft and carry the phase", func(t *testing.T) {
+		got := afterChecks(t, triggers, "factory-review", nil, phase1, "failing")
+		require.Equal(t, "factory-fix", got.trigger)
+		require.Equal(t, "true", got.params["draft"])
+		require.Equal(t, "1", got.params["phase"])
+		require.Equal(t, "7", got.params["issue"])
+	})
+
+	t.Run("failing checks with the fix rounds used up hand off", func(t *testing.T) {
+		got := afterChecks(t, triggers, "factory-review", map[string]int{"factory-fix": 2}, pr, "failing")
+		require.Equal(t, "factory-handoff", got.trigger)
+		require.Contains(t, got.params["reason"], "checks are failing and the automated fix rounds are used up")
+	})
+
+	t.Run("a phase whose checks fail doesn't start the next phase", func(t *testing.T) {
+		got := afterChecks(t, triggers, "factory-review", map[string]int{"factory-fix": 2}, phase1, "failing")
+		require.Equal(t, "factory-handoff", got.trigger)
+	})
+
+	t.Run("a phase whose checks are still running doesn't start the next phase", func(t *testing.T) {
+		got := afterChecks(t, triggers, "factory-review", nil, phase1, "pending")
+		require.Equal(t, "factory-handoff", got.trigger)
+		require.Contains(t, got.params["reason"], "still running")
+	})
+
+	t.Run("ai-review: a same-repo PR's failing checks are fixed, a fork's are handed off", func(t *testing.T) {
+		same := map[string]string{"repository": "acme/widgets", "number": "12", "headRepository": "acme/widgets"}
+		require.Equal(t, "factory-fix", afterChecks(t, triggers, "github-pr-review", nil, same, "failing").trigger)
+
+		fork := map[string]string{"repository": "acme/widgets", "number": "12", "headRepository": "mallory/widgets"}
+		got := afterChecks(t, triggers, "github-pr-review", nil, fork, "failing")
+		require.Equal(t, "factory-handoff", got.trigger)
+		require.Contains(t, got.params["reason"], "not in this repository")
+
+		deleted := map[string]string{"repository": "acme/widgets", "number": "12", "headRepository": ""}
+		require.Equal(t, "factory-handoff", afterChecks(t, triggers, "github-pr-review", nil, deleted, "failing").trigger)
+	})
+
+	t.Run("a fix after failing checks is re-reviewed", func(t *testing.T) {
+		fixed := map[string]string{"repository": "acme/widgets", "number": "12", "draft": "false"}
+		got := route(t, triggers, runEvent(t, "factory-fix", map[string]any{"madeNewCommits": true}, "", map[string]int{"factory-fix": 1, "factory-review": 1, "factory-checks": 1}, fixed))
+		require.Equal(t, "factory-review", got.trigger)
+	})
 }
 
 func TestConflictResyncRouting(t *testing.T) {
@@ -325,7 +442,7 @@ func TestFactoryPhasedRouting(t *testing.T) {
 	})
 
 	t.Run("a ready phase 1 of 3 starts phase 2, stacked on it", func(t *testing.T) {
-		got := route(t, triggers, runEvent(t, "factory-review", ready, "", map[string]int{"factory-review": 1}, reviewed("12", "1", "3", "")))
+		got := afterChecks(t, triggers, "factory-review", map[string]int{"factory-review": 1}, reviewed("12", "1", "3", ""), "passing")
 		require.Equal(t, routed{trigger: "factory-phase", params: map[string]string{
 			"repository": "acme/widgets", "number": "7", "issue": "7", "phase": "2", "phases": "3",
 			"stackOn": "12", "stack": "12", "closesIssue": "", "draft": "true",
@@ -334,7 +451,7 @@ func TestFactoryPhasedRouting(t *testing.T) {
 	})
 
 	t.Run("a ready phase 2 of 3 starts the last phase, which closes the issue and isn't a draft", func(t *testing.T) {
-		got := route(t, triggers, runEvent(t, "factory-review", ready, "", map[string]int{"factory-phase": 1}, reviewed("13", "2", "3", "12")))
+		got := afterChecks(t, triggers, "factory-review", map[string]int{"factory-phase": 1}, reviewed("13", "2", "3", "12"), "passing")
 		require.Equal(t, "factory-phase", got.trigger)
 		require.Equal(t, "3", got.params["phase"])
 		require.Equal(t, "12,13", got.params["stack"])
@@ -365,7 +482,7 @@ func TestFactoryPhasedRouting(t *testing.T) {
 	}
 
 	t.Run("a ready last phase is handed off as the finished stack", func(t *testing.T) {
-		got := route(t, triggers, runEvent(t, "factory-review", ready, "", map[string]int{"factory-phase": 2}, reviewed("14", "3", "3", "12,13")))
+		got := afterChecks(t, triggers, "factory-review", map[string]int{"factory-phase": 2}, reviewed("14", "3", "3", "12,13"), "passing")
 		require.Equal(t, "factory-handoff", got.trigger)
 		require.Equal(t, "14", got.params["number"])
 		require.Contains(t, got.params["reason"], "all 3 phases are done")
@@ -411,7 +528,7 @@ func TestFactoryPhasedRouting(t *testing.T) {
 		"a missing issue":                {"repository": "acme/widgets", "number": "12", "phase": "1", "phases": "3", "stack": ""},
 	} {
 		t.Run("a ready review of "+name+" is handed off, not phased", func(t *testing.T) {
-			got := route(t, triggers, runEvent(t, "factory-review", ready, "", nil, params))
+			got := afterChecks(t, triggers, "factory-review", nil, params, "passing")
 			require.Equal(t, "factory-handoff", got.trigger)
 		})
 	}
@@ -459,7 +576,11 @@ func TestFactoryPhasedRouting(t *testing.T) {
 		}
 		outcome := verdict("1")
 		for range 100 {
-			got := route(t, triggers, runEvent(t, trigger, outcome, "", counts, params))
+			ev := runEvent(t, trigger, outcome, "", counts, params)
+			if trigger == "factory-checks" {
+				ev = withChecks(t, ev, "passing")
+			}
+			got := route(t, triggers, ev)
 			require.NotEqual(t, "ignored", got.trigger, "a %s completion went nowhere", trigger)
 			counts = maps.Clone(counts)
 			counts[got.trigger]++
@@ -485,6 +606,8 @@ func TestFactoryPhasedRouting(t *testing.T) {
 				outcome = map[string]any{"madeNewCommits": true}
 			case "factory-review":
 				outcome = verdict(params["phase"])
+			case "factory-checks":
+				outcome = map[string]any{}
 			}
 		}
 		t.Fatal("the chain never handed off")
@@ -502,13 +625,13 @@ func TestFactoryPhasedRouting(t *testing.T) {
 		last, perPhase, deepest := simulate(t, map[string]int{"1": 2, "2": 2, "3": 2, "4": 2, "5": 2})
 		require.Contains(t, last.params["reason"], "all 5 phases are done")
 		for _, k := range []string{"2", "3", "4", "5"} {
-			require.Equal(t, map[string]int{"factory-phase": 1, "factory-review": 3, "factory-fix": 2}, perPhase[k], "phase %s", k)
+			require.Equal(t, map[string]int{"factory-phase": 1, "factory-review": 3, "factory-fix": 2, "factory-checks": 1}, perPhase[k], "phase %s", k)
 		}
 		require.LessOrEqual(t, deepest, maxDepth)
 	})
 
 	t.Run("no more than 5 phases run, whatever the params say", func(t *testing.T) {
-		got := route(t, triggers, runEvent(t, "factory-review", ready, "", map[string]int{"factory-phase": 4}, reviewed("16", "4", "5", "12,13,14")))
+		got := afterChecks(t, triggers, "factory-review", map[string]int{"factory-phase": 4}, reviewed("16", "4", "5", "12,13,14"), "passing")
 		require.Equal(t, "factory-handoff", got.trigger)
 	})
 }

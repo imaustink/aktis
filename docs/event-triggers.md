@@ -194,6 +194,12 @@ Rules:
   gateway instead of publishing it at once (§10). Each `*Param` must name a key
   of `spec.params` and `group` must be a DNS label, else the trigger is
   `Ready=False` (`InvalidOnComplete`).
+- `onComplete.waitForChecks: {repositoryParam, numberParam, timeoutMinutes}`
+  holds the completion event until the checks on the named pull request's
+  head commit finish, and publishes it with `body.checks` (§10). Both
+  `*Param`s must name keys of `spec.params` (`InvalidOnComplete`, as above);
+  `timeoutMinutes` is an integer 1-360, default 60, rejected at admission
+  outside that range (and the engine treats such a trigger as invalid).
 - `onComplete.inFlight: {repositoryParam, numberParam, issueLabels}` has the
   gateway read the repository's open work into the completion event when it
   publishes it (§10). Both `*Param`s must name keys of `spec.params`, as above.
@@ -446,6 +452,12 @@ body: {
     counts: { "github-issue-triage": 1 },    # runs of each trigger completed in this chain, this one included
     origin: { login, accountId?, repository },
   },
+  checks: {                                  # only with onComplete.waitForChecks, §10
+    state:   "passing" | "failing" | "pending" | "none" | "closed",
+    headSha: "<the PR head commit evaluated>",
+    failing: ["test", ...],                  # check/status names, at most 20
+    pending: ["e2e", ...],                   # check/status names still running, at most 20
+  },
 }
 ```
 
@@ -564,9 +576,9 @@ a coordinator that decides how a new issue integrates with the work in flight
 **before** it starts, and a sweep that resolves the conflicts that slip through
 anyway.
 
-### Held completions (`onComplete.waitUntilClosed`, `onComplete.serialize`)
+### Held completions (`onComplete.waitUntilClosed`, `onComplete.waitForChecks`, `onComplete.serialize`)
 
-Two gateway primitives, both on a trigger with `onComplete.emitTo`. Instead of
+Three gateway primitives, all on a trigger with `onComplete.emitTo`. Instead of
 publishing the completion at once, the run hands it to a `heldRunEvent`
 workflow (docs/adr/0057), which publishes it once every hold is released:
 
@@ -581,6 +593,38 @@ workflow (docs/adr/0057), which publishes it once every hold is released:
   is published; `counts` are kept, so per-trigger caps still bound the chain.
   On a trigger that also sets `newSegment` both just mean depth 1; only
   `newSegment` adds to `chain.segments` (and is checked against its cap, §9).
+- `waitForChecks: {repositoryParam, numberParam, timeoutMinutes}`: until the
+  checks on the **current** head commit of the pull request named by those
+  params have all finished, the PR is closed or merged, or `timeoutMinutes`
+  (1-360, default 60) have passed. The completion is then published with
+  `body.checks: {state, headSha, failing, pending}` (§9):
+  - "Checks" are the head commit's check runs (`filter=latest`, so a re-run
+    supersedes the attempt it re-ran; of one app's runs with one name only
+    the newest counts) **and** its legacy commit statuses (latest per
+    context).
+  - `passing`: all finished, each check run `success`, `neutral` or
+    `skipped` and each status `success`. `failing`: all finished, and a
+    check run concluded anything else (`failure`, `timed_out`, `cancelled`,
+    `action_required`, `startup_failure`, also `stale`) or a status is
+    `failure`/`error`. The gateway waits for every check to finish before
+    concluding either.
+  - `pending`: the timeout passed with checks still running (listed in
+    `pending`).
+  - `none`: the head has no check runs or statuses at all. Right after a
+    push CI may not have registered any yet, so zero checks are only
+    concluded `none` once 3 minutes have passed since the hold started and
+    since the current head was first seen; still none at the timeout is
+    `none` too.
+  - `closed`: the PR was closed or merged (or no longer exists) while held.
+
+  A push while held moves the head: every poll re-reads the PR and evaluates
+  its current head, and `headSha` is the commit evaluated. `failing` and
+  `pending` hold check-run names and status contexts, each capped at 20.
+  A GitHub read that fails is retried and never concludes a state. Params
+  that aren't a repository and a positive number publish at once **without**
+  `body.checks` (logged), so a trigger routes on `has(body.checks)` before
+  reading it. It does not restart the chain's depth (no human acted). The
+  GitHub App needs **Checks: read** and **Commit statuses: read**.
 - `serialize: {group, keyParam}`: at most one completion per
   `<group>:<params[keyParam]>` queue is in flight. The queue is taken when the
   completion is published and held until **the run it started** finishes (its
@@ -595,9 +639,15 @@ workflow (docs/adr/0057), which publishes it once every hold is released:
   may have started, which claims it when it starts; if no run claims it within
   15 minutes, the next completion gets its turn.
 
-Both together hold until both are released: the wait first, then the queue.
-A held wait re-reads its issues from GitHub once per
-`GATEWAY_HELD_EVENT_STATE_CHECK_INTERVAL_MS` (default 5 minutes). Every
+Together they hold until every one is released, in order: the wait first,
+then the checks (read on the head as it is once the wait is over), then the
+queue. A held wait re-reads its issues from GitHub once per
+`GATEWAY_HELD_EVENT_STATE_CHECK_INTERVAL_MS` (default 5 minutes); a checks
+hold reads the PR and its checks at once and then once per
+`GATEWAY_CHECKS_POLL_INTERVAL_MS` (default 1 minute, Helm
+`integration-gateway.config.checksPollIntervalMs`). Holds are Temporal
+workflows, so they survive gateway restarts, and a checks hold's timeout is
+measured in workflow time from when it started. Every
 completion is published by exactly one workflow. One whose publish fails
 (orchestrator unreachable, an error status, or an error re-verifying the
 chain's origin) is retried with backoff for up to 24 hours after the first
