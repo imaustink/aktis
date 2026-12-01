@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { cdxQueryUrl, parseCdx, snapshotDate, snapshotUrl } from "./archive.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../util/download.js", () => ({ guardedFetch: vi.fn(), downloadBytes: vi.fn() }));
+
+const { cdxQueryUrl, extractArchived, parseCdx, snapshotDate, snapshotUrl } = await import("./archive.js");
+const { downloadBytes, guardedFetch } = await import("../util/download.js");
 
 const page = new URL("https://www.nestle.com/stories/toll-house-cookie-recipe");
 
@@ -49,5 +53,73 @@ describe("snapshotUrl / snapshotDate", () => {
       "https://web.archive.org/web/20251204180318id_/https://www.nestle.com/stories/toll-house-cookie-recipe",
     );
     expect(snapshotDate(snap.timestamp)).toBe("2025-12-04");
+  });
+});
+
+describe("extractArchived", () => {
+  const cdxAnswer = [
+    ["timestamp", "original"],
+    ["20251204180318", page.toString()],
+  ];
+  const html =
+    "<html><head><title>Toll House Cookies</title></head><body><article><h1>Toll House Cookies</h1>" +
+    "<p>Ingredients: 2 1/4 cups flour, 1 cup butter, 2 cups chocolate chips. ".repeat(5) +
+    "Bake at 375°F for 9 to 11 minutes.</p></article></body></html>";
+
+  afterEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it("reads the most recent capture and says it is an archived copy", async () => {
+    vi.mocked(guardedFetch).mockResolvedValue(Response.json(cdxAnswer));
+    vi.mocked(downloadBytes).mockResolvedValue({ bytes: Buffer.from(html), contentType: "text/html" });
+
+    const result = await extractArchived(page, "Cloudflare bot check");
+    expect(result?.text).toContain("375°F");
+    expect(result?.provenance).toMatchObject({
+      extractor: "wayback+readability",
+      archiveUrl: snapshotUrl({ timestamp: "20251204180318", original: page.toString() }),
+      archivedAt: "2025-12-04",
+      liveSiteBlocked: "Cloudflare bot check",
+    });
+    expect(result?.warnings[0]).toContain("Internet Archive's copy of the page from 2025-12-04");
+  });
+
+  it("finds nothing when the index answers with an error", async () => {
+    vi.mocked(guardedFetch).mockResolvedValue(new Response("busy", { status: 503 }));
+    await expect(extractArchived(page, "x")).resolves.toBeNull();
+    expect(downloadBytes).not.toHaveBeenCalled();
+  });
+
+  it("finds nothing when the capture isn't HTML", async () => {
+    vi.mocked(guardedFetch).mockResolvedValue(Response.json(cdxAnswer));
+    vi.mocked(downloadBytes).mockResolvedValue({ bytes: Buffer.from("%PDF"), contentType: "application/pdf" });
+    await expect(extractArchived(page, "x")).resolves.toBeNull();
+  });
+
+  it("finds nothing when the capture has no text", async () => {
+    vi.mocked(guardedFetch).mockResolvedValue(Response.json(cdxAnswer));
+    vi.mocked(downloadBytes).mockResolvedValue({ bytes: Buffer.from("<html><body></body></html>"), contentType: "text/html" });
+    await expect(extractArchived(page, "x")).resolves.toBeNull();
+  });
+
+  it("finds nothing when the archive can't be reached", async () => {
+    vi.mocked(guardedFetch).mockRejectedValue(new Error("ECONNRESET"));
+    await expect(extractArchived(page, "x")).resolves.toBeNull();
+  });
+
+  it("gives up at the deadline when a body stalls, and cancels the read", async () => {
+    let signal: AbortSignal | undefined;
+    vi.mocked(guardedFetch).mockResolvedValue(Response.json(cdxAnswer));
+    vi.mocked(downloadBytes).mockImplementation((_url, _max, options) => {
+      signal = options?.signal;
+      // A body that never finishes unless the caller aborts it.
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal?.reason));
+      });
+    });
+
+    await expect(extractArchived(page, "x", { timeoutMs: 20 })).resolves.toBeNull();
+    expect(signal?.aborted).toBe(true);
   });
 });
