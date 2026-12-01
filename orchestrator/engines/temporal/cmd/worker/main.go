@@ -110,7 +110,7 @@ func main() {
 	})
 
 	agentLoop := &activities.AgentLoopActivities{
-		LLM:         llmClient,
+		LLM:         activities.NonRetryableAnswers(llmClient),
 		Attachments: attachmentResolver,
 		// Resolves a repository a chat request names without its owner, for a
 		// deployment that belongs to one organization. Unset, such a request

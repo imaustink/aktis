@@ -10,6 +10,7 @@ import (
 	"github.com/aktisai/orchestrator/engines/temporal/internal/callertools"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/catalog"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/llm"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/turnfailure"
 )
 
 // Activity names for the agent loop's LLM decision nodes: capability-need
@@ -28,6 +29,22 @@ const (
 type LLM interface {
 	Complete(ctx context.Context, messages []llm.Message) (string, error)
 	CompleteJSON(ctx context.Context, messages []llm.Message, schema llm.ResponseSchema) (json.RawMessage, error)
+}
+
+// NonRetryableAnswers marks an unusable structured answer (cut off, refused,
+// filtered, empty) as a non-retryable, typed failure (internal/turnfailure).
+// Re-sending the same prompt mostly gets the same answer, so retrying only
+// multiplied its cost, and the type lets the chat say what happened.
+func NonRetryableAnswers(l LLM) LLM { return nonRetryableAnswers{l} }
+
+type nonRetryableAnswers struct{ LLM }
+
+func (n nonRetryableAnswers) CompleteJSON(ctx context.Context, messages []llm.Message, schema llm.ResponseSchema) (json.RawMessage, error) {
+	raw, err := n.LLM.CompleteJSON(ctx, messages, schema)
+	if err != nil {
+		return nil, turnfailure.FromLLM(err)
+	}
+	return raw, nil
 }
 
 type AgentLoopActivities struct {

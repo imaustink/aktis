@@ -85,7 +85,7 @@ export type Envelope = z.infer<typeof EnvelopeSchema>;
  * untrusted input, so runtime validation belongs to the shared
  * `@aktis/messaging` package's generic `EventSchema` instead.
  */
-export type ErrorCode = "usage" | "blocked_url" | "extraction" | "formatting" | "general";
+export type ErrorCode = "usage" | "blocked_url" | "site_blocked" | "extraction" | "formatting" | "general";
 
 /** Pipeline stages surfaced in `progress` events. */
 export type Stage = "classify" | "extract" | "transcribe" | "format";

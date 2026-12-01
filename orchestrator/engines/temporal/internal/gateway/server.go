@@ -28,6 +28,7 @@ import (
 	"github.com/aktisai/orchestrator/engines/temporal/internal/rbac"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/temporal/activities"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/temporal/workflows"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/turnfailure"
 )
 
 // ModelID is the single model this facade advertises.
@@ -368,7 +369,7 @@ func (s *Server) handleChatCompletions(c *gin.Context) {
 	var result workflows.TurnResult
 	if err := awaitTurnResult(c.Request.Context(), updateHandle, &result); err != nil {
 		log.Printf("turn failed: workflow=%s err=%v", workflowID, err)
-		writeError(c, http.StatusBadGateway, "turn failed: "+err.Error())
+		writeError(c, http.StatusBadGateway, "turn failed: "+turnfailure.Message(err))
 		return
 	}
 
@@ -720,7 +721,7 @@ func (s *Server) streamTurn(c *gin.Context, workflowID, completionID string, upd
 			if d.err != nil {
 				log.Printf("streamed turn failed: workflow=%s err=%v", workflowID, d.err)
 				// Headers are long flushed — failure has to ride the stream.
-				writeChunk(chatCompletionResponse{Choices: []chatCompletionChoice{{Delta: &chatMessage{Content: "❌ The turn failed: " + d.err.Error()}}}})
+				writeChunk(chatCompletionResponse{Choices: []chatCompletionChoice{{Delta: &chatMessage{Content: "❌ " + turnfailure.Message(d.err)}}}})
 			} else {
 				for _, line := range d.result.Meta.Narration[min(seen, len(d.result.Meta.Narration)):] {
 					writeStatus(line)

@@ -21,6 +21,7 @@ import (
 	"github.com/aktisai/orchestrator/engines/temporal/internal/rbac"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/temporal/activities"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/temporal/workflows"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/turnfailure"
 )
 
 // The async accept/poll interface an adapter (integration-gateway) uses for a
@@ -646,7 +647,10 @@ func (s *Server) handleInvokeStatus(c *gin.Context) {
 		// The turn itself failed. That is a completed invocation reporting a
 		// failure, not a transport problem — 200 with status:failed, so an
 		// adapter can tell "it went wrong" from "ask me again later".
-		c.JSON(http.StatusOK, invokeRecord{ID: id, Status: invokeStatusFailed, Error: err.Error()})
+		// The full chain goes to the log; the record (which agent-orchestrator
+		// shows in the chat) gets readable text (internal/turnfailure).
+		log.Printf("invocation failed: workflow=%s err=%v", workflowID, err)
+		c.JSON(http.StatusOK, invokeRecord{ID: id, Status: invokeStatusFailed, Error: turnfailure.Message(err)})
 	}
 }
 
