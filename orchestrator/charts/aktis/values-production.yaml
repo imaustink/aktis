@@ -774,7 +774,8 @@ searxng:
 #   its completion to the `runs` run source, so the chain runs to the end no
 #   matter how it was started:
 #     * ai-triage on an issue, or a new issue in aktis/glyph/homelab
-#       (factory-intake) -> coordinated against the work already in flight
+#       (factory-intake) -> sized by factory-plan (docs/adr/0061: one PR, or
+#       a stack of 2 to 5 phases) -> coordinated against the work already in flight
 #       (docs/adr/0055: factory-coordinate decides proceed / wait / stack;
 #       factory-park holds a waiting issue until the PR it waits on merges) ->
 #       factory-triage / factory-triage-stacked -> factory-review of the PR it
@@ -841,12 +842,12 @@ extraManifests:
   # collaborators / org members (aktis and glyph are public, so anyone can
   # open one; bot-opened issues are already dropped by the github source; an
   # issue opened WITH the label also gets a `labeled` delivery, so `opened`
-  # requires it absent). Runs nothing: its completion is held in the
-  # factory-coordinate queue, so a repository's issues are coordinated one at a
-  # time, then factory-coordinate decides how the work integrates with what is
-  # already in flight. When its turn comes the gateway reads what else is open
-  # in the repository (onComplete.inFlight); on an empty board there is
-  # nothing to coordinate against, so factory-triage takes the issue directly.
+  # requires it absent). Runs nothing: its completion goes straight to
+  # factory-plan (docs/adr/0061), unserialized. factory-plan's completion is the
+  # one held in the factory-coordinate queue, so a repository's issues are
+  # coordinated one at a time, and the gateway reads the board into it
+  # (onComplete.inFlight); on an empty board there is nothing to coordinate
+  # against, so factory-triage takes the issue directly.
   # It applies ai-triage at acceptance (bot-authored, so it never re-routes):
   # an issue that came in through `opened` is marked in flight from the
   # moment it is queued, whichever way it is then routed.
@@ -1089,7 +1090,7 @@ extraManifests:
   # eventtrigger-factory-triage
   # proceed / no decision / failed coordinator / unroutable wait: work the
   # issue from the default branch (the complement of park and stacked). Also
-  # an intake completion onto an empty board (nothing else in flight), with no
+  # a plan completion onto an empty board (nothing else in flight), with no
   # coordinator run at all.
   - |
     apiVersion: core.aktis.ai/v1alpha1

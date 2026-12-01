@@ -4,9 +4,25 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+)
+
+// Why a structured completion produced no usable JSON. Each is a property of
+// the answer, not a transport blip: the caller should not decode it, and
+// re-sending the same request mostly gets the same result.
+var (
+	// ErrIncomplete: the answer was cut off at the output limit
+	// (finish_reason "length"), so its JSON is truncated.
+	ErrIncomplete = errors.New("the model's answer was cut off before it finished")
+	// ErrRefused: the model declined the request (a structured-output refusal).
+	ErrRefused = errors.New("the model declined to answer")
+	// ErrFiltered: the provider withheld the answer (finish_reason "content_filter").
+	ErrFiltered = errors.New("the provider's content filter withheld the answer")
+	// ErrEmpty: a "successful" completion with no content at all.
+	ErrEmpty = errors.New("the model returned an empty answer")
 )
 
 // ResponseSchema names a strict JSON schema for structured outputs.
@@ -83,5 +99,26 @@ func (c *Client) CompleteJSON(ctx context.Context, messages []Message, schema Re
 	if len(parsed.Choices) == 0 {
 		return nil, fmt.Errorf("structured completion (%s) returned no choices", schema.Name)
 	}
-	return json.RawMessage(parsed.Choices[0].Message.Content), nil
+	choice := parsed.Choices[0]
+	if err := incompleteReason(choice.FinishReason, choice.Message.Refusal, choice.Message.Content); err != nil {
+		return nil, fmt.Errorf("structured completion (%s): %w", schema.Name, err)
+	}
+	return json.RawMessage(choice.Message.Content), nil
+}
+
+// incompleteReason says why a structured answer can't be decoded, or nil when
+// it is complete. Checked before decoding: a truncated or refused answer
+// otherwise surfaces as a bare "unexpected end of JSON input".
+func incompleteReason(finishReason, refusal, content string) error {
+	switch {
+	case refusal != "":
+		return fmt.Errorf("%w: %s", ErrRefused, refusal)
+	case finishReason == "length":
+		return fmt.Errorf("%w (%d characters received)", ErrIncomplete, len(content))
+	case finishReason == "content_filter":
+		return ErrFiltered
+	case content == "":
+		return ErrEmpty
+	}
+	return nil
 }

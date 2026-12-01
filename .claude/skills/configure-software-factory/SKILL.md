@@ -58,6 +58,24 @@ evidence. Common gaps and what to do about them:
   fails): the Aktis release predates ADR 0055/0057. The deployment's chart and
   image versions need upgrading first. Stop and tell the human; don't try to
   apply CRDs piecemeal.
+- **Release too old for planning and phases** (ADR 0061; skip with
+  `--no-coordination`, which renders neither `factory-plan` nor
+  `factory-phase`). The `serialize`
+  check above passes on a pre-0061 release, so check these too:
+  - `kubectl explain eventtrigger.spec.onComplete.newSegment` succeeds;
+  - `kubectl get crd eventtriggers.core.aktis.ai -o jsonpath='{.spec.versions[*].schema.openAPIV3Schema.properties.spec.properties.target.properties.outcome.enum}'`
+    and
+    `kubectl get crd agentruns.core.aktis.ai -o jsonpath='{.spec.versions[*].schema.openAPIV3Schema.properties.spec.properties.outcome.enum}'`
+    both list `plan`;
+  - the integration-gateway and SWE agent images are from a release that
+    includes ADR 0061 (`kubectl get deploy -n <ns> integration-gateway -o jsonpath='{..image}'`
+    and the Agent's image; no read-only probe shows this, so confirm the tags
+    with the human).
+
+  Without `outcome: plan` the API server rejects `factory-plan` and every
+  `ai-triage` then does nothing. A gateway without `newSegment` ignores it, so
+  phase 2 onwards hits `RUN_EVENT_MAX_DEPTH` and is dropped with no handoff.
+  If any of these fails, stop and tell the human, as above.
 - **Gateway has no Temporal config:** set `integration-gateway.temporal.address`
   and `.namespace` to the engine's (copy them from `temporal-engine.temporal`).
 - **No sender-assertion secret:** both
@@ -149,8 +167,8 @@ Re-read doc §6 before any edit. In particular:
   don't among checks completions). The same goes for
   `factory-park`/`factory-triage-stacked` ↔ `factory-triage`.
 - A trigger added to the review/fix loop must copy the phase params
-  (`issue`, `phase`, `phases`, `stack`) from the run before it, as
-  `factory-review` and `factory-fix` do (ADR 0061).
+  (`issue`, `phase`, `phases`, `stack`, `fixBase`, `reviewBase`) from the run
+  before it, as `factory-review` and `factory-fix` do (ADR 0061).
 - Before applying, render the old and new versions and diff them, and state
   for each run-event outcome which trigger now catches it. Every outcome must
   be caught by exactly one.

@@ -155,6 +155,8 @@ export function stackFinishComment(opts: { prRepo: string; issueRepo: string; or
     `Each pull request is built on the one before it, so merge each one only after the one before it has merged. ` +
       `Before merging each one, check that its base is now the default branch: GitHub retargets it automatically only when the previous pull request's branch is deleted on merge; otherwise change the base yourself, or the merge lands on the old phase branch instead of the default branch. ` +
       `The last one, ${ref(last)}, closes this issue once it merges into the default branch.`,
+    ``,
+    `If the first one, ${ref(opts.order[0]!)}, is based on another issue's pull request (the factory stacks work on an open pull request it depends on), merge that pull request first, and only then retarget ${ref(opts.order[0]!)}: retargeting it earlier brings that pull request's unmerged commits along with it.`,
   ].join("\n");
 }
 

@@ -150,7 +150,7 @@ machinery; the factory itself is just EventTrigger CRs.
   - `onComplete.inFlight` reads the repository's open PRs and labeled
     issues into the completion as `body.inFlight`. When nothing else is in
     flight there is nothing to coordinate against, so `factory-triage` takes
-    the issue straight from `factory-intake` and the coordinator never runs.
+    the issue straight from `factory-plan` and the coordinator never runs.
 - **Conflict sweep:** an EventSource with `spec.conflicts` makes the gateway
   poll the App's open PRs every `intervalSeconds`. It emits one
   `kind: "conflict"` event per (PR, base commit) for each PR GitHub reports
@@ -178,6 +178,7 @@ Check each one before installing triggers. The commands are read-only.
 | # | Requirement | How to check |
 | --- | --- | --- |
 | P1 | Aktis is deployed with the **Temporal engine** (the only engine since ADR 0053), and its CRDs are recent enough to have `EventSource.spec.run`/`spec.conflicts` and `EventTrigger.spec.onComplete.serialize`/`waitUntilClosed`/`inFlight` and `target.outcome`/`target.none` | `kubectl explain eventtrigger.spec.onComplete.serialize` and `kubectl explain eventsource.spec.conflicts` both succeed |
+| P1b | The release includes **ADR 0061** (planning and phases; not needed with `--no-coordination`, which renders neither `factory-plan` nor `factory-phase`): the CRDs have `outcome: plan` and `onComplete.newSegment`, and the integration-gateway and SWE agent images are from that release. Without `outcome: plan` the API server rejects `factory-plan` and every `ai-triage` silently does nothing; a gateway without `newSegment` ignores it, so phase 2 onwards hits `RUN_EVENT_MAX_DEPTH` and is dropped with no handoff | `kubectl explain eventtrigger.spec.onComplete.newSegment` succeeds; `kubectl get crd eventtriggers.core.aktis.ai -o jsonpath='{.spec.versions[*].schema.openAPIV3Schema.properties.spec.properties.target.properties.outcome.enum}'` and `kubectl get crd agentruns.core.aktis.ai -o jsonpath='{.spec.versions[*].schema.openAPIV3Schema.properties.spec.properties.outcome.enum}'` both list `plan`; the image tags (`kubectl get deploy -n <ns> integration-gateway -o jsonpath='{..image}'`, and the Agent's) are from a release with ADR 0061, confirmed with whoever deploys it |
 | P2 | **integration-gateway** enabled, with `integration-gateway.temporal.address` and `.namespace` pointing at the engine's Temporal (the namespace must already exist; the gateway doesn't create it) | gateway pod is Ready; its logs show the Temporal worker started on task queue `integration-gateway` |
 | P3 | A public HTTPS route to the gateway's `POST /webhooks/github` | `curl -sS -o /dev/null -w '%{http_code}' -X POST https://<host>/webhooks/github` gives `401` (signature refused), not `404`/`502` |
 | P4 | A **GitHub App** installed on the target repositories ([§4.1](#41-github-app)) | App settings page, "Install App" |
@@ -454,7 +455,7 @@ obvious:
      factory puts on PRs it is working: `ai-triage`, `ai-review`,
      `ai-waiting`.
    - The coordinator prompt finds in-flight issues by `--label ai-triage`.
-   - `factory-intake`'s `onComplete.inFlight.issueLabels` must list
+   - `factory-plan`'s `onComplete.inFlight.issueLabels` must list
      `ai-triage` and `ai-waiting`. A label it misses makes the board look
      empty, and the coordinator is then skipped.
    - Rename all of these together.

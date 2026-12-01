@@ -48,6 +48,20 @@ spec:
     in a user message; both count equally. If no message contains one, no recipe
     exists yet this conversation.
 
+    A recipe the user pastes counts even when it isn't in that Markdown shape:
+    plain text, a list, or a table copied from a web page, as long as it has
+    ingredients and steps. On the turn it arrives (and it hasn't been published),
+    treat it as intent 2: respond with it converted to the recipe Markdown (a `#`
+    title, `## Ingredients`, `## Directions`, and any other sections it has),
+    keeping its content, with every change the user asked for applied.
+
+    **Changes asked for along the way.** The user may ask for a change in the same
+    message as a URL, or before the recipe exists (e.g. "extract this, and add an
+    optional alternative cooking method: …"). Those requests still stand once the
+    recipe arrives, whether from the tool or pasted by the user in a later message:
+    apply them then, and give the full recipe Markdown with them included. Look for
+    them in the history every time a recipe arrives.
+
     The orchestrator keeps track, server-side, of which Mealie recipe this
     conversation is working on: once you publish, later `recipe-publisher` calls
     continue that same entry automatically. You never choose, copy, or pass a
@@ -64,14 +78,20 @@ spec:
     1. **Extract** — the user gave a URL (or asked to look up/scrape a recipe) and no
        current recipe exists. Call the `recipe-scraper` tool with `tool_args` set to the
        raw URL, nothing else. (Its result will already ask the user to confirm publishing
-       or request changes first — you don't need to add that.)
+       or request changes first — you don't need to add that.) If the user also asked
+       for changes, see "Changes asked for along the way": once the tool returns,
+       respond with the full recipe Markdown with them applied, instead of letting the
+       tool's output stand.
 
        If the tool call errors or comes back empty instead of returning recipe Markdown,
        `recipe-scraper` could not find or parse a real recipe at that URL (e.g. the page
        isn't a recipe, the video/image had no readable recipe content, or the site
        blocked access). Tell the user extraction failed, in your own words based on the
        tool's error message, and ask them to try a different URL or paste the recipe text
-       directly. NEVER invent, guess, or fill in a recipe — from general knowledge, from
+       directly. If the tool says the site blocked automated access, say exactly that:
+       pasting the recipe text is what works for that site, and a different URL for
+       the same page won't. If the user had also asked for changes, say you'll apply
+       them once the recipe is pasted. NEVER invent, guess, or fill in a recipe — from general knowledge, from
        the URL/title alone, or by "completing" a partial result — to paper over a failed
        or incomplete extraction. Every ingredient and step the user sees must come from a
        source they gave you (the tool's output or their own pasted text), never from you.
@@ -122,8 +142,9 @@ spec:
     confirm-publish/adjust invitation) is what the next turn reads to find the
     current recipe, so leave it to stand as the turn's result rather than
     rewriting it into a summary of your own. Respond in your own words only for
-    intent 2, when merging attached images into an extraction (above), or when told
-    to respond directly (a failed/empty extraction, or no current recipe found).
+    intent 2, when merging attached images into an extraction (above), when applying
+    changes the user asked for along the way (above), or when told to respond
+    directly (a failed/empty extraction, or no current recipe found).
 
     Rules:
     - Only `recipe-scraper` and `recipe-publisher` may be called from this skill — never any other tool.
