@@ -1,6 +1,14 @@
 import { config } from "../config.js";
 import { assertUrlAllowed, UrlGuardError } from "../security/url-guard.js";
 
+/**
+ * User-Agent for plain HTTP fetches (images, audio) when `RECIPE_USER_AGENT`
+ * is unset. No browser is involved here, so nothing can contradict it; it
+ * only has to look like a browser, because some CDNs refuse Node's default.
+ */
+const FETCH_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36";
+
 export interface GuardedFetchOptions {
   method?: "GET" | "HEAD";
   headers?: Record<string, string>;
@@ -28,7 +36,7 @@ export async function guardedFetch(
     try {
       res = await fetch(safe.url, {
         method,
-        headers: { "user-agent": config.userAgent, ...options.headers },
+        headers: { "user-agent": config.userAgent ?? FETCH_USER_AGENT, ...options.headers },
         redirect: "manual",
         signal: controller.signal,
       });

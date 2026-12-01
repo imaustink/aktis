@@ -1,4 +1,5 @@
 import { classify } from "./classify.js";
+import { cleanUrl } from "./clean-url.js";
 import { config } from "./config.js";
 import { extractImage } from "./extractors/image.js";
 import { extractTikTokPhoto } from "./extractors/tiktok-photo.js";
@@ -44,8 +45,8 @@ function fail(code: ErrorCode, exitCode: number, message: string): never {
   throw new PipelineError(code, exitCode, clip(message, 2000));
 }
 
-async function run(emitter: JobEmitter, rawUrl: string): Promise<void> {
-  const safe = await assertUrlAllowed(rawUrl);
+async function run(emitter: JobEmitter, url: string): Promise<void> {
+  const safe = await assertUrlAllowed(url);
 
   await emitter.progress("classify");
   const sourceType = await classify(safe);
@@ -68,6 +69,9 @@ async function run(emitter: JobEmitter, rawUrl: string): Promise<void> {
         break;
     }
   } catch (err) {
+    // A bot check or HTTP error page has its own code and wording, which
+    // toPipelineError gives it; don't flatten it into a generic failure.
+    if (err instanceof SiteBlockedError || err instanceof PageUnavailableError) throw err;
     fail("extraction", EXIT.extraction, `Extraction failed: ${(err as Error).message}`);
   }
 
@@ -116,7 +120,7 @@ async function run(emitter: JobEmitter, rawUrl: string): Promise<void> {
 
   const envelope = EnvelopeSchema.parse({
     source_type: sourceType,
-    url: rawUrl,
+    url,
     title: recipe.name ?? sanitizeTitle(extraction.title),
     recipe,
     provenance: { ...extraction.provenance, sourceType },
@@ -140,8 +144,9 @@ async function main(): Promise<void> {
     if (!rawUrl) {
       fail("usage", EXIT.usage, "Usage: recipe-scraper <url>");
     }
-    await emitter.accepted(rawUrl);
-    await run(emitter, rawUrl);
+    const url = cleanUrl(rawUrl);
+    await emitter.accepted(url);
+    await run(emitter, url);
     await emitter.close();
   } catch (err) {
     const { code, exitCode, message } = toPipelineError(err);

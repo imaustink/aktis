@@ -243,7 +243,7 @@ All configuration is via environment variables ([src/config.ts](src/config.ts)).
 | `RECIPE_SUBPROCESS_TIMEOUT_MS` | `180000` | yt-dlp / ffmpeg timeout |
 | `RECIPE_FETCH_TIMEOUT_MS` | `30000` | guarded fetch timeout |
 | `RECIPE_MAX_REDIRECTS` | `5` | max redirects for guarded fetch |
-| `RECIPE_USER_AGENT` | Chrome UA | UA for fetches & the browser |
+| `RECIPE_USER_AGENT` | unset | UA override for fetches & the browser. Unset, the browser reports its real Chrome version and plain fetches use a generic Chrome UA |
 
 ### Video
 

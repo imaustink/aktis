@@ -40,7 +40,7 @@ RUN npm run build --workspace=@aktis/messaging \
 ############################
 # Pinned Playwright image bundles Chromium + its OS dependencies.
 # Keep this version in lockstep with the "playwright" dependency in package.json.
-FROM mcr.microsoft.com/playwright:v1.61.1-jammy AS runtime
+FROM mcr.microsoft.com/playwright:v1.65.1-jammy AS runtime
 
 # yt-dlp + ffmpeg for audio extraction/transcription.
 # yt-dlp must stay current: YouTube/TikTok et al. change constantly, so an old
