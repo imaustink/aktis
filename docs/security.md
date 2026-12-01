@@ -44,7 +44,9 @@ at an internal target: `http://169.254.169.254/…` (cloud metadata),
   The archive's index answer is external input too: a capture is used only if
   its timestamp is well formed and its URL is http(s) on the requested host.
   Archived HTML is as untrusted as the live page and goes through the same
-  Readability (no scripts run) and formatting path.
+  Readability (no scripts run) and formatting path. The CDX lookup sends the
+  page's full URL (including its query string) to archive.org; set
+  `RECIPE_ARCHIVE_FALLBACK=false` where submitted URLs may be private.
 
 **Known limitation — DNS rebinding (TOCTOU).** There is an unavoidable window
 between "resolve + validate" and "connect": a hostile DNS server can answer

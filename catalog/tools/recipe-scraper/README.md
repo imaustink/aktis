@@ -176,8 +176,11 @@ pivot the browser to an internal address.
 If the site answers with a bot check (e.g. a Cloudflare challenge), the lane
 doesn't try to get past it. It asks the Internet Archive for its most recent
 successful capture of the URL ([src/extractors/archive.ts](src/extractors/archive.ts))
-and reads that instead, adding a warning with the snapshot's date. With no
-capture, the job fails with `site_blocked`.
+and reads that instead, adding a warning with the snapshot's date. The
+rendered recipe says so too: a note naming the snapshot's date, and an
+`[Archived copy](…)` link next to `[Source](…)`. With no usable capture
+(none exists, or archive.org is unreachable or doesn't answer within
+`RECIPE_FETCH_TIMEOUT_MS`), the job fails with `site_blocked`.
 
 ## Output contract
 
@@ -215,7 +218,7 @@ parent branch on failure class without parsing output.
 | `3`  | `blocked_url` | SSRF / scheme guard rejected the URL |
 | `4`  | `extraction`  | extractor failed (e.g. yt-dlp error, or the page answered HTTP 4xx/5xx) |
 | `5`  | `formatting`  | LLM formatting failed |
-| `6`  | `site_blocked` | the site answered with a bot check (e.g. a Cloudflare challenge) and the Internet Archive has no copy of the page; the user should paste the recipe |
+| `6`  | `site_blocked` | the site answered with a bot check (e.g. a Cloudflare challenge) and no Internet Archive copy could be used (none exists, archive.org was unreachable, or `RECIPE_ARCHIVE_FALLBACK=false`); the user should paste the recipe |
 | `1`  | `general`     | unexpected error |
 
 ## Configuration
@@ -250,7 +253,7 @@ All configuration is via environment variables ([src/config.ts](src/config.ts)).
 | `RECIPE_FETCH_TIMEOUT_MS` | `30000` | guarded fetch timeout |
 | `RECIPE_MAX_REDIRECTS` | `5` | max redirects for guarded fetch |
 | `RECIPE_USER_AGENT` | unset | UA override for fetches & the browser. Unset, the browser reports its real Chrome version and plain fetches use a generic Chrome UA |
-| `RECIPE_ARCHIVE_FALLBACK` | `true` | when a web page answers with a bot check, read the Internet Archive's most recent copy instead (`false` to turn off) |
+| `RECIPE_ARCHIVE_FALLBACK` | `true` | when a web page answers with a bot check, read the Internet Archive's most recent copy instead; this sends the full URL to archive.org (`false` to turn off, e.g. where URLs may be private) |
 
 ### Video
 
@@ -331,7 +334,7 @@ base).
 | `[TikTok] … Unexpected response from webpage request` | Stale yt-dlp and/or no impersonation support (`curl_cffi`). The image ships the standalone build, which bundles it; rebuild to pull a current yt-dlp. `yt-dlp --list-impersonate-targets` must show Chrome **without** "(unavailable)". |
 | `Invalid response body … Premature close` from the OpenAI SDK | An `openai` SDK version that predates the container's Node runtime (Node 24). Fixed by using `openai@^6`. If you downgrade the SDK, keep it compatible with the base image's Node. |
 | `Executable doesn't exist at …headless_shell` | `playwright` npm version drifted from the Dockerfile base image. Pin them to the same version. |
-| `site_blocked` / exit 6 | The site answered automated clients with a bot check (e.g. Cloudflare's `cf-mitigated: challenge`, HTTP 403). The tool doesn't try to get past it. It reads the Internet Archive's most recent copy of the page instead (with a warning naming the snapshot's date, and `provenance.extractor: "wayback+readability"`); `site_blocked` means there was no archived copy either. Open the page in a browser and paste the recipe text instead. |
+| `site_blocked` / exit 6 | The site answered automated clients with a bot check (e.g. Cloudflare's `cf-mitigated: challenge`, HTTP 403). The tool doesn't try to get past it. It reads the Internet Archive's most recent copy of the page instead (with a warning naming the snapshot's date, and `provenance.extractor: "wayback+readability"`); `site_blocked` means no archived copy could be used either (none exists, archive.org was unreachable, or `RECIPE_ARCHIVE_FALLBACK=false`). Open the page in a browser and paste the recipe text instead. |
 | Blocked URL / exit 3 | The SSRF guard rejected the URL (non-http(s) scheme or a non-public IP). Expected for internal/metadata targets. |
 
 ## Project layout
