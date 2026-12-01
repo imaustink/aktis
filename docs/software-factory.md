@@ -146,7 +146,7 @@ machinery; the factory itself is just EventTrigger CRs.
   - `onComplete.inFlight` reads the repository's open PRs and labeled
     issues into the completion as `body.inFlight`. When nothing else is in
     flight there is nothing to coordinate against, so `factory-triage` takes
-    the issue straight from `factory-intake` and the coordinator never runs.
+    the issue straight from `factory-plan` and the coordinator never runs.
 - **Conflict sweep:** an EventSource with `spec.conflicts` makes the gateway
   poll the App's open PRs every `intervalSeconds`. It emits one
   `kind: "conflict"` event per (PR, base commit) for each PR GitHub reports
@@ -445,7 +445,7 @@ obvious:
      factory puts on PRs it is working: `ai-triage`, `ai-review`,
      `ai-waiting`.
    - The coordinator prompt finds in-flight issues by `--label ai-triage`.
-   - `factory-intake`'s `onComplete.inFlight.issueLabels` must list
+   - `factory-plan`'s `onComplete.inFlight.issueLabels` must list
      `ai-triage` and `ai-waiting`. A label it misses makes the board look
      empty, and the coordinator is then skipped.
    - Rename all of these together.

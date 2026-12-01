@@ -515,7 +515,8 @@ Shipped as `examples/event-triggers/` (`eventsource-runs.yaml`,
 | `github-pr-review` | `ai-review` applied to any PR, whoever opened it (webhook); param `headRepository` (`body.pull_request.head.repo.full_name`, `""` for a deleted fork) | SWE agent, `readOnly` | ack, `removeLabel` (no result comment: the review is the output, `factory-handoff` reports the outcome, and a blocked run explains itself in a single PR comment instead of a review); `onComplete.emitTo: runs` |
 | `factory-review` | `source == "runs" && kind == "run" && body.trigger in ["github-issue-triage", "github-pr-triage", "factory-fix"] && body.status == "succeeded" && (has(body.outcome.pullRequest) \|\| body.trigger in ["github-pr-triage", "factory-fix"]) && (body.trigger != "factory-fix" \|\| (has(body.outcome.madeNewCommits) && body.outcome.madeNewCommits)) && (!("factory-review" in body.chain.counts) \|\| body.chain.counts["factory-review"] < 3)` | SWE agent, `readOnly` | on the PR: ack + session page (no result comment; a blocked run explains itself in a single PR comment instead of a review), `addLabels: [ai-review]`, `removeLabel: ai-review`; `emitTo: runs` |
 | `factory-fix` | `body.trigger in ["factory-review", "github-pr-review"] && has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" && (!("factory-fix" in body.chain.counts) \|\| body.chain.counts["factory-fix"] < 2) && (body.trigger != "github-pr-review" \|\| (has(body.params.headRepository) && body.params.headRepository == body.params.repository))` | SWE agent (PR-triage prompt) | on the PR: ack, result, `addLabels: [ai-triage]`, `removeLabel: ai-triage`; `emitTo: runs` |
-| `factory-handoff` | a review (`factory-review` / `github-pr-review`) that `factory-fix` doesn't take, or a `factory-fix` run that didn't succeed or pushed no commits | `none` | param `assignee: sender.login`; on the PR: ack with the reason, `assignees: ["{{assignee}}"]` |
+| `factory-phase` | a `ready` review of phase k of a planned stack, k < K (params `phase`, `phases`, `issue`, `stack`), fewer than 4 phase runs (docs/adr/0061) | SWE agent, on phase k's branch; params `stackOn`, `fixBase`, `reviewBase`, `closesIssue`, `draft` | on the issue: ack, result; `emitTo: runs`, `newSegment: true` |
+| `factory-handoff` | a review (`factory-review` / `github-pr-review`) that neither `factory-fix` nor `factory-phase` takes, a `factory-fix` run that didn't succeed or pushed no commits, or a `factory-phase` run that failed, opened no PR, or ended on the PR it stacks on | `none` | param `assignee: sender.login`; on the PR (for a failed phase run, the issue): ack with the reason, `assignees: ["{{assignee}}"]` |
 
 So the chain runs to the end however it starts:
 
@@ -629,11 +630,12 @@ in flight by its label, so the next completion in the queue still sees it.
 
 | Trigger | Matches | Target | Reply / onComplete |
 | --- | --- | --- | --- |
-| `factory-intake` | `ai-triage` applied to an issue (priority 10, so it wins over `github-issue-triage`); in production also a new issue on the auto-triage repos | `none` | in production `addLabels: [ai-triage]`; `serialize: {group: factory-coordinate, keyParam: repository}`, `inFlight` (labels `ai-triage`, `ai-waiting`) |
-| `factory-coordinate` | a `factory-park` completion, or a `factory-intake` one whose `inFlight` is missing or not empty | SWE agent, `readOnly`, `outcome: coordination` | ack, result, `addLabels: [ai-triage]`, `removeLabel: ai-waiting`; `emitTo: runs` |
+| `factory-intake` | `ai-triage` applied to an issue (priority 10, so it wins over `github-issue-triage`); in production also a new issue on the auto-triage repos | `none` | in production `addLabels: [ai-triage]`; `emitTo: runs` (not serialized: planning runs at once) |
+| `factory-plan` | a `factory-intake` completion (docs/adr/0061) | SWE agent, `readOnly`, `outcome: plan` | ack, result (the plan, on the issue); `serialize: {group: factory-coordinate, keyParam: repository}`, `inFlight` (labels `ai-triage`, `ai-waiting`) |
+| `factory-coordinate` | a `factory-park` completion, or a `factory-plan` one whose `inFlight` is missing or not empty | SWE agent, `readOnly`, `outcome: coordination` | ack, result, `addLabels: [ai-triage]`, `removeLabel: ai-waiting`; `emitTo: runs` |
 | `factory-park` | coordinate `succeeded`, `decision == "wait"`, a number other than the issue's own, `counts["factory-park"] < 5` | `none` | ack, `addLabels: [ai-waiting]`, `removeLabel: ai-triage`; `waitUntilClosed` on `waitFor` + the same `serialize` |
 | `factory-triage-stacked` | coordinate `succeeded`, `decision == "stack"`, a number other than the issue's own | SWE agent (branch from PR #N, `--base` its branch) | ack, result, `removeLabel: ai-triage`; `emitTo: runs` |
-| `factory-triage` | every other coordinate completion: `proceed`, `none`, a failed coordinator, an unroutable wait (its own number, or 5 waits already); and a `factory-intake` completion whose `inFlight` is present and empty (no coordinator run) | SWE agent | ack, result, `removeLabel: ai-triage`; `emitTo: runs` |
+| `factory-triage` | every other coordinate completion: `proceed`, `none`, a failed coordinator, an unroutable wait (its own number, or 5 waits already); and a `factory-plan` completion whose `inFlight` is present and empty (no coordinator run) | SWE agent | ack, result, `removeLabel: ai-triage`; `emitTo: runs` |
 
 The coordinator records its decision like a review verdict: the runner
 installs `aktis-coordinate` (`proceed` | `wait <N>` | `stack <N>`), and on a
@@ -647,7 +649,7 @@ from the prompt, so a review of a pull request whose description mentions
 decision is `none`, which proceeds: a confused coordinator costs nothing over
 running without one.
 
-Because intake and park both hold their completion in one `factory-coordinate`
+Because plan and park both hold their completion in one `factory-coordinate`
 queue per repository, a repository's issues are coordinated one at a time, and
 each coordinator sees the issues coordinated before it as in flight (they keep
 `ai-triage` until their triage run ends). Compare numbers in CEL as strings:
