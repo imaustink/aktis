@@ -62,7 +62,7 @@ const (
 
 // Message is the text to show for a failed turn. A failure inside an activity
 // gets a plain message (a specific one for an unusable model answer); any
-// other error keeps its own text.
+// other error keeps its own text, without Temporal's wrapper.
 func Message(err error) string {
 	if err == nil {
 		return ""
@@ -87,6 +87,13 @@ func Message(err error) string {
 	}
 	if inActivity {
 		return MessageGeneric
+	}
+	// A workflow's own error crosses Temporal as an ApplicationError whose
+	// Error() appends "(type: wrapError, retryable: true): <cause>"; its
+	// Message() is the text the workflow wrote.
+	var app *temporal.ApplicationError
+	if errors.As(err, &app) {
+		return app.Message()
 	}
 	return err.Error()
 }

@@ -81,6 +81,21 @@ func TestAWorkflowsOwnErrorKeepsItsText(t *testing.T) {
 	assert.Equal(t, "", Message(nil))
 }
 
+// The real path: a workflow's own wrapped error crosses Temporal and must not
+// bring Temporal's "(type: wrapError, retryable: true): <cause>" suffix along.
+func TestAWorkflowsOwnWrappedErrorKeepsOnlyItsText(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflowWithOptions(func(workflow.Context) error {
+		return fmt.Errorf("extract target repository for %s: %w", "coder", errors.New("caller has no identity"))
+	}, workflow.RegisterOptions{Name: "turn"})
+	env.ExecuteWorkflow("turn")
+	require.True(t, env.IsWorkflowCompleted())
+	err := env.GetWorkflowError()
+	require.Error(t, err)
+	assert.Equal(t, "extract target repository for coder: caller has no identity", Message(err))
+}
+
 func TestFromLLMLeavesOtherErrorsAlone(t *testing.T) {
 	plain := errors.New("structured request: connection refused")
 	assert.Same(t, plain, FromLLM(plain))
