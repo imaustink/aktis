@@ -39,12 +39,17 @@ export const VERDICT_COMMAND = "aktis-verdict";
 /**
  * Appended to a read-only run's prompt. Fixed text, so the command names in it
  * always match {@link VERDICTS}.
+ *
+ * `changes-requested` starts another automated fix-and-review round, so the bar
+ * is a blocking issue, not any comment. Without it, reviewers asked for a new
+ * round over hardening ideas and doc completeness, and chains hit the fix cap.
  */
 export const VERDICT_PROMPT_SECTION = [
   `## Review verdict`,
   `After posting your review, record your decision exactly once by running one of:`,
-  `- \`${VERDICT_COMMAND} changes-requested\` -- the pull request needs changes before it can merge.`,
-  `- \`${VERDICT_COMMAND} ready\` -- the pull request is ready for a human's final review.`,
+  `- \`${VERDICT_COMMAND} changes-requested\` -- the review raised at least one blocking issue, so the pull request must not merge until it is fixed.`,
+  `- \`${VERDICT_COMMAND} ready\` -- no blocking issues. Non-blocking comments don't change this: a human reads them at the final review.`,
+  `Requesting changes starts another automated fix-and-review round, so request them only for a blocking issue.`,
 ].join("\n");
 
 /** The coordination decisions the model may record (docs/adr/0055). */

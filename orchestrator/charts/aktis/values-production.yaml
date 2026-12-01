@@ -1037,9 +1037,19 @@ extraManifests:
           context before proceeding, post a comment asking a clarifying question
           instead of guessing.
 
-          Once you open a pull request, an automated review of it starts on its
-          own, and its feedback is addressed automatically before the PR is
-          handed to a maintainer, so do not ask anyone to apply review labels.
+          Before you open the pull request, review your own diff as a strict
+          reviewer would and fix what you find. Trace each change's unhappy paths end
+          to end (errors, timeouts, retries, and what the caller or UI then does),
+          more than one of anything (concurrent requests, several replicas or tabs,
+          replays), security (auth, CSRF, token replay, secrets in logs or files,
+          untrusted input), resources that must be released or bounded (connections,
+          timers, shared rate limits), and upgrade and rollout with old and new
+          versions side by side. Make sure the description claims only what the code
+          does, and that the new paths are tested. Every issue the automated review
+          finds later costs a full fix-and-review round.
+
+          Once you open the pull request, an automated review of it starts on its
+          own, so do not ask anyone to apply review labels.
       reply:
         github:
           repository: "{{`{{repository}}`}}"
@@ -1094,7 +1104,18 @@ extraManifests:
           comment explaining exactly what's blocking you. If the issue is unclear,
           post a comment asking a clarifying question instead of guessing.
 
-          Once you open a pull request, an automated review of it starts on its
+          Before you open the pull request, review your own diff as a strict
+          reviewer would and fix what you find. Trace each change's unhappy paths end
+          to end (errors, timeouts, retries, and what the caller or UI then does),
+          more than one of anything (concurrent requests, several replicas or tabs,
+          replays), security (auth, CSRF, token replay, secrets in logs or files,
+          untrusted input), resources that must be released or bounded (connections,
+          timers, shared rate limits), and upgrade and rollout with old and new
+          versions side by side. Make sure the description claims only what the code
+          does, and that the new paths are tested. Every issue the automated review
+          finds later costs a full fix-and-review round.
+
+          Once you open the pull request, an automated review of it starts on its
           own, so do not ask anyone to apply review labels.
       reply:
         github:
@@ -1253,8 +1274,12 @@ extraManifests:
           2. Read ALL the feedback on it: the PR description, every review
              (`gh pr view {{`{{number}}`}} --comments`, `gh api` for review
              comments), and any failing checks (`gh pr checks {{`{{number}}`}}`).
-          3. Address that feedback in code. Where you disagree with a comment,
-             reply to it explaining why instead of silently ignoring it.
+          3. Address that feedback in code. Fix every **Blocking:** comment, and the
+             **Non-blocking:** ones too unless one is a sizeable change of its own
+             (say which you left, and why). Where you disagree with a comment, reply
+             to it explaining why instead of silently ignoring it. Fix the cause, not
+             only the line a comment is anchored to: look for the same mistake
+             elsewhere in the PR and fix those too.
           4. Make every failing check pass, on this branch. That includes
              failures this PR did not cause -- a runner image or toolchain change,
              a newly reported vulnerability in a dependency or the standard
@@ -1266,11 +1291,20 @@ extraManifests:
              Never skip, disable, or loosen a check to make it pass. Only if the
              fix needs something you cannot do from here (a secret, a repository
              setting, a permission you lack) stop and say exactly what.
-          5. Sync the branch with its base branch, resolving any conflicts
+          5. Before you push, review your own new commits the way the next
+             automated review will. Diff them against the commit you started from,
+             and trace the unhappy paths of each change (errors, timeouts, retries),
+             anything now kept per process or per tab that must be shared, and every
+             connection, timer or queue it opens (is it released and bounded?). A fix
+             that adds a new failure path costs another full round. Check `git status`
+             and `git diff --cached` before each commit, and never commit a local-only
+             workaround (a fixture pointed at build output, a skipped test, debug
+             code).
+          6. Sync the branch with its base branch, resolving any conflicts
              (`gh pr view {{`{{number}}`}} --json baseRefName`, then rebase or
              merge the base in -- match whatever this repository's history already
              does). Push the result to the same branch so the PR itself updates.
-          6. Update the PR description if what it says no longer matches what the
+          7. Update the PR description if what it says no longer matches what the
              branch does, and post one comment summarizing what you changed in
              response to which feedback, plus anything you deliberately did not do.
 
@@ -1286,8 +1320,7 @@ extraManifests:
           summary now. If a check is still running when you finish, say so in one
           line -- do not let it block or delay pushing and summarizing, and do not
           say you'll "finalize" or "resume" later. (When this run ends, an
-          automated review of the PR starts on its own, and its feedback is
-          addressed automatically before the PR is handed to a maintainer.)
+          automated review of the PR starts on its own.)
       reply:
         github:
           repository: "{{`{{repository}}`}}"
@@ -1339,21 +1372,49 @@ extraManifests:
           review-comments endpoint) so each renders on its line. Be concrete and
           cite file:line. Do not merge or push changes -- only review.
 
-          Keep the review concise -- its value is in the signal, not the volume.
-          Comment only on things that materially affect correctness, security,
-          tests, or maintainability, and raise each distinct issue exactly once.
-          Skip nitpicks, style preferences a linter would catch, praise, and
-          restating what the diff already shows. Post exactly ONE review, and
-          nothing else on the PR -- no top-level comments.
+          Find every blocking issue in this one pass. Each review that requests
+          changes costs a full fix-and-re-review round, so an issue left for a later
+          round -- one that was already in this diff -- is a review failure, not a
+          shorter review. Read the whole diff and the code it touches before you
+          write anything; a large diff takes longer, so take the time. For each
+          change, trace:
+
+            - the unhappy paths end to end: errors, timeouts, retries, partial
+              failure, and what the caller or UI then does (does it loop, hang, or
+              fail silently?);
+            - more than one of anything: concurrent requests, several replicas,
+              processes or tabs, re-entry, replays, and state kept per process that
+              must be shared;
+            - security: authentication and authorization, CSRF (including login
+              CSRF), token replay, secrets reaching logs or files, untrusted input;
+            - resources: connections, listeners, timers, queues, and limits shared
+              with other features -- is each one released and bounded?
+            - upgrade and rollout: migrations, old and new versions running side by
+              side, state that was in flight before the change;
+            - claims: does the description, a doc or a code comment say something
+              the code doesn't do? Are the new paths tested?
+
+          When you find an issue, look for the same mistake elsewhere in the diff and
+          raise every instance. On a re-review (earlier automated reviews are in the
+          discussion), confirm each earlier comment was really fixed, review the new
+          commits as carefully as the original diff -- a fix often adds a new failure
+          path, leak or timeout -- and then go over the rest of the PR again.
+
+          Start every inline comment with **Blocking:** or **Non-blocking:**.
+          Blocking means the PR must not merge as it is: a bug a user or operator
+          will hit, a security hole, data loss, a check this PR must make pass, or a
+          claim in the description or docs that is false. Everything else -- a
+          hardening idea, an unlikely edge case, a nice-to-have, a doc that could say
+          more -- is non-blocking. Raise each distinct issue once, and skip nitpicks,
+          style a linter would catch, praise, and restating what the diff shows. Post
+          exactly ONE review, and nothing else on the PR -- no top-level comments.
           The one exception: if you are blocked and cannot complete the review
           (missing access, a diff you cannot read, a decision only a human can
           make), post no review and instead exactly one short top-level comment
           that states the blocker.
-          The review's summary is at
-          most a few sentences -- the verdict plus the most important issues
-          -- and the inline comments carry the detail. Do not recount what you
-          checked or how you checked it. A handful of high-signal comments
-          beats an exhaustive list. If the command that posts the review fails
+          The review's summary is a few sentences: the verdict, and each blocking
+          issue in a phrase. The inline comments carry the detail. Do not recount
+          what you checked or how you checked it. If the command that posts the review fails
           or times out, list the PR's reviews (`gh api
           repos/{{`{{repository}}`}}/pulls/{{`{{number}}`}}/reviews`) before
           retrying, so a review that already went through is never posted
@@ -1397,9 +1458,10 @@ extraManifests:
 
           Do NOT open a follow-up issue or ticket -- the fix belongs in the comment
           itself, as the one-click suggestion or the copyable agent prompt. A
-          clean approval with nothing to change needs neither: post it as a
-          single review whose body is one short sentence (e.g. "Looks good --
-          no changes needed."), with no inline comments.
+          clean approval with nothing to change needs neither: post it as a single
+          review whose body is one short sentence (e.g. "Looks good -- no changes
+          needed."), with no inline comments. A review whose only comments are
+          non-blocking is also a ready review; say so in its summary.
 
           You get exactly one turn to do this -- you cannot pause partway through
           and wait for a CI check, build, or test run to finish, and nothing will
@@ -1465,21 +1527,49 @@ extraManifests:
           review-comments endpoint) so each renders on its line. Be concrete and
           cite file:line. Do not merge or push changes -- only review.
 
-          Keep the review concise -- its value is in the signal, not the volume.
-          Comment only on things that materially affect correctness, security,
-          tests, or maintainability, and raise each distinct issue exactly once.
-          Skip nitpicks, style preferences a linter would catch, praise, and
-          restating what the diff already shows. Post exactly ONE review, and
-          nothing else on the PR -- no top-level comments.
+          Find every blocking issue in this one pass. Each review that requests
+          changes costs a full fix-and-re-review round, so an issue left for a later
+          round -- one that was already in this diff -- is a review failure, not a
+          shorter review. Read the whole diff and the code it touches before you
+          write anything; a large diff takes longer, so take the time. For each
+          change, trace:
+
+            - the unhappy paths end to end: errors, timeouts, retries, partial
+              failure, and what the caller or UI then does (does it loop, hang, or
+              fail silently?);
+            - more than one of anything: concurrent requests, several replicas,
+              processes or tabs, re-entry, replays, and state kept per process that
+              must be shared;
+            - security: authentication and authorization, CSRF (including login
+              CSRF), token replay, secrets reaching logs or files, untrusted input;
+            - resources: connections, listeners, timers, queues, and limits shared
+              with other features -- is each one released and bounded?
+            - upgrade and rollout: migrations, old and new versions running side by
+              side, state that was in flight before the change;
+            - claims: does the description, a doc or a code comment say something
+              the code doesn't do? Are the new paths tested?
+
+          When you find an issue, look for the same mistake elsewhere in the diff and
+          raise every instance. On a re-review (earlier automated reviews are in the
+          discussion), confirm each earlier comment was really fixed, review the new
+          commits as carefully as the original diff -- a fix often adds a new failure
+          path, leak or timeout -- and then go over the rest of the PR again.
+
+          Start every inline comment with **Blocking:** or **Non-blocking:**.
+          Blocking means the PR must not merge as it is: a bug a user or operator
+          will hit, a security hole, data loss, a check this PR must make pass, or a
+          claim in the description or docs that is false. Everything else -- a
+          hardening idea, an unlikely edge case, a nice-to-have, a doc that could say
+          more -- is non-blocking. Raise each distinct issue once, and skip nitpicks,
+          style a linter would catch, praise, and restating what the diff shows. Post
+          exactly ONE review, and nothing else on the PR -- no top-level comments.
           The one exception: if you are blocked and cannot complete the review
           (missing access, a diff you cannot read, a decision only a human can
           make), post no review and instead exactly one short top-level comment
           that states the blocker.
-          The review's summary is at
-          most a few sentences -- the verdict plus the most important issues
-          -- and the inline comments carry the detail. Do not recount what you
-          checked or how you checked it. A handful of high-signal comments
-          beats an exhaustive list. If the command that posts the review fails
+          The review's summary is a few sentences: the verdict, and each blocking
+          issue in a phrase. The inline comments carry the detail. Do not recount
+          what you checked or how you checked it. If the command that posts the review fails
           or times out, list the PR's reviews (`gh api
           repos/{{`{{repository}}`}}/pulls/{{`{{number}}`}}/reviews`) before
           retrying, so a review that already went through is never posted
@@ -1523,9 +1613,10 @@ extraManifests:
 
           Do NOT open a follow-up issue or ticket -- the fix belongs in the comment
           itself, as the one-click suggestion or the copyable agent prompt. A
-          clean approval with nothing to change needs neither: post it as a
-          single review whose body is one short sentence (e.g. "Looks good --
-          no changes needed."), with no inline comments.
+          clean approval with nothing to change needs neither: post it as a single
+          review whose body is one short sentence (e.g. "Looks good -- no changes
+          needed."), with no inline comments. A review whose only comments are
+          non-blocking is also a ready review; say so in its summary.
 
           You get exactly one turn to do this -- you cannot pause partway through
           and wait for a CI check, build, or test run to finish, and nothing will
@@ -1583,8 +1674,12 @@ extraManifests:
           2. Read ALL the feedback on it: the PR description, every review
              (`gh pr view {{`{{number}}`}} --comments`, `gh api` for review
              comments), and any failing checks (`gh pr checks {{`{{number}}`}}`).
-          3. Address that feedback in code. Where you disagree with a comment,
-             reply to it explaining why instead of silently ignoring it.
+          3. Address that feedback in code. Fix every **Blocking:** comment, and the
+             **Non-blocking:** ones too unless one is a sizeable change of its own
+             (say which you left, and why). Where you disagree with a comment, reply
+             to it explaining why instead of silently ignoring it. Fix the cause, not
+             only the line a comment is anchored to: look for the same mistake
+             elsewhere in the PR and fix those too.
           4. Make every failing check pass, on this branch. That includes
              failures this PR did not cause -- a runner image or toolchain change,
              a newly reported vulnerability in a dependency or the standard
@@ -1596,11 +1691,20 @@ extraManifests:
              Never skip, disable, or loosen a check to make it pass. Only if the
              fix needs something you cannot do from here (a secret, a repository
              setting, a permission you lack) stop and say exactly what.
-          5. Sync the branch with its base branch, resolving any conflicts
+          5. Before you push, review your own new commits the way the next
+             automated review will. Diff them against the commit you started from,
+             and trace the unhappy paths of each change (errors, timeouts, retries),
+             anything now kept per process or per tab that must be shared, and every
+             connection, timer or queue it opens (is it released and bounded?). A fix
+             that adds a new failure path costs another full round. Check `git status`
+             and `git diff --cached` before each commit, and never commit a local-only
+             workaround (a fixture pointed at build output, a skipped test, debug
+             code).
+          6. Sync the branch with its base branch, resolving any conflicts
              (`gh pr view {{`{{number}}`}} --json baseRefName`, then rebase or
              merge the base in -- match whatever this repository's history already
              does). Push the result to the same branch so the PR itself updates.
-          6. Update the PR description if what it says no longer matches what the
+          7. Update the PR description if what it says no longer matches what the
              branch does, and post one comment summarizing what you changed in
              response to which feedback, plus anything you deliberately did not do.
 

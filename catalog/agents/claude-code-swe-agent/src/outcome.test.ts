@@ -197,6 +197,12 @@ describe("VERDICT_PROMPT_SECTION", () => {
     for (const v of VERDICTS) expect(VERDICT_PROMPT_SECTION).toContain(`\`${VERDICT_COMMAND} ${v}\``);
     expect(VERDICT_PROMPT_SECTION).toContain("exactly once");
   });
+
+  it("requests changes only for a blocking issue", () => {
+    // changes-requested costs a whole fix-and-review round, so the bar is explicit.
+    expect(VERDICT_PROMPT_SECTION).toContain("at least one blocking issue");
+    expect(VERDICT_PROMPT_SECTION).toContain("Non-blocking comments don't change this");
+  });
 });
 
 // docs/adr/0055: the factory coordinator records its decision with aktis-coordinate.

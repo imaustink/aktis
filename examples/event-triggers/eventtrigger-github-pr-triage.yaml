@@ -37,8 +37,12 @@ spec:
       2. Read ALL the feedback on it: the PR description, every review
          (`gh pr view {{number}} --comments`, `gh api` for review
          comments), and any failing checks (`gh pr checks {{number}}`).
-      3. Address that feedback in code. Where you disagree with a comment,
-         reply to it explaining why instead of silently ignoring it.
+      3. Address that feedback in code. Fix every **Blocking:** comment, and the
+         **Non-blocking:** ones too unless one is a sizeable change of its own
+         (say which you left, and why). Where you disagree with a comment, reply
+         to it explaining why instead of silently ignoring it. Fix the cause, not
+         only the line a comment is anchored to: look for the same mistake
+         elsewhere in the PR and fix those too.
       4. Make every failing check pass, on this branch. That includes
          failures this PR did not cause -- a runner image or toolchain change,
          a newly reported vulnerability in a dependency or the standard
@@ -50,11 +54,20 @@ spec:
          Never skip, disable, or loosen a check to make it pass. Only if the
          fix needs something you cannot do from here (a secret, a repository
          setting, a permission you lack) stop and say exactly what.
-      5. Sync the branch with its base branch, resolving any conflicts
+      5. Before you push, review your own new commits the way the next
+         automated review will. Diff them against the commit you started from,
+         and trace the unhappy paths of each change (errors, timeouts, retries),
+         anything now kept per process or per tab that must be shared, and every
+         connection, timer or queue it opens (is it released and bounded?). A fix
+         that adds a new failure path costs another full round. Check `git status`
+         and `git diff --cached` before each commit, and never commit a local-only
+         workaround (a fixture pointed at build output, a skipped test, debug
+         code).
+      6. Sync the branch with its base branch, resolving any conflicts
          (`gh pr view {{number}} --json baseRefName`, then rebase or
          merge the base in -- match whatever this repository's history already
          does). Push the result to the same branch so the PR itself updates.
-      6. Update the PR description if what it says no longer matches what the
+      7. Update the PR description if what it says no longer matches what the
          branch does, and post one comment summarizing what you changed in
          response to which feedback, plus anything you deliberately did not do.
 
@@ -70,8 +83,7 @@ spec:
       summary now. If a check is still running when you finish, say so in one
       line -- do not let it block or delay pushing and summarizing, and do not
       say you'll "finalize" or "resume" later. (When this run ends, an
-      automated review of the PR starts on its own, and its feedback is
-      addressed automatically before the PR is handed to a maintainer.)
+      automated review of the PR starts on its own.)
   reply:
     github:
       repository: "{{repository}}"
