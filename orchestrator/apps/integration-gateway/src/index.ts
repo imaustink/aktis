@@ -552,6 +552,24 @@ async function main(): Promise<void> {
   }, 60_000);
   conflictTimer.unref();
 
+  // Write-back grants outlive their window unless something deletes them
+  // (Kubernetes has no TTL on a Secret, and no AgentRun owns them yet): one
+  // per launch, forever. Expired grants already resolve to nothing, so this
+  // only collects garbage. Every replica runs it; deletes are idempotent.
+  const sweepGrants = (): void => {
+    claudeTokenStore
+      ?.sweepExpiredWritebackTokens()
+      .then((n) => {
+        if (n > 0) console.error(`[claude-auth] deleted ${n} expired write-back grant(s)`);
+      })
+      .catch((err: unknown) => {
+        console.error("[claude-auth] write-back grant sweep failed:", err instanceof Error ? err.message : String(err));
+      });
+  };
+  sweepGrants();
+  const grantTimer = setInterval(sweepGrants, 10 * 60_000);
+  grantTimer.unref();
+
   await server.listen(config.httpPort);
   console.error(`integration-gateway listening on :${config.httpPort}`);
 
@@ -562,6 +580,7 @@ async function main(): Promise<void> {
     console.error(`Received ${signal}; shutting down integration-gateway...`);
     await server.close();
     clearInterval(conflictTimer);
+    clearInterval(grantTimer);
     drain?.stop();
     // Activities in flight are abandoned to their retries: another replica's
     // worker picks each up once its heartbeat lapses.
