@@ -13,8 +13,9 @@
 #
 # Exactly the complement of factory-handoff among review events: only an
 # explicit changes-requested verdict under the 2-fix cap (so at most 3 reviews
-# per chain, however it started) loops. No verdict, "ready", a failed review or
-# the cap all hand off to a human.
+# per chain, however it started -- or per phase of phased work, counted from
+# the fixBase / reviewBase params, docs/adr/0061 §4) loops. No verdict,
+# "ready", a failed review or the cap all hand off to a human.
 apiVersion: core.aktis.ai/v1alpha1
 kind: EventTrigger
 metadata:

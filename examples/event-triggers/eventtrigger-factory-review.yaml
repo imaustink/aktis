@@ -9,8 +9,10 @@
 # e.g. it could not push to a fork's branch, or only replied to comments) is
 # not re-reviewed: factory-handoff gives the PR to a human instead.
 #
-# Loop bound: at most 3 reviews per chain (`body.chain.counts`), on top of the
-# gateway's global RUN_EVENT_MAX_DEPTH. A readOnly run's runner appends the
+# Loop bound: at most 3 reviews per chain (`body.chain.counts`) -- or per phase
+# of phased work, counted from the reviewBase param (docs/adr/0061 §4) -- on
+# top of the gateway's global RUN_EVENT_MAX_DEPTH (restarted per phase by
+# factory-phase's newSegment). A readOnly run's runner appends the
 # `aktis-verdict` instruction to the prompt itself, so this prompt only asks
 # for the review; the recorded verdict arrives as `body.outcome.verdict` on the
 # review's own run event, which factory-fix / factory-handoff route on.
