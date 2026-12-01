@@ -134,6 +134,10 @@ jobs:
               - 'orchestrator/sidecars/localtool-executor/**'
             charts:
               - 'orchestrator/charts/**'
+              # The publish path itself lives in this file, so a change to it
+              # must run publish-charts too (otherwise a fix here only takes
+              # effect on the next unrelated chart change).
+              - '.github/workflows/release.yml'
 
       - name: Compute image matrix
         id: matrix
@@ -353,7 +357,7 @@ jobs:
   publish-charts:
     # Publishes the two Helm charts (orchestrator/charts/aktis,
     # orchestrator/charts/community-components) as OCI artifacts to ghcr.io whenever
-    # something under orchestrator/charts/ changes on main. Runs on a GitHub-hosted
+    # something under orchestrator/charts/, or this workflow, changes on main. Runs on a GitHub-hosted
     # runner, like the image jobs above -- it only needs outbound internet to
     # ghcr.io and a GITHUB_TOKEN, not access to the internal cluster (only
     # `deploy` needs that, which is why it alone stays self-hosted).
