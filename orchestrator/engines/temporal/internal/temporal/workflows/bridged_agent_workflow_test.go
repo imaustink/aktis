@@ -538,7 +538,7 @@ func TestBridgedAgentReattachesWhenQuiet(t *testing.T) {
 	require.True(t, le.env.IsWorkflowCompleted())
 	require.NoError(t, le.env.GetWorkflowError())
 	require.Contains(t, result.Reply, "pushed the fix")
-	require.Len(t, le.agentRunAttaches, 2, "one re-attach per quiet minute")
+	require.Len(t, le.agentRunAttaches, 1, "re-attached after the first quiet minute")
 	require.Equal(t, le.agentRunLaunches[0].RunID, le.agentRunAttaches[0])
 }
 
@@ -565,7 +565,8 @@ func TestBridgedAgentThatHeartbeatsIsNotReattached(t *testing.T) {
 }
 
 // Re-attaching doesn't stretch the silence bound: an agent that stays quiet
-// still times out after the whole window, re-attached once a minute until then.
+// still times out after the whole window, re-attached with backoff until then
+// (at 1m, 3m and 7m of the 10m window).
 func TestBridgedAgentStillTimesOutAfterReattaching(t *testing.T) {
 	le := newLoopEnv(t)
 	agent := bridgedAgent()
@@ -579,7 +580,50 @@ func TestBridgedAgentStillTimesOutAfterReattaching(t *testing.T) {
 	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
 	require.True(t, le.env.IsWorkflowCompleted())
 	require.Contains(t, result.Reply, "went silent for 600000ms")
-	require.Len(t, le.agentRunAttaches, 9)
+	require.Len(t, le.agentRunAttaches, 3)
+}
+
+// The backoff starts over once the agent is heard again: quiet 1m (attach),
+// 2m more (attach), a heartbeat, then quiet 1m (attach) before the reply.
+func TestBridgedAgentReattachBackoffResetsWhenHeard(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpProgress, Message: "back"}, 200*time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Message: "done", Final: true}, 300*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.Contains(t, result.Reply, "done")
+	require.Len(t, le.agentRunAttaches, 3)
+}
+
+// A large AGENT_IDLE_TIMEOUT_SECONDS doesn't mean a re-attach every quiet
+// minute: after 1m, 2m and 4m they come every 5m, so 50 minutes of silence
+// writes 11 of them into history, not 49 (a day: 289, not 1,439).
+func TestBridgedAgentReattachBacksOffUnderALongIdleTimeout(t *testing.T) {
+	original := workflows.BridgedIdleTimeout
+	workflows.BridgedIdleTimeout = 50 * time.Minute
+	t.Cleanup(func() { workflows.BridgedIdleTimeout = original })
+
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.Contains(t, result.Reply, "went silent for 3000000ms")
+	require.Len(t, le.agentRunAttaches, 11)
 }
 
 // registerAgentRunActivities fakes the bridge's activity surface.
