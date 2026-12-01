@@ -38,6 +38,13 @@ at an internal target: `http://169.254.169.254/…` (cloud metadata),
 - **Browser subrequest filtering.** The web extractor intercepts *every*
   Chromium request and re-checks its host against the guard, aborting any that
   resolve to a non-public address ([src/extractors/web.ts](../catalog/tools/recipe-scraper/src/extractors/web.ts)).
+- **Archive fallback.** When a site answers with a bot check, the scraper
+  reads the Internet Archive's copy of the page through the same guarded
+  fetch ([src/extractors/archive.ts](../catalog/tools/recipe-scraper/src/extractors/archive.ts)).
+  The archive's index answer is external input too: a capture is used only if
+  its timestamp is well formed and its URL is http(s) on the requested host.
+  Archived HTML is as untrusted as the live page and goes through the same
+  Readability (no scripts run) and formatting path.
 
 **Known limitation — DNS rebinding (TOCTOU).** There is an unavoidable window
 between "resolve + validate" and "connect": a hostile DNS server can answer

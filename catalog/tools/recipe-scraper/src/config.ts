@@ -32,6 +32,12 @@ export interface AppConfig {
    * actually running is an easy tell for bot checks.
    */
   userAgent: string | undefined;
+  /**
+   * When a site answers with a bot check, read the Internet Archive's most
+   * recent copy of the page instead (`RECIPE_ARCHIVE_FALLBACK=false` turns
+   * this off).
+   */
+  archiveFallback: boolean;
   /** Message-passing transport for events (see ../../docs/messaging.md and src/messaging/index.ts). */
   transport: "stdout" | "events" | "file" | "callback" | "nats";
   /** Correlation id for this tool call; generated if not provided. */
@@ -97,6 +103,7 @@ export const config: AppConfig = {
   fetchTimeoutMs: num(process.env.RECIPE_FETCH_TIMEOUT_MS, 30_000),
   maxRedirects: num(process.env.RECIPE_MAX_REDIRECTS, 5),
   userAgent: process.env.RECIPE_USER_AGENT || undefined,
+  archiveFallback: process.env.RECIPE_ARCHIVE_FALLBACK !== "false",
   transport: transport(process.env.RECIPE_TRANSPORT),
   jobId: process.env.RECIPE_JOB_ID ?? randomUUID(),
   eventsPath: process.env.RECIPE_EVENTS_PATH ?? "/tmp/recipe-events.ndjson",

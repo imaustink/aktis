@@ -1,6 +1,7 @@
 import { classify } from "./classify.js";
 import { cleanUrl } from "./clean-url.js";
 import { config } from "./config.js";
+import { extractArchived } from "./extractors/archive.js";
 import { extractImage } from "./extractors/image.js";
 import { extractTikTokPhoto } from "./extractors/tiktok-photo.js";
 import { extractVideo } from "./extractors/video.js";
@@ -62,7 +63,17 @@ async function run(emitter: JobEmitter, url: string): Promise<void> {
         extraction = await extractImage(safe.url.toString());
         break;
       case "web":
-        extraction = await extractWeb(safe);
+        try {
+          extraction = await extractWeb(safe);
+        } catch (err) {
+          if (!(err instanceof SiteBlockedError) || !config.archiveFallback) throw err;
+          // The site refused us; its archived copy is the next best thing.
+          // No copy (or no archive) leaves the original site_blocked report.
+          await emitter.progress("extract", { message: "archive" });
+          const archived = await extractArchived(safe.url, err.detail);
+          if (!archived) throw err;
+          extraction = archived;
+        }
         break;
       case "tiktok_photo":
         extraction = await extractTikTokPhoto(safe);
