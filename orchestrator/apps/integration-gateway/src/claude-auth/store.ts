@@ -103,13 +103,21 @@ export interface ClaudeTokenStore {
    *
    * Returns the backing object's name alongside the token so the caller can
    * hand ownership of the grant to the AgentRun it is minted for: grants are the
-   * one record here with a lifetime, Kubernetes has no TTL on Secrets, and
-   * agent-orchestrator's launcher already attaches an `ownerReference` to the
-   * per-run identity Secret so the controller's existing retention sweep
-   * reclaims it (docs/adr/0034). `expiresAt` is still enforced on read -- the
-   * reference is what collects the object, not what bounds the grant.
+   * one record here with a lifetime, and Kubernetes has no TTL on Secrets
+   * (docs/adr/0034). agent-orchestrator collects the name (`OwnedSecretNames`)
+   * but does not yet attach the `ownerReference`, so until it does, grants are
+   * collected only by {@link sweepExpiredWritebackTokens}, which also covers a
+   * grant whose run never launched. `expiresAt` is enforced on read either way:
+   * collection removes the object, it doesn't bound the grant.
    */
   createWritebackToken(subject: string, ttlSeconds: number): Promise<{ token: string; secretName: string }>;
   /** Resolves a token minted by {@link createWritebackToken} back to its subject, or `undefined` if it's unknown/expired. */
   resolveWritebackToken(token: string): Promise<string | undefined>;
+  /**
+   * Deletes grants whose window ended more than `graceMs` ago; returns how
+   * many. Optional for the same reason as {@link listSubjects}: it enumerates,
+   * and only the Secret-backed store, where grants outlive their window
+   * unless something collects them, needs it.
+   */
+  sweepExpiredWritebackTokens?(now?: Date, graceMs?: number): Promise<number>;
 }

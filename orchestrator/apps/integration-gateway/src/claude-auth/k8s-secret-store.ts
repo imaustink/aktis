@@ -177,6 +177,35 @@ export class K8sSecretClaudeTokenStore implements ClaudeTokenStore {
     return { token, secretName: this.grants.nameFor(hashed) };
   }
 
+  /**
+   * Deletes every write-back grant whose window ended more than `graceMs` ago,
+   * and returns how many it deleted.
+   *
+   * The collector of last resort. A grant is meant to be reclaimed with its
+   * AgentRun (the `secretName` above, handed to the run as an owner target),
+   * but a grant whose run never launched has no owner, and one whose owner
+   * was never attached lingers forever: Kubernetes has no TTL on a Secret.
+   * Anything past `expiresAt` already resolves to nothing, so deleting it
+   * changes no behaviour; `graceMs` only keeps clock skew between replicas
+   * from racing a run's last write-back.
+   *
+   * A grant without a parseable `expiresAt` is left alone rather than guessed
+   * at: `resolveWritebackToken` treats it as unexpired, so deleting it could
+   * revoke a live grant. Throws on a failed list (the caller logs it): a
+   * sweep that read a failure as "nothing to do" would do nothing forever.
+   */
+  async sweepExpiredWritebackTokens(now: Date = new Date(), graceMs = 60 * 60 * 1000): Promise<number> {
+    const cutoff = now.getTime() - graceMs;
+    let deleted = 0;
+    for (const { key, fields } of await this.grants.listRecords()) {
+      const expiresAt = fields.expiresAt ? Date.parse(fields.expiresAt) : Number.NaN;
+      if (Number.isNaN(expiresAt) || expiresAt > cutoff) continue;
+      await this.grants.delete(key);
+      deleted++;
+    }
+    return deleted;
+  }
+
   async resolveWritebackToken(token: string): Promise<string | undefined> {
     if (!token) return undefined;
     try {

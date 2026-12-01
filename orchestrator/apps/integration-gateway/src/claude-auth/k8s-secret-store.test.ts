@@ -202,9 +202,9 @@ describe("K8sSecretClaudeTokenStore write-back grants", () => {
   });
 
   it("returns the backing object's name so the caller can hand it an owner", async () => {
-    // How a grant gets cleaned up: agent-orchestrator's launcher patches the
-    // AgentRun ownerReference onto this object, and the controller's existing
-    // retention sweep reclaims it with the run (docs/adr/0034).
+    // How a grant is meant to be cleaned up: agent-orchestrator attaches the
+    // AgentRun ownerReference to this object and Kubernetes reclaims it with
+    // the run (docs/adr/0034). Until then, sweepExpiredWritebackTokens does.
     const store = makeStore();
     const { secretName } = await store.createWritebackToken("user-wb", 900);
     expect(secretName).toMatch(/^claude-writeback-grant-[0-9a-f]{16}$/);
@@ -241,6 +241,46 @@ describe("K8sSecretClaudeTokenStore write-back grants", () => {
     const store = makeStore();
     api.failWith = { verb: "create", error: new FakeApiError(403, "forbidden") };
     await expect(store.createWritebackToken("user-wb", 900)).rejects.toThrow(/forbidden/);
+  });
+});
+
+describe("K8sSecretClaudeTokenStore.sweepExpiredWritebackTokens", () => {
+  const HOUR = 60 * 60 * 1000;
+  const grantNames = (): string[] =>
+    [...api.secrets.values()].map((s) => s.metadata.name).filter((n) => n.startsWith("claude-writeback-grant-"));
+
+  it("deletes grants past their window plus the grace, and only those", async () => {
+    const store = makeStore();
+    const old = await store.createWritebackToken("user-old", 60);
+    const live = await store.createWritebackToken("user-live", 6 * 60 * 60);
+    // Two hours on: `old` ended ~2h ago (past the 1h grace), `live` has 4h left.
+    const deleted = await store.sweepExpiredWritebackTokens(new Date(Date.now() + 2 * HOUR), HOUR);
+    expect(deleted).toBe(1);
+    expect(grantNames()).toEqual([live.secretName]);
+    expect(await store.resolveWritebackToken(live.token)).toBe("user-live");
+    expect(await store.resolveWritebackToken(old.token)).toBeUndefined();
+  });
+
+  it("keeps a grant that expired within the grace", async () => {
+    const store = makeStore();
+    await store.createWritebackToken("user-recent", 60);
+    // 30 minutes on: expired, but inside the 1h grace (clock skew between replicas).
+    expect(await store.sweepExpiredWritebackTokens(new Date(Date.now() + 30 * 60 * 1000), HOUR)).toBe(0);
+    expect(grantNames()).toHaveLength(1);
+  });
+
+  it("leaves Claude credentials alone", async () => {
+    const store = makeStore();
+    await store.set("user-a", { kind: "setup-token", token: "sk-ant-oat01-x", createdAt: "2026-01-01T00:00:00Z" });
+    await store.createWritebackToken("user-a", 60);
+    expect(await store.sweepExpiredWritebackTokens(new Date(Date.now() + 2 * HOUR), HOUR)).toBe(1);
+    expect((await store.get("user-a"))?.token).toBe("sk-ant-oat01-x");
+  });
+
+  it("fails loudly when it cannot list, rather than sweeping nothing", async () => {
+    const store = makeStore();
+    api.failWith = { verb: "list", error: new FakeApiError(403, "forbidden") };
+    await expect(store.sweepExpiredWritebackTokens()).rejects.toThrow(/forbidden/);
   });
 });
 
