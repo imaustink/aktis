@@ -162,7 +162,8 @@ describe("stackFinishComment", () => {
     expect(body.startsWith(STACK_FINISH_MARKER)).toBe(true);
     expect(body).toContain("1. #5\n2. #6\n3. #7");
     expect(body).toContain("merge each one only after the one before it has merged");
-    expect(body).toContain("The last one, #7, closes this issue.");
+    expect(body).toContain("check that its base is now the default branch");
+    expect(body).toContain("The last one, #7, closes this issue once it merges into the default branch.");
   });
 
   it("qualifies PRs that live in another repository", () => {

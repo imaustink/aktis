@@ -88,7 +88,12 @@ Then `factory-handoff` assigns the last PR to the human, with a reason that
 says the stack is done.
 
 Merge bottom first. GitHub only closes an issue when the closing PR merges
-into the default branch, and the last phase gets there last.
+into the default branch, and the last phase gets there last. Each phase's
+base is the previous phase's branch, and GitHub retargets it to the default
+branch only when that branch is deleted on merge. So the posted merge order
+also tells the human to check, before each merge, that the PR's base is now
+the default branch, and to change it if not; otherwise the work lands on a
+merged phase branch and never reaches the default branch.
 
 `factory-handoff` stays the exact complement of the other review routes. A
 review completion goes to `factory-fix` (changes requested, under the cap),

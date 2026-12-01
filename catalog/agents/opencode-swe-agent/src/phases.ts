@@ -153,7 +153,8 @@ export function stackFinishComment(opts: { prRepo: string; issueRepo: string; or
     ...opts.order.map((n, i) => `${i + 1}. ${ref(n)}`),
     ``,
     `Each pull request is built on the one before it, so merge each one only after the one before it has merged. ` +
-      `The last one, ${ref(last)}, closes this issue.`,
+      `Before merging each one, check that its base is now the default branch: GitHub retargets it automatically only when the previous pull request's branch is deleted on merge; otherwise change the base yourself, or the merge lands on the old phase branch instead of the default branch. ` +
+      `The last one, ${ref(last)}, closes this issue once it merges into the default branch.`,
   ].join("\n");
 }
 
