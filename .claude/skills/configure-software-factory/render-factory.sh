@@ -14,7 +14,8 @@
 #   --format kubectl     multi-doc YAML for `kubectl apply -n <release ns> -f -` (default)
 #   --format helm        an `extraManifests:` list to merge into the aktis chart's values
 #   --no-coordination    plain ai-triage -> triage (github-issue-triage) instead of
-#                        intake -> coordinate -> park/triage/triage-stacked (ADR 0055)
+#                        intake -> plan -> coordinate -> park/triage/triage-stacked,
+#                        and phased stacks (ADRs 0055, 0061); one PR per issue
 #   --no-conflict-sweep  omit the pr-conflicts source and factory-resync
 #   --no-github-source   omit the `github` EventSource (you already have one)
 #   --with-issue-review  also install github-issue-review (`ai-review` on an issue)
@@ -48,9 +49,10 @@ files=()
 files+=(eventsource-runs.yaml)
 [ "$conflicts" = 1 ] && files+=(eventsource-pr-conflicts.yaml)
 if [ "$coord" = 1 ]; then
-  files+=(eventtrigger-factory-intake.yaml eventtrigger-factory-coordinate.yaml
-          eventtrigger-factory-park.yaml eventtrigger-factory-triage.yaml
-          eventtrigger-factory-triage-stacked.yaml)
+  files+=(eventtrigger-factory-intake.yaml eventtrigger-factory-plan.yaml
+          eventtrigger-factory-coordinate.yaml eventtrigger-factory-park.yaml
+          eventtrigger-factory-triage.yaml eventtrigger-factory-triage-stacked.yaml
+          eventtrigger-factory-phase.yaml)
 else
   files+=(eventtrigger-github-issue-triage.yaml)
 fi

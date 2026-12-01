@@ -28,15 +28,29 @@ spec:
   match:
     cel: >-
       source == "runs" && kind == "run" &&
-      body.trigger in ["github-issue-triage", "factory-triage", "factory-triage-stacked", "github-pr-triage", "factory-fix", "factory-resync"] &&
+      body.trigger in ["github-issue-triage", "factory-triage", "factory-triage-stacked", "factory-phase", "github-pr-triage", "factory-fix", "factory-resync"] &&
       body.status == "succeeded" &&
       (has(body.outcome.pullRequest) || body.trigger in ["github-pr-triage", "factory-fix", "factory-resync"]) &&
       (!(body.trigger in ["factory-fix", "factory-resync"]) || (has(body.outcome.madeNewCommits) && body.outcome.madeNewCommits)) &&
-      (!("factory-review" in body.chain.counts) || body.chain.counts["factory-review"] < 3)
+      (!("factory-review" in body.chain.counts) || body.chain.counts["factory-review"] < 3 * (1 + ("factory-phase" in body.chain.counts ? body.chain.counts["factory-phase"] : 0)))
   params:
     repository: body.params.repository
     number: >-
       has(body.outcome.pullRequest) ? body.outcome.pullRequest.number : body.params.number
+    # Phased work (docs/adr/0061), carried through the review/fix loop so
+    # factory-phase knows what comes next and the runner can finish the
+    # stack. Empty on work that isn't phased.
+    issue: 'has(body.params.issue) ? body.params.issue : ""'
+    phase: 'has(body.params.phase) ? body.params.phase : ""'
+    phases: 'has(body.params.phases) ? body.params.phases : ""'
+    stack: 'has(body.params.stack) ? body.params.stack : ""'
+    phaseNote: >-
+      has(body.params.phase) && has(body.params.phases) && has(body.params.issue) &&
+      body.params.phases != "" && body.params.phases != "1" ?
+        "This pull request is phase " + body.params.phase + " of " + body.params.phases +
+        " of the plan posted on issue #" + body.params.issue + ". Review it against that phase's scope:" +
+        " don't request changes for work the plan leaves to a later phase, but do flag anything this" +
+        " phase breaks or leaves half-done." : ""
   # The PR, so fix runs and re-reviews share one session per PR.
   sessionKey: "github:{{repository}}#{{number}}"
   target:
@@ -46,6 +60,8 @@ spec:
       Pull request {{repository}}#{{number}} is ready for an automated code
       review. Read its title, description and discussion with
       `gh pr view {{number}} --comments`.
+
+      {{phaseNote}}
 
       Review this pull request. Check out the branch, examine the diff, and
       assess correctness, test coverage, security, and any risks. Post your

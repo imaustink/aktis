@@ -876,15 +876,87 @@ extraManifests:
           repository: "{{`{{repository}}`}}"
           issueNumber: "{{`{{number}}`}}"
           addLabels: ["ai-triage"]
+      # Not serialized: planning (factory-plan, docs/adr/0061) runs as soon as
+      # the issue comes in. factory-plan's completion is what queues for the
+      # coordinator and reads the board.
+      onComplete:
+        emitTo: runs
+
+  # eventtrigger-factory-plan
+  # A read-only planner sizes every issue before work starts and records 1 to
+  # 5 phases with aktis-plan (target.outcome: plan, a structured field). Its
+  # plan is posted on the issue. Its completion queues for the coordinator and
+  # reads the board, as intake's used to (docs/adr/0061).
+  - |
+    apiVersion: core.aktis.ai/v1alpha1
+    kind: EventTrigger
+    metadata:
+      name: factory-plan
+    spec:
+      sourceRef: runs
+      match:
+        cel: >-
+          source == "runs" && kind == "run" && body.trigger == "factory-intake"
+      params:
+        repository: body.params.repository
+        number: body.params.number
+        title: body.params.title
+      sessionKey: "factory-plan:{{`{{repository}}`}}#{{`{{number}}`}}"
+      target:
+        agentRef: "claude-code-swe-agent"
+        readOnly: true
+        outcome: plan
+        promptTemplate: |
+          You are the planner of an automated software factory working in
+          {{`{{repository}}`}}. Issue {{`{{repository}}`}}#{{`{{number}}`}} ("{{`{{title}}`}}") is about to
+          be implemented by automated agents. Each one opens a single pull request,
+          which gets an automated review and fixes before the next one starts.
+          Decide, BEFORE any work starts, whether this issue fits in one reviewable
+          pull request or must be split into phases. You do not implement anything.
+
+          1. Read the issue: `gh issue view {{`{{number}}`}} --repo {{`{{repository}}`}} --comments`.
+          2. Clone the repository and read the code the issue touches, enough to
+             judge the size and shape of the change.
+          3. Decide the number of phases, K:
+             - K = 1 when one focused pull request can do it. This is the usual
+               answer.
+             - K = 2 to 5 when the work is clearly too large for one reviewable
+               pull request: roughly more than 800 changed lines, several
+               subsystems that each need their own review, a migration that has
+               to land in steps, or an issue that itself lists stages. Use as few
+               phases as will do.
+             Each phase is one pull request that builds on the previous one. Each
+             must stand on its own: it builds, its tests pass, and it leaves the
+             product working, even if the later phases never land. The last phase
+             completes the issue.
+          4. Record the decision with the command described below.
+          5. Then reply with the plan. That reply is posted on the issue, and the
+             implementing agents follow it, so be specific.
+             - K = 1: one or two sentences on why one pull request is enough.
+             - K > 1: a numbered list, one entry per phase, each with a short
+               title, what it changes (files, components, interfaces), what it
+               deliberately leaves to later phases, and how it is verified.
+
+          Do not comment, label, push, or open anything yourself.
+      reply:
+        github:
+          repository: "{{`{{repository}}`}}"
+          issueNumber: "{{`{{number}}`}}"
+          ack: "🤖 Planning this before work starts."
+          result: true
       onComplete:
         emitTo: runs
         serialize:
           group: factory-coordinate
           keyParam: repository
+        # When the queue frees up, the gateway reads what else is open in the
+        # repository into the completion (body.inFlight). An empty board has
+        # nothing to coordinate against: factory-triage takes it directly.
         inFlight:
           repositoryParam: repository
           numberParam: number
-          issueLabels: ["ai-triage", "ai-waiting"]
+          issueLabels: [ai-triage, ai-waiting]
+
   # eventtrigger-factory-coordinate
   # A read-only coordinator compares the issue with the open PRs and in-flight
   # issues and records proceed / wait <N> / stack <N> with aktis-coordinate
@@ -903,13 +975,19 @@ extraManifests:
         cel: >-
           source == "runs" && kind == "run" &&
           (body.trigger == "factory-park" ||
-           (body.trigger == "factory-intake" &&
+           (body.trigger == "factory-plan" &&
             !(has(body.inFlight) && size(body.inFlight.pullRequests) == 0 &&
               size(body.inFlight.issues) == 0)))
       params:
         repository: body.params.repository
         number: body.params.number
         title: body.params.title
+        # The planner's phase count (docs/adr/0061); a park passes it through.
+        # No valid plan, or a park from before planning existed: one phase.
+        phases: >-
+          body.trigger == "factory-plan" ?
+            (has(body.outcome.plan) && has(body.outcome.plan.phases) ? string(body.outcome.plan.phases) : "1") :
+            (has(body.params.phases) ? body.params.phases : "1")
       sessionKey: "factory-coordinate:{{`{{repository}}`}}#{{`{{number}}`}}"
       target:
         agentRef: "claude-code-swe-agent"
@@ -922,6 +1000,10 @@ extraManifests:
           it. Other work may already be in flight in the same repository. Decide,
           BEFORE that work starts, how it should integrate with the in-flight work
           so the pull requests do not conflict. You do not implement anything.
+
+          The planner has planned this issue as {{`{{phases}}`}} stacked pull
+          request(s); its plan is in the issue's comments. Judge the overlap for
+          the whole plan, not only the first phase.
 
           1. Read the issue: `gh issue view {{`{{number}}`}} --repo {{`{{repository}}`}} --comments`.
           2. List the work in flight in {{`{{repository}}`}}:
@@ -984,6 +1066,8 @@ extraManifests:
         number: body.params.number
         title: body.params.title
         waitFor: string(body.outcome.coordination.number)
+        # The planned phase count (docs/adr/0061), back to factory-coordinate.
+        phases: 'has(body.params.phases) ? body.params.phases : "1"'
       target:
         none: {}
       reply:
@@ -1016,7 +1100,7 @@ extraManifests:
       match:
         cel: >-
           source == "runs" && kind == "run" &&
-          ((body.trigger == "factory-intake" &&
+          ((body.trigger == "factory-plan" &&
             has(body.inFlight) && size(body.inFlight.pullRequests) == 0 &&
             size(body.inFlight.issues) == 0) ||
            (body.trigger == "factory-coordinate" &&
@@ -1031,8 +1115,19 @@ extraManifests:
         number: body.params.number
         # The SWE agent adds "Closes #<n>" to the PR it opens if the
         # description doesn't already close this issue (docs/event-triggers.md §6).
-        closesIssue: body.params.number
         title: body.params.title
+        # Phased work (docs/adr/0061): this is phase 1 of the planned `phases`.
+        # Only a one-phase plan's PR closes the issue; the first of several opens
+        # as a draft (the runner enforces both).
+        phases: >-
+          (body.trigger == "factory-plan" ? (has(body.outcome.plan) && has(body.outcome.plan.phases) ? string(body.outcome.plan.phases) : "1") : (has(body.params.phases) ? body.params.phases : "1"))
+        phase: '"1"'
+        issue: body.params.number
+        stack: '""'
+        closesIssue: >-
+          (body.trigger == "factory-plan" ? (has(body.outcome.plan) && has(body.outcome.plan.phases) ? string(body.outcome.plan.phases) : "1") : (has(body.params.phases) ? body.params.phases : "1")) == "1" ? body.params.number : ""
+        draft: >-
+          (body.trigger == "factory-plan" ? (has(body.outcome.plan) && has(body.outcome.plan.phases) ? string(body.outcome.plan.phases) : "1") : (has(body.params.phases) ? body.params.phases : "1")) == "1" ? "false" : "true"
       sessionKey: "github:{{`{{repository}}`}}#{{`{{number}}`}}"
       target:
         agentRef: "claude-code-swe-agent"
@@ -1051,6 +1146,15 @@ extraManifests:
           working around it elsewhere. If the issue is unclear or you need more
           context before proceeding, post a comment asking a clarifying question
           instead of guessing.
+
+          The planner's comment on the issue says how many phases this issue is
+          split into: {{`{{phases}}`}}. You are doing phase 1. With one phase, implement
+          the whole issue. With more, implement ONLY phase 1 as the plan describes
+          it: prefix the pull request's title with "[1/{{`{{phases}}`}}]", say in its
+          description that it is phase 1 of {{`{{phases}}`}} of #{{`{{number}}`}}, and don't
+          use a closing keyword (Closes, Fixes, Resolves) for #{{`{{number}}`}}. The
+          later phases are stacked on this pull request automatically, and only
+          the last one closes the issue.
 
           Before you open the pull request, review your own diff as a strict
           reviewer would and fix what you find. Trace each change's unhappy paths end
@@ -1093,8 +1197,19 @@ extraManifests:
       params:
         repository: body.params.repository
         number: body.params.number
-        closesIssue: body.params.number
         title: body.params.title
+        # Phased work (docs/adr/0061): this is phase 1 of the planned `phases`.
+        # Only a one-phase plan's PR closes the issue; the first of several opens
+        # as a draft (the runner enforces both).
+        phases: >-
+          (has(body.params.phases) ? body.params.phases : "1")
+        phase: '"1"'
+        issue: body.params.number
+        stack: '""'
+        closesIssue: >-
+          (has(body.params.phases) ? body.params.phases : "1") == "1" ? body.params.number : ""
+        draft: >-
+          (has(body.params.phases) ? body.params.phases : "1") == "1" ? "false" : "true"
         stackOn: string(body.outcome.coordination.number)
       sessionKey: "github:{{`{{repository}}`}}#{{`{{number}}`}}"
       target:
@@ -1119,6 +1234,15 @@ extraManifests:
           comment explaining exactly what's blocking you. If the issue is unclear,
           post a comment asking a clarifying question instead of guessing.
 
+          The planner's comment on the issue says how many phases this issue is
+          split into: {{`{{phases}}`}}. You are doing phase 1. With one phase, implement
+          the whole issue. With more, implement ONLY phase 1 as the plan describes
+          it: prefix the pull request's title with "[1/{{`{{phases}}`}}]", say in its
+          description that it is phase 1 of {{`{{phases}}`}} of #{{`{{number}}`}}, and don't
+          use a closing keyword (Closes, Fixes, Resolves) for #{{`{{number}}`}}. The
+          later phases are stacked on this pull request automatically, and only
+          the last one closes the issue.
+
           Before you open the pull request, review your own diff as a strict
           reviewer would and fix what you find. Trace each change's unhappy paths end
           to end (errors, timeouts, retries, and what the caller or UI then does),
@@ -1141,6 +1265,96 @@ extraManifests:
           removeLabel: "ai-triage"
       onComplete:
         emitTo: runs
+
+  # eventtrigger-factory-phase
+  # A ready review of a phase that isn't the last starts the next phase,
+  # stacked on it (docs/adr/0061). Its own hop budget (onComplete.newSegment).
+  - |
+    apiVersion: core.aktis.ai/v1alpha1
+    kind: EventTrigger
+    metadata:
+      name: factory-phase
+    spec:
+      sourceRef: runs
+      match:
+        cel: >-
+          source == "runs" && kind == "run" &&
+          body.trigger == "factory-review" && body.status == "succeeded" &&
+          has(body.outcome.verdict) && body.outcome.verdict == "ready" &&
+          has(body.params.phase) && has(body.params.phases) && has(body.params.issue) && has(body.params.stack) &&
+          body.params.phase.matches('^[1-5]$') && body.params.phases.matches('^[1-5]$') &&
+          body.params.issue.matches('^[1-9][0-9]*$') &&
+          int(body.params.phase) < int(body.params.phases) &&
+          (!("factory-phase" in body.chain.counts) || body.chain.counts["factory-phase"] < 4)
+      params:
+        repository: body.params.repository
+        # The issue: acks and results go there, as for factory-triage.
+        number: body.params.issue
+        issue: body.params.issue
+        phase: string(int(body.params.phase) + 1)
+        phases: body.params.phases
+        # The phase-k PR that was just reviewed; this phase branches from it.
+        stackOn: body.params.number
+        stack: >-
+          body.params.stack == "" ? body.params.number : body.params.stack + "," + body.params.number
+        closesIssue: >-
+          string(int(body.params.phase) + 1) == body.params.phases ? body.params.issue : ""
+        draft: >-
+          string(int(body.params.phase) + 1) == body.params.phases ? "false" : "true"
+      # Its own session per phase: continuing phase k's session would resume on
+      # phase k's branch and PR instead of starting a new one on top of it.
+      sessionKey: "github:{{`{{repository}}`}}#{{`{{number}}`}}:phase-{{`{{phase}}`}}"
+      target:
+        agentRef: "claude-code-swe-agent"
+        promptTemplate: |
+          Continue GitHub issue {{`{{repository}}`}}#{{`{{issue}}`}} with phase {{`{{phase}}`}} of
+          {{`{{phases}}`}}. Read the issue and its comments first, including the
+          planner's phased plan: `gh issue view {{`{{issue}}`}} --repo {{`{{repository}}`}} --comments`.
+
+          The earlier phases are open pull requests, stacked bottom first:
+          {{`{{stack}}`}}. Phase {{`{{phase}}`}} builds on the most recent one, #{{`{{stackOn}}`}}:
+          1. Find its branch: `gh pr view {{`{{stackOn}}`}} --repo {{`{{repository}}`}} --json state,headRefName`.
+          2. If #{{`{{stackOn}}`}} is still open, check out its branch and create a new
+             branch from it for this phase. Open your pull request with
+             `--base <that branch>`. If it is no longer open, work from the default
+             branch instead.
+          3. Implement ONLY phase {{`{{phase}}`}} as the plan describes it. Don't redo or
+             rework earlier phases beyond what this phase needs.
+          4. Prefix the pull request's title with "[{{`{{phase}}`}}/{{`{{phases}}`}}]". In its
+             description, say that it is phase {{`{{phase}}`}} of {{`{{phases}}`}} of
+             #{{`{{issue}}`}}, stacked on #{{`{{stackOn}}`}}, and must be merged after it.
+             Don't add a closing keyword (Closes, Fixes, Resolves) for #{{`{{issue}}`}}
+             yourself: the runner links the issue from the last phase's pull
+             request only, and keeps the earlier ones as drafts.
+
+          Work only in {{`{{repository}}`}}. Do not create a new repository and do not
+          substitute any other repository -- if you cannot complete this phase as
+          planned, stop and post a comment on #{{`{{issue}}`}} explaining exactly what's
+          blocking you.
+
+          Before you open the pull request, review your own diff as a strict
+          reviewer would and fix what you find. Trace each change's unhappy paths end
+          to end (errors, timeouts, retries, and what the caller or UI then does),
+          more than one of anything (concurrent requests, several replicas or tabs,
+          replays), security (auth, CSRF, token replay, secrets in logs or files,
+          untrusted input), resources that must be released or bounded (connections,
+          timers, shared rate limits), and upgrade and rollout with old and new
+          versions side by side. Make sure the description claims only what the code
+          does, and that the new paths are tested. Every issue the automated review
+          finds later costs a full fix-and-review round.
+
+          Once you open the pull request, an automated review of it starts on its
+          own, so do not ask anyone to apply review labels.
+      reply:
+        github:
+          repository: "{{`{{repository}}`}}"
+          issueNumber: "{{`{{number}}`}}"
+          ack: "🤖 Starting phase {{`{{phase}}`}} of {{`{{phases}}`}}, stacked on #{{`{{stackOn}}`}}."
+          result: true
+      onComplete:
+        emitTo: runs
+        newSegment: true
+
   # eventtrigger-factory-resync
   # A conflict event from pr-conflicts: merge the base into the PR's branch
   # and resolve the conflicts, as the PR's assignee. Re-reviewed after; a run
@@ -1515,11 +1729,11 @@ extraManifests:
       match:
         cel: >-
           source == "runs" && kind == "run" &&
-          body.trigger in ["factory-triage", "factory-triage-stacked", "github-pr-triage", "factory-fix", "factory-resync"] &&
+          body.trigger in ["factory-triage", "factory-triage-stacked", "factory-phase", "github-pr-triage", "factory-fix", "factory-resync"] &&
           body.status == "succeeded" &&
           (has(body.outcome.pullRequest) || body.trigger in ["github-pr-triage", "factory-fix", "factory-resync"]) &&
           (!(body.trigger in ["factory-fix", "factory-resync"]) || (has(body.outcome.madeNewCommits) && body.outcome.madeNewCommits)) &&
-          (!("factory-review" in body.chain.counts) || body.chain.counts["factory-review"] < 3)
+          (!("factory-review" in body.chain.counts) || body.chain.counts["factory-review"] < 3 * (1 + ("factory-phase" in body.chain.counts ? body.chain.counts["factory-phase"] : 0)))
       params:
         repository: body.params.repository
         # The PR the run ended on; a run that was already on the PR
@@ -1527,6 +1741,20 @@ extraManifests:
         # triage never falls back: match.cel requires its outcome PR.
         number: >-
           has(body.outcome.pullRequest) ? body.outcome.pullRequest.number : body.params.number
+        # Phased work (docs/adr/0061), carried through the review/fix loop so
+        # factory-phase knows what comes next and the runner can finish the
+        # stack. Empty on work that isn't phased.
+        issue: 'has(body.params.issue) ? body.params.issue : ""'
+        phase: 'has(body.params.phase) ? body.params.phase : ""'
+        phases: 'has(body.params.phases) ? body.params.phases : ""'
+        stack: 'has(body.params.stack) ? body.params.stack : ""'
+        phaseNote: >-
+          has(body.params.phase) && has(body.params.phases) && has(body.params.issue) &&
+          body.params.phases != "" && body.params.phases != "1" ?
+            "This pull request is phase " + body.params.phase + " of " + body.params.phases +
+            " of the plan posted on issue #" + body.params.issue + ". Review it against that phase's scope:" +
+            " don't request changes for work the plan leaves to a later phase, but do flag anything this" +
+            " phase breaks or leaves half-done." : ""
       # The PR, so fix runs and re-reviews share one session per PR.
       sessionKey: "github:{{`{{repository}}`}}#{{`{{number}}`}}"
       target:
@@ -1536,6 +1764,8 @@ extraManifests:
           Pull request {{`{{repository}}`}}#{{`{{number}}`}} is ready for an automated code
           review. Read its title, description and discussion with
           `gh pr view {{`{{number}}`}} --comments`.
+
+          {{`{{phaseNote}}`}}
 
           Review this pull request. Check out the branch, examine the diff, and
           assess correctness, test coverage, security, and any risks. Post your
@@ -1671,12 +1901,21 @@ extraManifests:
           source == "runs" && kind == "run" &&
           body.trigger in ["factory-review", "github-pr-review"] &&
           has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
-          (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] < 2) &&
+          (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] < 2 * (1 + ("factory-phase" in body.chain.counts ? body.chain.counts["factory-phase"] : 0))) &&
           (body.trigger != "github-pr-review" ||
            (has(body.params.headRepository) && body.params.headRepository == body.params.repository))
       params:
         repository: body.params.repository
         number: body.params.number
+        # Phased work (docs/adr/0061): carried to the next review. A phase other
+        # than the last stays a draft (the runner enforces it).
+        issue: 'has(body.params.issue) ? body.params.issue : ""'
+        phase: 'has(body.params.phase) ? body.params.phase : ""'
+        phases: 'has(body.params.phases) ? body.params.phases : ""'
+        stack: 'has(body.params.stack) ? body.params.stack : ""'
+        draft: >-
+          has(body.params.phase) && has(body.params.phases) && body.params.phase != "" &&
+          body.params.phase != body.params.phases ? "true" : "false"
       sessionKey: "github:{{`{{repository}}`}}#{{`{{number}}`}}"
       target:
         agentRef: "claude-code-swe-agent"
@@ -1765,16 +2004,33 @@ extraManifests:
           source == "runs" && kind == "run" &&
           ((body.trigger in ["factory-review", "github-pr-review"] &&
             !(has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
-              (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] < 2) &&
+              (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] < 2 * (1 + ("factory-phase" in body.chain.counts ? body.chain.counts["factory-phase"] : 0))) &&
               (body.trigger != "github-pr-review" ||
-               (has(body.params.headRepository) && body.params.headRepository == body.params.repository)))) ||
+               (has(body.params.headRepository) && body.params.headRepository == body.params.repository))) &&
+            !(body.trigger == "factory-review" && body.status == "succeeded" &&
+            has(body.outcome.verdict) && body.outcome.verdict == "ready" &&
+            has(body.params.phase) && has(body.params.phases) && has(body.params.issue) && has(body.params.stack) &&
+            body.params.phase.matches('^[1-5]$') && body.params.phases.matches('^[1-5]$') &&
+            body.params.issue.matches('^[1-9][0-9]*$') &&
+            int(body.params.phase) < int(body.params.phases) &&
+            (!("factory-phase" in body.chain.counts) || body.chain.counts["factory-phase"] < 4))) ||
            (body.trigger in ["factory-fix", "factory-resync"] &&
-            (body.status != "succeeded" || !(has(body.outcome.madeNewCommits) && body.outcome.madeNewCommits))))
+            (body.status != "succeeded" || !(has(body.outcome.madeNewCommits) && body.outcome.madeNewCommits))) ||
+           (body.trigger == "factory-phase" &&
+            (body.status != "succeeded" || !has(body.outcome.pullRequest))))
       params:
         repository: body.params.repository
         number: body.params.number
         assignee: sender.login
         reason: >-
+          body.trigger == "factory-phase" ?
+            "phase " + body.params.phase + " of " + body.params.phases + " did not open a pull request, so the rest of" +
+            " the plan needs a human (the earlier phases' pull requests are still drafts)" :
+          (body.status == "succeeded" && has(body.outcome.verdict) && body.outcome.verdict == "ready" &&
+           has(body.params.phase) && has(body.params.phases) && body.params.phases != "" && body.params.phases != "1" &&
+           body.params.phase == body.params.phases) ?
+            "all " + body.params.phases + " phases are done and the last one was judged ready to merge. Every" +
+            " pull request in the stack is now ready for review, and the merge order is on issue #" + body.params.issue :
           (body.trigger == "factory-fix" && body.status != "succeeded") ? "the automated fix run did not succeed" :
           body.trigger == "factory-fix" ? "the automated fix run pushed no changes" :
           (body.trigger == "factory-resync" && body.status != "succeeded") ? "the automated conflict resolution did not succeed" :
@@ -1783,6 +2039,10 @@ extraManifests:
           (has(body.outcome.verdict) && body.outcome.verdict == "ready") ? "the reviewer judged it ready to merge" :
           (body.trigger == "github-pr-review" && has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
            !(has(body.params.headRepository) && body.params.headRepository == body.params.repository)) ? "changes were requested, but the pull request's branch is not in this repository, so it is not fixed automatically" :
+          (has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
+           has(body.params.phases) && body.params.phases != "" && body.params.phases != "1") ?
+            "phase " + body.params.phase + " of " + body.params.phases + " reached the limit of 3 automated review" +
+            " rounds with changes still requested, so the later phases were not started" :
           (has(body.outcome.verdict) && body.outcome.verdict == "changes-requested") ? "it reached the limit of 3 automated review rounds with changes still requested" :
           "the reviewer did not record a verdict"
       target:
@@ -1791,5 +2051,5 @@ extraManifests:
         github:
           repository: "{{`{{repository}}`}}"
           issueNumber: "{{`{{number}}`}}"
-          ack: "🤖 Automated work on this pull request is done: {{`{{reason}}`}}. Handing this pull request to @{{`{{assignee}}`}} for a final review."
+          ack: "🤖 Automated work here is done: {{`{{reason}}`}}. Handing this to @{{`{{assignee}}`}} for a final review."
           assignees: ["{{`{{assignee}}`}}"]

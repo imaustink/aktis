@@ -99,6 +99,10 @@ spec:
             - name: RUN_EVENT_MAX_DEPTH
               value: {{ .Values.config.runEventMaxDepth | quote }}
             {{- end }}
+            {{- if .Values.config.runEventMaxSegments }}
+            - name: RUN_EVENT_MAX_SEGMENTS
+              value: {{ .Values.config.runEventMaxSegments | quote }}
+            {{- end }}
             - name: TEMPORAL_ADDRESS
               value: {{ required "integration-gateway.temporal.address is required (docs/adr/0057)" .Values.temporal.address | quote }}
             - name: TEMPORAL_NAMESPACE

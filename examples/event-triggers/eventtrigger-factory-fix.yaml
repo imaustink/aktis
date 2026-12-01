@@ -26,12 +26,21 @@ spec:
       source == "runs" && kind == "run" &&
       body.trigger in ["factory-review", "github-pr-review"] &&
       has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
-      (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] < 2) &&
+      (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] < 2 * (1 + ("factory-phase" in body.chain.counts ? body.chain.counts["factory-phase"] : 0))) &&
       (body.trigger != "github-pr-review" ||
        (has(body.params.headRepository) && body.params.headRepository == body.params.repository))
   params:
     repository: body.params.repository
     number: body.params.number
+    # Phased work (docs/adr/0061): carried to the next review. A phase other
+    # than the last stays a draft (the runner enforces it).
+    issue: 'has(body.params.issue) ? body.params.issue : ""'
+    phase: 'has(body.params.phase) ? body.params.phase : ""'
+    phases: 'has(body.params.phases) ? body.params.phases : ""'
+    stack: 'has(body.params.stack) ? body.params.stack : ""'
+    draft: >-
+      has(body.params.phase) && has(body.params.phases) && body.params.phase != "" &&
+      body.params.phase != body.params.phases ? "true" : "false"
   sessionKey: "github:{{repository}}#{{number}}"
   target:
     agentRef: "opencode-swe-agent"

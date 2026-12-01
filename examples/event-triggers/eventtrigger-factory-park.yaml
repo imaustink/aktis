@@ -36,6 +36,8 @@ spec:
     number: body.params.number
     title: body.params.title
     waitFor: string(body.outcome.coordination.number)
+    # The planned phase count (docs/adr/0061), back to factory-coordinate.
+    phases: 'has(body.params.phases) ? body.params.phases : "1"'
   target:
     none: {}
   reply:

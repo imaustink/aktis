@@ -5,7 +5,7 @@
 # factory-triage-stacked among coordinate completions, so every coordinated
 # issue gets worked. Its PR enters factory-review like issue triage's did.
 #
-# It also takes an intake completion directly, skipping the coordinator, when
+# It also takes a plan completion (docs/adr/0061) directly, skipping the coordinator, when
 # the gateway found nothing else in flight in the repository (body.inFlight is
 # present and empty): with nothing to coordinate against, the decision is
 # always `proceed`.
@@ -18,7 +18,7 @@ spec:
   match:
     cel: >-
       source == "runs" && kind == "run" &&
-      ((body.trigger == "factory-intake" &&
+      ((body.trigger == "factory-plan" &&
         has(body.inFlight) && size(body.inFlight.pullRequests) == 0 &&
         size(body.inFlight.issues) == 0) ||
        (body.trigger == "factory-coordinate" &&
@@ -31,9 +31,19 @@ spec:
   params:
     repository: body.params.repository
     number: body.params.number
-    # The SWE agent adds "Closes #<n>" to the PR it opens (docs/event-triggers.md §6).
-    closesIssue: body.params.number
     title: body.params.title
+    # Phased work (docs/adr/0061): this is phase 1 of the planned `phases`.
+    # Only a one-phase plan's PR closes the issue; the first of several opens
+    # as a draft (the runner enforces both).
+    phases: >-
+      (body.trigger == "factory-plan" ? (has(body.outcome.plan) && has(body.outcome.plan.phases) ? string(body.outcome.plan.phases) : "1") : (has(body.params.phases) ? body.params.phases : "1"))
+    phase: '"1"'
+    issue: body.params.number
+    stack: '""'
+    closesIssue: >-
+      (body.trigger == "factory-plan" ? (has(body.outcome.plan) && has(body.outcome.plan.phases) ? string(body.outcome.plan.phases) : "1") : (has(body.params.phases) ? body.params.phases : "1")) == "1" ? body.params.number : ""
+    draft: >-
+      (body.trigger == "factory-plan" ? (has(body.outcome.plan) && has(body.outcome.plan.phases) ? string(body.outcome.plan.phases) : "1") : (has(body.params.phases) ? body.params.phases : "1")) == "1" ? "false" : "true"
   sessionKey: "github:{{repository}}#{{number}}"
   target:
     agentRef: "opencode-swe-agent"
@@ -49,6 +59,15 @@ spec:
       given, stop and post a comment explaining exactly what's blocking you. If
       the issue is unclear, post a comment asking a clarifying question instead
       of guessing.
+
+      The planner's comment on the issue says how many phases this issue is
+      split into: {{phases}}. You are doing phase 1. With one phase, implement
+      the whole issue. With more, implement ONLY phase 1 as the plan describes
+      it: prefix the pull request's title with "[1/{{phases}}]", say in its
+      description that it is phase 1 of {{phases}} of #{{number}}, and don't
+      use a closing keyword (Closes, Fixes, Resolves) for #{{number}}. The
+      later phases are stacked on this pull request automatically, and only
+      the last one closes the issue.
 
       Before you open the pull request, review your own diff as a strict
       reviewer would and fix what you find. Trace each change's unhappy paths end

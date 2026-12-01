@@ -337,6 +337,21 @@ func TestEventTriggerOnCompleteWaitAndSerializeDecode(t *testing.T) {
 	require.Equal(t, "repository", oc.Serialize.KeyParam)
 }
 
+// onComplete.newSegment decodes from the CR and is echoed as-is.
+func TestEventTriggerOnCompleteNewSegmentDecode(t *testing.T) {
+	d, err := catalog.DecodeEventTrigger(triggerCR("factory-next-phase", map[string]any{
+		"match":      map[string]any{"cel": `kind == "run"`},
+		"target":     map[string]any{"none": map[string]any{}},
+		"onComplete": map[string]any{"emitTo": "runs", "newSegment": true},
+	}, "True"))
+	require.NoError(t, err)
+	require.NoError(t, d.Invalid())
+	require.True(t, d.Spec.OnComplete.NewSegment)
+	raw, err := json.Marshal(d.Spec.OnComplete)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"emitTo":"runs","newSegment":true}`, string(raw))
+}
+
 // docs/adr/0055 §1: a conflict-kind envelope matches like any other.
 func TestEventTriggerMatchesConflictKind(t *testing.T) {
 	d, err := catalog.DecodeEventTrigger(triggerCR("factory-resync", map[string]any{
@@ -355,8 +370,18 @@ func TestEventTriggerMatchesConflictKind(t *testing.T) {
 
 // docs/adr/0055: a read-only agent target may name its outcome.
 func TestEventTriggerOutcomeOnAReadOnlyAgent(t *testing.T) {
+	for _, o := range []string{catalog.OutcomeVerdict, catalog.OutcomeCoordination, catalog.OutcomePlan} {
+		d := catalog.NewEventTriggerDescriptor("c", catalog.EventTriggerSpec{Target: catalog.EventTriggerTarget{
+			AgentRef: "a", PromptTemplate: "x", ReadOnly: true, Outcome: o,
+		}}, true)
+		require.NoError(t, d.Invalid(), o)
+	}
+}
+
+// The plan outcome (phased work) is read-only like the others.
+func TestEventTriggerPlanOutcomeRequiresReadOnly(t *testing.T) {
 	d := catalog.NewEventTriggerDescriptor("c", catalog.EventTriggerSpec{Target: catalog.EventTriggerTarget{
-		AgentRef: "a", PromptTemplate: "x", ReadOnly: true, Outcome: catalog.OutcomeCoordination,
+		AgentRef: "a", PromptTemplate: "x", Outcome: catalog.OutcomePlan,
 	}}, true)
-	require.NoError(t, d.Invalid())
+	require.ErrorContains(t, d.Invalid(), "outcome requires agentRef and readOnly")
 }

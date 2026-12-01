@@ -282,7 +282,7 @@ func init() {
 
 // RunOutcome is the structured outcome a read-only agent run reports
 // (docs/adr/0055).
-// +kubebuilder:validation:Enum=verdict;coordination
+// +kubebuilder:validation:Enum=verdict;coordination;plan
 type RunOutcome string
 
 const (
@@ -291,4 +291,7 @@ const (
 	// RunOutcomeCoordination records a factory coordination decision
 	// (aktis-coordinate).
 	RunOutcomeCoordination RunOutcome = "coordination"
+	// RunOutcomePlan records how many phases (stacked pull requests) an
+	// issue needs (aktis-plan).
+	RunOutcomePlan RunOutcome = "plan"
 )

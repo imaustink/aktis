@@ -1,15 +1,17 @@
 # Setting up the software factory
 
 The software factory turns GitHub labels into a closed loop: an issue labeled
-`ai-triage` gets coordinated against other in-flight work, implemented, opened
-as a PR, reviewed, fixed, re-reviewed, and handed to a human. A human is only
+`ai-triage` gets planned (one PR, or a stack of phases), coordinated against
+other in-flight work, implemented, opened as a PR, reviewed, fixed,
+re-reviewed, and handed to a human. A human is only
 needed at the start (apply a label) and the end (merge).
 
 This page covers deploying it on an existing Aktis install. It's written so a
 coding agent can follow it step by step. The design rationale is in ADRs
 [0052](adr/0052-run-events-and-software-factory.md) (run events, the review
-loop), [0055](adr/0055-factory-coordination.md) (coordination, conflict sweep)
-and [0057](adr/0057-event-runs-on-temporal.md) (durability on Temporal). The
+loop), [0055](adr/0055-factory-coordination.md) (coordination, conflict sweep),
+[0057](adr/0057-event-runs-on-temporal.md) (durability on Temporal) and
+[0061](adr/0061-phased-factory-work.md) (planning, phased stacks). The
 normative contract for every field used below is
 [event-triggers.md §9–§10](event-triggers.md#9-run-events-and-the-software-factory).
 The manifests themselves are in [`examples/event-triggers/`](../examples/event-triggers/).
@@ -30,8 +32,11 @@ The manifests themselves are in [`examples/event-triggers/`](../examples/event-t
 ## 1. What it does
 
 ```
- (nothing else in flight: factory-intake ─► factory-triage directly, no coordinator run)
- human: ai-triage on issue ─► factory-intake ─(queued per repo)─► factory-coordinate (read-only)
+ (nothing else in flight: factory-plan ─► factory-triage directly, no coordinator run)
+ human: ai-triage on issue ─► factory-intake ─► factory-plan (read-only, aktis-plan K)
+                                                   │ (queued per repo)
+                                                   ▼
+                                                factory-coordinate (read-only)
                                                                     │ aktis-coordinate …
                          ┌──────────────────────────────────────────┼─────────────────────────┐
                          ▼ proceed / none / failed                  ▼ stack <N>               ▼ wait <N>
@@ -42,7 +47,8 @@ The manifests themselves are in [`examples/event-triggers/`](../examples/event-t
  human: ai-triage on PR ─► github-pr-triage ─►  factory-review (read-only) ◄──────────────┐
  human: ai-review on PR ─► github-pr-review ─┐        │ aktis-verdict …                     │
                                              └────────┤                                     │
-                                                      ├─ changes-requested (≤ 2 fixes) ─► factory-fix ─┘ (pushed commits)
+                                                      ├─ changes-requested (≤ 2 fixes per phase) ─► factory-fix ─┘ (pushed commits)
+                                                      ├─ ready, phase k < K ─► factory-phase: phase k+1 stacked on it ─► factory-review …
                                                       └─ ready / none / cap / failed ──► factory-handoff: assign PR to the human
  gateway conflict sweep: factory PR now conflicts ─► factory-resync ─► factory-review …
 ```
@@ -51,7 +57,7 @@ Entry points (all run to the end):
 
 | A human does | Chain |
 | --- | --- |
-| applies `ai-triage` to an issue (or opens one, if auto-triage is on, [§4.8](#48-optional-auto-triage-new-issues)) | intake → coordinate → triage → review ⇄ fix → handoff |
+| applies `ai-triage` to an issue (or opens one, if auto-triage is on, [§4.8](#48-optional-auto-triage-new-issues)) | intake → plan → coordinate → triage → review ⇄ fix → (phase → review ⇄ fix)* → handoff |
 | applies `ai-triage` to a PR | PR triage (address feedback, fix CI, sync base) → review ⇄ fix → handoff |
 | applies `ai-review` to a PR (anyone's) | review → fix (same-repo branches only) ⇄ review → handoff |
 | nothing: a factory PR starts conflicting after another merges | resync (merge base in) → review ⇄ fix → handoff |
@@ -59,6 +65,18 @@ Entry points (all run to the end):
 The end state is always a PR **assigned to the human who started the chain**,
 with a comment saying why it stopped: ready, review cap reached, no verdict, a
 failed run, or a fork PR.
+
+**Phased work ([ADR 0061](adr/0061-phased-factory-work.md)).** The planner
+posts its plan on the issue and records how many phases it needs (1 to 5).
+With more than one:
+- Phase 1 is opened by triage. Each later phase is opened by `factory-phase`
+  once the previous phase's review says ready, on top of that phase's branch.
+- Every phase but the last is a **draft** and doesn't close the issue. Only
+  the last PR carries `Closes #<issue>`.
+- When the last phase is judged ready, every PR in the stack is marked ready
+  for review, and the merge order (bottom first) is posted on the issue.
+- If a phase fails or runs out of review rounds, the stack stops there and
+  is handed to the human.
 
 ## 2. How it works
 
@@ -105,6 +123,14 @@ machinery; the factory itself is just EventTrigger CRs.
   - On a run whose trigger sets `target.outcome: coordination`, the model
     runs `aktis-coordinate proceed|wait <N>|stack <N>`, recorded as
     `outcome.coordination`.
+  - On a run whose trigger sets `target.outcome: plan` (`factory-plan`), the
+    model runs `aktis-plan <K>` (1–5), recorded as `outcome.plan.phases`. A
+    missing or invalid value routes as one phase.
+  - On a write run, the runner adds `Closes #<n>` only when the trigger's
+    `closesIssue` param is set (only the last phase's is), and makes the PR
+    a draft when `draft` is `"true"`. After the last phase's ready review,
+    it marks the stack (`stack` param) ready for review and posts the merge
+    order on the issue.
   - So the model's judgment is one enum, and routing on it is CEL. Every
     unclear result fails safe: `none` hands the PR to a human, and a
     coordinator with no decision proceeds.
@@ -127,8 +153,15 @@ machinery; the factory itself is just EventTrigger CRs.
   as `dirty`. The event runs as the PR's assignee, and only if the **App
   itself** made that assignment.
 - **Loop bounds:**
-  - per trigger, in CEL: at most 2 fixes (so 3 reviews) and at most 5 waits;
-  - globally in the gateway: `RUN_EVENT_MAX_DEPTH`, 12 by default.
+  - per trigger, in CEL:
+    - at most 2 fixes (so 3 reviews) per phase, which scales with
+      `counts["factory-phase"]`;
+    - at most 4 `factory-phase` runs (5 phases);
+    - at most 5 waits;
+  - globally in the gateway:
+    - `RUN_EVENT_MAX_DEPTH`, 12 by default, counted per phase:
+      `factory-phase` sets `onComplete.newSegment`, which restarts the depth;
+    - `RUN_EVENT_MAX_SEGMENTS`, 8 by default, which bounds those restarts.
 - **Identity:** every hop acts as the human who applied the label, re-verified
   each hop. If their access is revoked mid-chain, the chain stops. The
   Agent's `allowedRoles` and `identityProviders` apply on every hop.
@@ -351,22 +384,27 @@ Every trigger lives in `examples/event-triggers/eventtrigger-<name>.yaml`.
 
 | Trigger | Source | Fires on | Target | GitHub side effects | Emits to `runs` |
 | --- | --- | --- | --- | --- | --- |
-| `factory-intake` | github | `ai-triage` labeled on an issue (priority 10) | `none` | none | yes, serialized per repo (`factory-coordinate:<repo>`), with `inFlight` |
-| `factory-coordinate` | runs | `factory-park` completed, or `factory-intake` completed with something (or something unknown) in flight | agent, `readOnly`, `outcome: coordination` | ack + result on issue; adds `ai-triage`, removes `ai-waiting` | yes |
+| `factory-intake` | github | `ai-triage` labeled on an issue (priority 10) | `none` | none | yes |
+| `factory-plan` | runs | `factory-intake` completed | agent, `readOnly`, `outcome: plan` | ack + the plan (result) on issue | yes, serialized per repo (`factory-coordinate:<repo>`), with `inFlight` |
+| `factory-coordinate` | runs | `factory-park` completed, or `factory-plan` completed with something (or something unknown) in flight | agent, `readOnly`, `outcome: coordination` | ack + result on issue; adds `ai-triage`, removes `ai-waiting` | yes |
 | `factory-park` | runs | coordinate succeeded, `wait <N>`, N ≠ own issue, < 5 parks | `none` | ack; adds `ai-waiting`, removes `ai-triage` | yes, held until #N closes, plus the same serialize queue |
 | `factory-triage-stacked` | runs | coordinate succeeded, `stack <N>`, N ≠ own issue | agent | ack + result; removes `ai-triage`; `Closes #issue` | yes |
-| `factory-triage` | runs | every other coordinate completion (exact complement of park + stacked), and an intake completion onto an empty board | agent | ack + result; removes `ai-triage`; `Closes #issue` | yes |
+| `factory-triage` | runs | every other coordinate completion (exact complement of park + stacked), and a plan completion onto an empty board | agent | ack + result; removes `ai-triage`; `Closes #issue` only for a one-phase plan, else a draft | yes |
+| `factory-phase` | runs | review verdict `ready` on phase k < K (params `phase`/`phases`/`issue`/`stack`), < 4 phase runs | agent, on phase k's branch | ack + result on the issue; `Closes #issue` and non-draft only on the last phase | yes, `newSegment` |
 | `github-issue-triage` | github | `ai-triage` on an issue. Only used with `--no-coordination`; intake outranks it otherwise | agent | ack + result; removes label | yes |
 | `github-pr-triage` | github | `ai-triage` labeled on a PR | agent | ack + result; removes label | yes |
 | `github-pr-review` | github | `ai-review` labeled on any PR | agent, `readOnly` | ack; removes label (the review is the output) | yes |
-| `factory-review` | runs | a triage/pr-triage/fix/resync run succeeded with a PR; fix/resync must have pushed; < 3 reviews | agent, `readOnly` | ack; adds + later removes `ai-review` | yes |
-| `factory-fix` | runs | review verdict `changes-requested`, < 2 fixes, and (for `github-pr-review`) a same-repo branch | agent | ack + result; adds + later removes `ai-triage` | yes |
-| `factory-handoff` | runs | every review outcome `factory-fix` doesn't take, and every fix/resync that failed or pushed nothing | `none` | ack with the reason; **assigns the PR to `sender.login`** | no (end of chain) |
+| `factory-review` | runs | a triage/phase/pr-triage/fix/resync run succeeded with a PR; fix/resync must have pushed; < 3 reviews per phase | agent, `readOnly` | ack; adds + later removes `ai-review` | yes |
+| `factory-fix` | runs | review verdict `changes-requested`, < 2 fixes per phase, and (for `github-pr-review`) a same-repo branch | agent | ack + result; adds + later removes `ai-triage` | yes |
+| `factory-handoff` | runs | every review outcome neither `factory-fix` nor `factory-phase` takes, every fix/resync that failed or pushed nothing, and every phase run that failed or opened no PR | `none` | ack with the reason; **assigns the PR (or, for a failed phase, the issue) to `sender.login`** | no (end of chain) |
 | `factory-resync` | pr-conflicts | conflict event | agent (merge base in, never force-push) | ack + result; adds + later removes `ai-triage` | yes |
 
 Every agent hop uses `sessionKey: github:<repo>#<number>` on the PR, so
-reviews and fixes on a PR share one conversation. The exception is the
-coordinator, which uses `factory-coordinate:<repo>#<issue>`.
+reviews and fixes on a PR share one conversation. The exceptions are the
+planner (`factory-plan:<repo>#<issue>`), the coordinator
+(`factory-coordinate:<repo>#<issue>`) and each later phase
+(`github:<repo>#<issue>:phase-<k>`, so it doesn't resume the previous
+phase's branch).
 
 ## 6. Invariants when you customize
 
@@ -379,19 +417,28 @@ obvious:
    `body.chain.counts["…"]` keys, all name triggers. If you rename a trigger,
    grep for its old name in all of them.
 2. **Complements must stay complements.**
-   - `factory-fix` and `factory-handoff` must partition review completions.
-     Handoff's match is literally `!(<fix's condition>)`.
+   - `factory-fix`, `factory-phase` and `factory-handoff` must partition
+     review completions. Handoff's match is literally `!(<fix's condition>)
+     && !(<phase's condition>)`.
    - `factory-triage` must be the complement of `factory-park` +
      `factory-triage-stacked` among coordinate completions.
    - If you change a cap or condition on one side, change the mirror. If you
      don't, a PR either gets no owner (no match) or gets both a fix and a
      handoff.
-3. **Caps appear twice:** fix ≤ 2 is in both fix and handoff; park ≤ 5 is in
-   both park and triage. `factory-review`'s `< 3` is a backstop.
-4. **`body.params` values are strings.** Compare with
+3. **Caps appear twice:**
+   - fix ≤ 2 per phase is in both fix and handoff;
+   - phase runs < 4 is in both phase and handoff;
+   - park ≤ 5 is in both park and triage.
+
+   `factory-review`'s `< 3` per phase is a backstop.
+4. **Phase params travel through the loop.** `factory-review` and
+   `factory-fix` copy `issue`, `phase`, `phases` and `stack` from the run
+   before them. A trigger added to that loop must copy them too, or a phased
+   PR falls out of its stack.
+5. **`body.params` values are strings.** Compare with
    `string(body.outcome.coordination.number) != body.params.number`, not as
    ints.
-5. **Labels:**
+6. **Labels:**
    - `pr-conflicts.spec.conflicts.skipLabels` must list the labels the
      factory puts on PRs it is working: `ai-triage`, `ai-review`,
      `ai-waiting`.
@@ -400,17 +447,17 @@ obvious:
      `ai-triage` and `ai-waiting`. A label it misses makes the board look
      empty, and the coordinator is then skipped.
    - Rename all of these together.
-6. **`conflicts.author` must be `app/<slug>`** of the App that opens the PRs
+7. **`conflicts.author` must be `app/<slug>`** of the App that opens the PRs
    **and** whose installation token the gateway uses. Otherwise the sweep finds
    nothing, or skips every PR with "no App-assigned assignee".
-7. **Keep `readOnly: true`** on `factory-review`, `github-pr-review` and
-   `factory-coordinate`, and **`outcome: coordination`** only on
-   `factory-coordinate`. These are the deterministic write gate and mode
+8. **Keep `readOnly: true`** on `factory-review`, `github-pr-review`,
+   `factory-plan` and `factory-coordinate`, **`outcome: coordination`** only
+   on `factory-coordinate`, and **`outcome: plan`** only on `factory-plan`. These are the deterministic write gate and mode
    switch. The prompt can't substitute for them.
-8. **The `github` EventSource keeps `dropBots` at its default (true).** Turning
+9. **The `github` EventSource keeps `dropBots` at its default (true).** Turning
    it off doesn't make the chain work (run events already do that). It only
    lets the bot trigger itself.
-9. **Fork safety:** keep the `headRepository == repository` clause in
+10. **Fork safety:** keep the `headRepository == repository` clause in
    `factory-fix`/`factory-handoff`. Without it, `ai-review` on an outside
    contributor's PR would hand a write-credentialed run to content that
    contributor controls.
@@ -432,9 +479,10 @@ Then run a smoke test on a throwaway repository the App is installed on:
 
 1. Open a small, concrete issue (e.g. "add a `--version` flag") and apply
    `ai-triage` as a person who has the `writer` role.
-2. On the issue, within seconds: "Checking this against other in-flight
-   work…", then the coordinator's decision as a comment, then "Starting work
-   on this now."
+2. On the issue, within seconds: "Planning this before work starts.", then
+   the plan as a comment; then, if anything else is in flight, "Checking this
+   against other in-flight work…" and the coordinator's decision; then
+   "Starting work on this now."
 3. A PR appears. On it, "Starting an automated review…" and the `ai-review`
    label, then one review.
 4. Either "Addressing the automated review's feedback…" and another review, or
@@ -462,9 +510,11 @@ If a step never comes, use the next section.
 
 | What | Where | Default |
 | --- | --- | --- |
-| Fix rounds per chain | `factory-fix` + `factory-handoff` CEL: `counts["factory-fix"] < 2` | 2 (so 3 reviews) |
+| Fix rounds per phase | `factory-fix` + `factory-handoff` CEL: `counts["factory-fix"] < 2 * (1 + counts["factory-phase"])` | 2 (so 3 reviews) |
+| Phases per issue | the agents' `MAX_PLAN_PHASES`, and `factory-phase` + `factory-handoff` CEL: `counts["factory-phase"] < 4` | 5 |
+| Phase restarts of the hop cap | `integration-gateway.config.runEventMaxSegments` | 8 |
 | Waits per issue | `factory-park` + `factory-triage` CEL: `counts["factory-park"] < 5` | 5 |
-| Global hop cap | `integration-gateway.config.runEventMaxDepth` | 12 |
+| Global hop cap (per phase) | `integration-gateway.config.runEventMaxDepth` | 12 |
 | Conflict sweep interval | `pr-conflicts.spec.conflicts.intervalSeconds` (min 60) | 300 |
 | How often a held wait re-reads GitHub | gateway env `GATEWAY_HELD_EVENT_STATE_CHECK_INTERVAL_MS` | 5 min |
 | Which agent does each step | each trigger's `target.agentRef` (you can mix, e.g. a cheaper model for review) | from `--agent` |

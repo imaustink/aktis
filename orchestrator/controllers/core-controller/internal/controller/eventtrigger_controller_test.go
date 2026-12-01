@@ -319,6 +319,13 @@ var _ = Describe("EventTrigger Controller", func() {
 		Expect(readyAfterReconcile(trigger).Status).To(Equal(metav1.ConditionTrue))
 	})
 
+	It("is Ready with the plan outcome on a read-only agent target", func() {
+		trigger := validTrigger("outcome-plan")
+		trigger.Spec.Target.ReadOnly = true
+		trigger.Spec.Target.Outcome = corev1alpha1.RunOutcomePlan
+		Expect(readyAfterReconcile(trigger).Status).To(Equal(metav1.ConditionTrue))
+	})
+
 	It("rejects outcome on a writable target at admission", func() {
 		trigger := validTrigger("outcome-writable")
 		trigger.Spec.Target.ReadOnly = false

@@ -197,6 +197,11 @@ Rules:
 - `onComplete.inFlight: {repositoryParam, numberParam, issueLabels}` has the
   gateway read the repository's open work into the completion event when it
   publishes it (§10). Both `*Param`s must name keys of `spec.params`, as above.
+- `onComplete.newSegment: true` starts a new segment of the chain when the
+  completion is published: its `chain.depth` restarts at 1 and
+  `chain.segments` goes up by one (§9). For a long chain made of bounded
+  phases, e.g. one issue implemented as a stack of PRs, each with its own
+  review loop. Boolean, default `false`.
 - A trigger whose CEL fails to compile is `Ready=False` and never matches.
 
 ## 2. The envelope
@@ -436,14 +441,19 @@ body: {
   outcome: { ... },                          # the run's structured outcome, {} when none
   chain: {
     id:     "<id of the envelope that started the chain>",
-    depth:  1,                               # 1 for the first run event in a chain
+    depth:  1,                               # 1 for the first run event in a chain (and of each segment)
+    segments: 1,                             # segments started (onComplete.newSegment); absent until the first one
     counts: { "github-issue-triage": 1 },    # runs of each trigger completed in this chain, this one included
     origin: { login, accountId?, repository },
   },
 }
 ```
 
-`chain.depth` and every `chain.counts` value are JSON integers (CEL `int`, §3).
+`chain.depth`, `chain.segments` and every `chain.counts` value are JSON
+integers (CEL `int`, §3). `chain.segments` is **absent** (not 0) on a chain
+that never started a segment, so CEL reads it as
+`has(body.chain.segments) ? body.chain.segments : 0`. Once set it is carried
+unchanged by every later hop; only a `newSegment` completion raises it.
 The SWE agents (claude-code-swe-agent, opencode-swe-agent) report the outcome
 from the runner, not the model:
 `{pullRequest?: {number, url}, madeNewCommits, verdict?}`. `pullRequest` is set
@@ -463,13 +473,22 @@ access was revoked mid-chain stops the chain, and every hop acts as, and is
 audited to, a verified person (ADR 0049 identity modes apply unchanged). The
 bot-drop guard (§1) is untouched.
 
-**Loop bounds.** Two, both deterministic:
+**Loop bounds.** Three, all deterministic:
 
 - Per trigger, in CEL: a trigger caps itself on `body.chain.counts`, e.g.
   `!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] < 2`.
 - Global, in the gateway: `RUN_EVENT_MAX_DEPTH` (default 12). A run event past
   it is dropped and logged, and the gateway comments on the issue/PR it would
   have replied to. No trigger config can exceed it.
+- Global, in the gateway: `RUN_EVENT_MAX_SEGMENTS` (default 8, Helm
+  `integration-gateway.config.runEventMaxSegments`). A trigger with
+  `onComplete.newSegment` restarts the depth at 1 when its completion is
+  published, so the depth cap bounds each segment rather than the whole chain;
+  this cap bounds the number of segments. A `newSegment` completion that would
+  take `chain.segments` past it is dropped, logged and commented on the same
+  way ("it exceeded N phases"). No trigger config can exceed it. `counts` are
+  kept across segments, so per-trigger caps that should apply per phase need
+  their own bookkeeping (or a bound that scales with the segment count).
 
 **Durability.** A run survives a rollout of the gateway or the orchestrator.
 Each accepted event's run is a Temporal workflow (`eventRun`, docs/adr/0057)
@@ -559,6 +578,8 @@ workflow (docs/adr/0057), which publishes it once every hold is released:
   (the target is itself held waiting, directly or transitively, on this run's
   issue). A wait that really blocked restarts the chain's `depth` at 1 when it
   is published; `counts` are kept, so per-trigger caps still bound the chain.
+  On a trigger that also sets `newSegment` both just mean depth 1; only
+  `newSegment` adds to `chain.segments` (and is checked against its cap, §9).
 - `serialize: {group, keyParam}`: at most one completion per
   `<group>:<params[keyParam]>` queue is in flight. The queue is taken when the
   completion is published and held until **the run it started** finishes (its
