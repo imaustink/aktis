@@ -197,6 +197,11 @@ Rules:
 - `onComplete.inFlight: {repositoryParam, numberParam, issueLabels}` has the
   gateway read the repository's open work into the completion event when it
   publishes it (§10). Both `*Param`s must name keys of `spec.params`, as above.
+- `onComplete.newSegment: true` starts a new segment of the chain when the
+  completion is published: its `chain.depth` restarts at 1 and
+  `chain.segments` goes up by one (§9). For a long chain made of bounded
+  phases, e.g. one issue implemented as a stack of PRs, each with its own
+  review loop. Boolean, default `false`.
 - A trigger whose CEL fails to compile is `Ready=False` and never matches.
 
 ## 2. The envelope
@@ -436,14 +441,19 @@ body: {
   outcome: { ... },                          # the run's structured outcome, {} when none
   chain: {
     id:     "<id of the envelope that started the chain>",
-    depth:  1,                               # 1 for the first run event in a chain
+    depth:  1,                               # 1 for the first run event in a chain (and of each segment)
+    segments: 1,                             # segments started (onComplete.newSegment); absent until the first one
     counts: { "github-issue-triage": 1 },    # runs of each trigger completed in this chain, this one included
     origin: { login, accountId?, repository },
   },
 }
 ```
 
-`chain.depth` and every `chain.counts` value are JSON integers (CEL `int`, §3).
+`chain.depth`, `chain.segments` and every `chain.counts` value are JSON
+integers (CEL `int`, §3). `chain.segments` is **absent** (not 0) on a chain
+that never started a segment, so CEL reads it as
+`has(body.chain.segments) ? body.chain.segments : 0`. Once set it is carried
+unchanged by every later hop; only a `newSegment` completion raises it.
 The SWE agents (claude-code-swe-agent, opencode-swe-agent) report the outcome
 from the runner, not the model:
 `{pullRequest?: {number, url}, madeNewCommits, verdict?}`. `pullRequest` is set
@@ -463,13 +473,23 @@ access was revoked mid-chain stops the chain, and every hop acts as, and is
 audited to, a verified person (ADR 0049 identity modes apply unchanged). The
 bot-drop guard (§1) is untouched.
 
-**Loop bounds.** Two, both deterministic:
+**Loop bounds.** Three, all deterministic:
 
 - Per trigger, in CEL: a trigger caps itself on `body.chain.counts`, e.g.
   `!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] < 2`.
 - Global, in the gateway: `RUN_EVENT_MAX_DEPTH` (default 12). A run event past
   it is dropped and logged, and the gateway comments on the issue/PR it would
   have replied to. No trigger config can exceed it.
+- Global, in the gateway: `RUN_EVENT_MAX_SEGMENTS` (default 8, Helm
+  `integration-gateway.config.runEventMaxSegments`). A trigger with
+  `onComplete.newSegment` restarts the depth at 1 when its completion is
+  published, so the depth cap bounds each segment rather than the whole chain;
+  this cap bounds the number of segments. A `newSegment` completion that would
+  take `chain.segments` past it is dropped, logged and commented on the same
+  way ("it exceeded N phases"). No trigger config can exceed it. `counts` are
+  kept across segments, so per-trigger caps that should apply per phase need
+  their own bookkeeping: the factory records the counts at the start of each
+  phase as params and caps against the difference.
 
 **Durability.** A run survives a rollout of the gateway or the orchestrator.
 Each accepted event's run is a Temporal workflow (`eventRun`, docs/adr/0057)
@@ -495,7 +515,8 @@ Shipped as `examples/event-triggers/` (`eventsource-runs.yaml`,
 | `github-pr-review` | `ai-review` applied to any PR, whoever opened it (webhook); param `headRepository` (`body.pull_request.head.repo.full_name`, `""` for a deleted fork) | SWE agent, `readOnly` | ack, `removeLabel` (no result comment: the review is the output, `factory-handoff` reports the outcome, and a blocked run explains itself in a single PR comment instead of a review); `onComplete.emitTo: runs` |
 | `factory-review` | `source == "runs" && kind == "run" && body.trigger in ["github-issue-triage", "github-pr-triage", "factory-fix"] && body.status == "succeeded" && (has(body.outcome.pullRequest) \|\| body.trigger in ["github-pr-triage", "factory-fix"]) && (body.trigger != "factory-fix" \|\| (has(body.outcome.madeNewCommits) && body.outcome.madeNewCommits)) && (!("factory-review" in body.chain.counts) \|\| body.chain.counts["factory-review"] < 3)` | SWE agent, `readOnly` | on the PR: ack + session page (no result comment; a blocked run explains itself in a single PR comment instead of a review), `addLabels: [ai-review]`, `removeLabel: ai-review`; `emitTo: runs` |
 | `factory-fix` | `body.trigger in ["factory-review", "github-pr-review"] && has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" && (!("factory-fix" in body.chain.counts) \|\| body.chain.counts["factory-fix"] < 2) && (body.trigger != "github-pr-review" \|\| (has(body.params.headRepository) && body.params.headRepository == body.params.repository))` | SWE agent (PR-triage prompt) | on the PR: ack, result, `addLabels: [ai-triage]`, `removeLabel: ai-triage`; `emitTo: runs` |
-| `factory-handoff` | a review (`factory-review` / `github-pr-review`) that `factory-fix` doesn't take, or a `factory-fix` run that didn't succeed or pushed no commits | `none` | param `assignee: sender.login`; on the PR: ack with the reason, `assignees: ["{{assignee}}"]` |
+| `factory-phase` | a `ready` review of phase k of a planned stack, k < K (params `phase`, `phases`, `issue`, `stack`), fewer than 4 phase runs (docs/adr/0061) | SWE agent, on phase k's branch; params `stackOn`, `fixBase`, `reviewBase`, `closesIssue`, `draft` | on the issue: ack, result; `emitTo: runs`, `newSegment: true` |
+| `factory-handoff` | a review (`factory-review` / `github-pr-review`) that neither `factory-fix` nor `factory-phase` takes, a `factory-fix` run that didn't succeed or pushed no commits, or a `factory-phase` run that failed, opened no PR, or ended on the PR it stacks on | `none` | param `assignee: sender.login`; on the PR (for a failed phase run, the issue): ack with the reason, `assignees: ["{{assignee}}"]` |
 
 So the chain runs to the end however it starts:
 
@@ -559,6 +580,8 @@ workflow (docs/adr/0057), which publishes it once every hold is released:
   (the target is itself held waiting, directly or transitively, on this run's
   issue). A wait that really blocked restarts the chain's `depth` at 1 when it
   is published; `counts` are kept, so per-trigger caps still bound the chain.
+  On a trigger that also sets `newSegment` both just mean depth 1; only
+  `newSegment` adds to `chain.segments` (and is checked against its cap, §9).
 - `serialize: {group, keyParam}`: at most one completion per
   `<group>:<params[keyParam]>` queue is in flight. The queue is taken when the
   completion is published and held until **the run it started** finishes (its
@@ -607,11 +630,12 @@ in flight by its label, so the next completion in the queue still sees it.
 
 | Trigger | Matches | Target | Reply / onComplete |
 | --- | --- | --- | --- |
-| `factory-intake` | `ai-triage` applied to an issue (priority 10, so it wins over `github-issue-triage`); in production also a new issue on the auto-triage repos | `none` | in production `addLabels: [ai-triage]`; `serialize: {group: factory-coordinate, keyParam: repository}`, `inFlight` (labels `ai-triage`, `ai-waiting`) |
-| `factory-coordinate` | a `factory-park` completion, or a `factory-intake` one whose `inFlight` is missing or not empty | SWE agent, `readOnly`, `outcome: coordination` | ack, result, `addLabels: [ai-triage]`, `removeLabel: ai-waiting`; `emitTo: runs` |
+| `factory-intake` | `ai-triage` applied to an issue (priority 10, so it wins over `github-issue-triage`); in production also a new issue on the auto-triage repos | `none` | in production `addLabels: [ai-triage]`; `emitTo: runs` (not serialized: planning runs at once) |
+| `factory-plan` | a `factory-intake` completion (docs/adr/0061) | SWE agent, `readOnly`, `outcome: plan` | ack, result (the plan, on the issue); `serialize: {group: factory-coordinate, keyParam: repository}`, `inFlight` (labels `ai-triage`, `ai-waiting`) |
+| `factory-coordinate` | a `factory-park` completion, or a `factory-plan` one whose `inFlight` is missing or not empty | SWE agent, `readOnly`, `outcome: coordination` | ack, result, `addLabels: [ai-triage]`, `removeLabel: ai-waiting`; `emitTo: runs` |
 | `factory-park` | coordinate `succeeded`, `decision == "wait"`, a number other than the issue's own, `counts["factory-park"] < 5` | `none` | ack, `addLabels: [ai-waiting]`, `removeLabel: ai-triage`; `waitUntilClosed` on `waitFor` + the same `serialize` |
 | `factory-triage-stacked` | coordinate `succeeded`, `decision == "stack"`, a number other than the issue's own | SWE agent (branch from PR #N, `--base` its branch) | ack, result, `removeLabel: ai-triage`; `emitTo: runs` |
-| `factory-triage` | every other coordinate completion: `proceed`, `none`, a failed coordinator, an unroutable wait (its own number, or 5 waits already); and a `factory-intake` completion whose `inFlight` is present and empty (no coordinator run) | SWE agent | ack, result, `removeLabel: ai-triage`; `emitTo: runs` |
+| `factory-triage` | every other coordinate completion: `proceed`, `none`, a failed coordinator, an unroutable wait (its own number, or 5 waits already); and a `factory-plan` completion whose `inFlight` is present and empty (no coordinator run) | SWE agent | ack, result, `removeLabel: ai-triage`; `emitTo: runs` |
 
 The coordinator records its decision like a review verdict: the runner
 installs `aktis-coordinate` (`proceed` | `wait <N>` | `stack <N>`), and on a
@@ -625,7 +649,7 @@ from the prompt, so a review of a pull request whose description mentions
 decision is `none`, which proceeds: a confused coordinator costs nothing over
 running without one.
 
-Because intake and park both hold their completion in one `factory-coordinate`
+Because plan and park both hold their completion in one `factory-coordinate`
 queue per repository, a repository's issues are coordinated one at a time, and
 each coordinator sees the issues coordinated before it as in flight (they keep
 `ai-triage` until their triage run ends). Compare numbers in CEL as strings:

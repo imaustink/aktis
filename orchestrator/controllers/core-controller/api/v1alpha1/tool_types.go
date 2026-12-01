@@ -142,7 +142,7 @@ type ToolSpec struct {
 	// under -- a sandboxed runtime such as gVisor (`runsc`) or Kata, named by
 	// a RuntimeClass the operator has installed. Passed through to the pod
 	// spec verbatim; the controller does not validate that the class exists
-	// (docs/adr/0061).
+	// (docs/adr/0062).
 	//
 	// Three states, following corev1.PodSpec.RuntimeClassName:
 	//   - unset: inherit AGENT_DEFAULT_RUNTIME_CLASS, if the operator set one

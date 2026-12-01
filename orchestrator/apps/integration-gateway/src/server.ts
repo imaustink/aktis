@@ -28,7 +28,7 @@ import { startSpan, type TraceSpan } from "./telemetry.js";
 import { RunEffects, type RunStarter, type WebhookOutcome } from "./runs/effects.js";
 import { REPOSITORY } from "./runs/model.js";
 
-export { EVENT_SIGNATURE_HEADER, DEFAULT_RUN_EVENT_MAX_DEPTH } from "./runs/effects.js";
+export { EVENT_SIGNATURE_HEADER, DEFAULT_RUN_EVENT_MAX_DEPTH, DEFAULT_RUN_EVENT_MAX_SEGMENTS } from "./runs/effects.js";
 
 import { ClaudeCredentialRefresher, type CredentialRefreshSerializer } from "./claude-auth/credential-refresher.js";
 import { renderSessionPage } from "./session-page.js";
@@ -201,6 +201,11 @@ export interface GatewayServerOptions {
    */
   runEventMaxDepth?: number;
   /**
+   * The global cap on a run-event chain's segments (`onComplete.newSegment`,
+   * `RUN_EVENT_MAX_SEGMENTS`). Absent -> 8.
+   */
+  runEventMaxSegments?: number;
+  /**
    * Starts the workflow each accepted event's run lives in (docs/adr/0057):
    * runs/temporal.ts in production.
    */
@@ -258,6 +263,7 @@ export class GatewayServer {
       ...(options.claudeAuthStore ? { claudeAuthStore: options.claudeAuthStore } : {}),
       ...(options.resumeWaitMs !== undefined ? { resumeWaitMs: options.resumeWaitMs } : {}),
       ...(options.runEventMaxDepth !== undefined ? { runEventMaxDepth: options.runEventMaxDepth } : {}),
+      ...(options.runEventMaxSegments !== undefined ? { runEventMaxSegments: options.runEventMaxSegments } : {}),
       runs: options.runs,
       log: this.log,
       report: this.report,

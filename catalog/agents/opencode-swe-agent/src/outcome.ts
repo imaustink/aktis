@@ -21,6 +21,12 @@
  * Which outcome a run reports comes from that field alone, never from the
  * prompt, so no text in an issue or pull request can switch it.
  *
+ * The factory planner (phased work) is a third such mode: spec.outcome `plan`
+ * tells the run to record how many phases -- stacked pull requests -- the
+ * issue needs with `aktis-plan <K>` (1..{@link MAX_PLAN_PHASES}), and it
+ * reports `plan: { phases: K }`, or `plan: {}` when nothing valid was
+ * recorded (triggers treat that as one phase).
+ *
  * Kept identical between claude-code-swe-agent and opencode-swe-agent.
  */
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -75,23 +81,48 @@ export const COORDINATE_PROMPT_SECTION = [
   `- \`${COORDINATE_COMMAND} stack <number>\` -- build it on top of that open pull request's branch.`,
 ].join("\n");
 
+/** The most phases (stacked pull requests) a plan may record. */
+export const MAX_PLAN_PHASES = 5;
+/** Env var naming the runner-owned file `aktis-plan` writes to. */
+export const PLAN_FILE_ENV = "AKTIS_PLAN_FILE";
+export const PLAN_COMMAND = "aktis-plan";
+
+/** What the outcome carries for a plan run: `phases` only when a valid value was recorded. */
+export type OutcomePlan = { phases?: number };
+
+/**
+ * Appended to a plan run's prompt in place of {@link VERDICT_PROMPT_SECTION}.
+ * Fixed text, so it always matches the command's grammar.
+ */
+export const PLAN_PROMPT_SECTION = [
+  `## Phase plan`,
+  `When you have decided, record it exactly once by running \`${PLAN_COMMAND} <K>\`, where K is a whole number from 1 to ${MAX_PLAN_PHASES}:`,
+  `- \`${PLAN_COMMAND} 1\` -- the issue is done as one pull request.`,
+  `- \`${PLAN_COMMAND} <K>\` with K from 2 to ${MAX_PLAN_PHASES} -- the issue is too large for one reviewable pull request and will be implemented as K stacked pull requests, in order, each one reviewed before the next one starts.`,
+  `Choose more than one phase only when a single pull request would be too large to review well. At most ${MAX_PLAN_PHASES}.`,
+].join("\n");
+
 /** Which structured outcome a run reports (docs/adr/0055). */
-export type ReportedOutcome = "verdict" | "coordination";
+export type ReportedOutcome = "verdict" | "coordination" | "plan";
 
 /**
  * The outcome this run reports, from its structured fields alone
  * (AgentRun.spec.readOnly / spec.outcome): none for a write run; for a
- * read-only run, `coordination` when spec.outcome says so, else a verdict.
+ * read-only run, `coordination` or `plan` when spec.outcome says so, else a
+ * verdict.
  */
 export function reportedOutcome(run: { readOnly: boolean; outcome?: string }): ReportedOutcome | null {
   if (!run.readOnly) return null;
-  return run.outcome === "coordination" ? "coordination" : "verdict";
+  if (run.outcome === "coordination") return "coordination";
+  if (run.outcome === "plan") return "plan";
+  return "verdict";
 }
 
 /** The prompt section that tells the model how to record `report`; none for a write run. */
 export function outcomePromptSection(report: ReportedOutcome | null): string | null {
   if (report === "verdict") return VERDICT_PROMPT_SECTION;
   if (report === "coordination") return COORDINATE_PROMPT_SECTION;
+  if (report === "plan") return PLAN_PROMPT_SECTION;
   return null;
 }
 
@@ -101,6 +132,7 @@ export type SweOutcome = {
   madeNewCommits: boolean;
   verdict?: OutcomeVerdict;
   coordination?: OutcomeCoordination;
+  plan?: OutcomePlan;
 };
 
 /**
@@ -136,12 +168,13 @@ export function renderVerdictCommand(): string {
  */
 export async function installVerdictCommand(
   opts: { homeDir: string },
-): Promise<{ binDir: string; verdictFile: string; coordinateFile: string }> {
+): Promise<{ binDir: string; verdictFile: string; coordinateFile: string; planFile: string }> {
   const binDir = join(opts.homeDir, "bin");
   await mkdir(binDir, { recursive: true });
   const commands: Array<[string, string]> = [
     [VERDICT_COMMAND, renderVerdictCommand()],
     [COORDINATE_COMMAND, renderCoordinateCommand()],
+    [PLAN_COMMAND, renderPlanCommand()],
   ];
   for (const [name, source] of commands) {
     const commandPath = join(binDir, name);
@@ -150,7 +183,54 @@ export async function installVerdictCommand(
   }
   const stateDir = join(opts.homeDir, ".aktis");
   await mkdir(stateDir, { recursive: true });
-  return { binDir, verdictFile: join(stateDir, "verdict"), coordinateFile: join(stateDir, "coordinate") };
+  return {
+    binDir,
+    verdictFile: join(stateDir, "verdict"),
+    coordinateFile: join(stateDir, "coordinate"),
+    planFile: join(stateDir, "plan"),
+  };
+}
+
+/**
+ * Source of the `aktis-plan` command: exactly one argument, a whole number
+ * from 1 to {@link MAX_PLAN_PHASES} (rendered from the constant, so the
+ * command and {@link readPlan} can't drift). Anything else exits non-zero and
+ * writes nothing, so the model sees the mistake and can retry.
+ */
+export function renderPlanCommand(): string {
+  const values = Array.from({ length: MAX_PLAN_PHASES }, (_, i) => String(i + 1)).join("|");
+  return (
+    `#!/bin/sh\n` +
+    `# Generated by the SWE agent runner (src/outcome.ts). Records how many\n` +
+    `# phases (stacked pull requests) an issue needs in the runner-owned file\n` +
+    `# named by $${PLAN_FILE_ENV}.\n` +
+    `usage() { echo "usage: ${PLAN_COMMAND} <phases: 1-${MAX_PLAN_PHASES}>" >&2; exit 2; }\n` +
+    `[ "$#" -eq 1 ] || usage\n` +
+    `case "$1" in\n` +
+    `  ${values}) ;;\n` +
+    `  *) usage ;;\n` +
+    `esac\n` +
+    `if [ -z "$${PLAN_FILE_ENV}" ]; then echo "${PLAN_COMMAND}: ${PLAN_FILE_ENV} is not set" >&2; exit 1; fi\n` +
+    `printf '%s\\n' "$1" > "$${PLAN_FILE_ENV}" || exit 1\n` +
+    `echo "${PLAN_COMMAND}: recorded $1"\n`
+  );
+}
+
+/** Removes the plan file at the start of every turn (see {@link clearVerdict}). */
+export async function clearPlan(planFile: string): Promise<void> {
+  await rm(planFile, { force: true });
+}
+
+/** The recorded plan, or `{}` when the file is missing or holds anything but 1..{@link MAX_PLAN_PHASES}. */
+export async function readPlan(planFile: string): Promise<OutcomePlan> {
+  let raw: string;
+  try {
+    raw = await readFile(planFile, "utf8");
+  } catch {
+    return {};
+  }
+  const phases = prNumber(raw);
+  return phases !== null && phases <= MAX_PLAN_PHASES ? { phases } : {};
 }
 
 /**
@@ -245,6 +325,7 @@ export function buildOutcome(opts: {
   madeNewCommits: boolean;
   verdict?: OutcomeVerdict;
   coordination?: OutcomeCoordination;
+  plan?: OutcomePlan;
 }): SweOutcome {
   const outcome: SweOutcome = { madeNewCommits: opts.madeNewCommits };
   const number = prNumber(opts.discovered?.pr);
@@ -252,14 +333,16 @@ export function buildOutcome(opts: {
   if (number !== null && url) outcome.pullRequest = { number, url };
   if (opts.verdict !== undefined) outcome.verdict = opts.verdict;
   if (opts.coordination !== undefined) outcome.coordination = opts.coordination;
+  if (opts.plan !== undefined) outcome.plan = opts.plan;
   return outcome;
 }
 
 /**
  * The end-of-turn outcome. `report` ({@link reportedOutcome}) decides which
  * runner-owned file is read: a verdict run reports only `verdict`, a
- * coordination run only `coordination`, and a write run neither -- whatever
- * command the model actually ran.
+ * coordination run only `coordination`, a plan run only `plan`, and a write
+ * run none of them -- whatever command the model actually ran. The runner
+ * always passes `planFile`; a plan run without one reports `plan: {}`.
  */
 export async function collectOutcome(opts: {
   discovered: { pr: string | null; prUrl: string | null } | null;
@@ -267,9 +350,12 @@ export async function collectOutcome(opts: {
   report: ReportedOutcome | null;
   verdictFile: string;
   coordinateFile: string;
+  planFile?: string;
 }): Promise<SweOutcome> {
-  let extra: { verdict?: OutcomeVerdict; coordination?: OutcomeCoordination } = {};
-  if (opts.report === "coordination") {
+  let extra: { verdict?: OutcomeVerdict; coordination?: OutcomeCoordination; plan?: OutcomePlan } = {};
+  if (opts.report === "plan") {
+    extra = { plan: opts.planFile ? await readPlan(opts.planFile) : {} };
+  } else if (opts.report === "coordination") {
     extra = { coordination: await readCoordination(opts.coordinateFile) };
   } else if (opts.report === "verdict") {
     extra = { verdict: await readVerdict(opts.verdictFile) };

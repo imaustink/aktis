@@ -43,6 +43,11 @@ export interface RunChain {
   /** The id of the envelope that started the chain. */
   id: string;
   depth: number;
+  /**
+   * How many new segments the chain has started (`onComplete.newSegment`):
+   * each restarts `depth` at 1. Absent until the first one -- read as 0.
+   */
+  segments?: number;
   /** Completed runs per trigger name in this chain. */
   counts: Record<string, number>;
   /** The verified human who started it. Absent for a sourceless sender (cron, a webhook without `sender`), which cannot emit. */
@@ -61,6 +66,8 @@ export function parseChain(raw: unknown): RunChain | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const c = raw as Record<string, unknown>;
   if (typeof c.id !== "string" || !c.id || !isCount(c.depth)) return undefined;
+  // Like depth: a bad segment count would otherwise reset the segment cap.
+  if (c.segments !== undefined && !isCount(c.segments)) return undefined;
   if (typeof c.counts !== "object" || c.counts === null || Array.isArray(c.counts)) return undefined;
   const counts: Record<string, number> = {};
   for (const [name, n] of Object.entries(c.counts)) {
@@ -74,7 +81,7 @@ export function parseChain(raw: unknown): RunChain | undefined {
     if (o.accountId !== undefined && typeof o.accountId !== "string") return undefined;
     origin = { login: o.login, ...(o.accountId ? { accountId: o.accountId } : {}), repository: o.repository };
   }
-  return { id: c.id, depth: c.depth, counts, ...(origin ? { origin } : {}) };
+  return { id: c.id, depth: c.depth, ...(c.segments !== undefined ? { segments: c.segments } : {}), counts, ...(origin ? { origin } : {}) };
 }
 
 /**

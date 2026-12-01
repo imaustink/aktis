@@ -1483,6 +1483,61 @@ describe("run-completion events (docs/adr/0052 §1)", () => {
     await waitFor(() => expect(runEnvelopes(h)).toHaveLength(2));
   });
 
+  describe("onComplete.newSegment", () => {
+    const PHASE: AcceptedTrigger = {
+      name: "factory-next-phase",
+      sessionId: "github:acme/widgets#7",
+      reply: { github: { repository: "acme/widgets", issueNumber: 7 } },
+      params: { repository: "acme/widgets", number: "7" },
+      onComplete: { emitTo: "runs", newSegment: true },
+    };
+    const chainOfEvent = (h: Harness, i: number) => (runEnvelopes(h)[i]?.body as { chain: unknown }).chain;
+
+    it("restarts the depth and counts a segment, keeping counts; a normal hop carries segments through", async () => {
+      // Without the restart the third hop would be depth 3 > max 2.
+      const h = await start({ runEventMaxDepth: 2 });
+      chain(h, TRIAGE, REVIEW, PHASE, REVIEW);
+      await postGithub(h);
+      await waitFor(() => expect(runEnvelopes(h)).toHaveLength(4));
+      expect(chainOfEvent(h, 0)).not.toHaveProperty("segments");
+      expect(chainOfEvent(h, 1)).toMatchObject({ depth: 2 });
+      expect(chainOfEvent(h, 1)).not.toHaveProperty("segments");
+      expect(chainOfEvent(h, 2)).toEqual({
+        id: "delivery-123",
+        depth: 1,
+        segments: 1,
+        counts: { "github-issue-triage": 1, "factory-review": 1, "factory-next-phase": 1 },
+        origin: { login: "alice", repository: "acme/widgets" },
+      });
+      expect(chainOfEvent(h, 3)).toEqual({
+        id: "delivery-123",
+        depth: 2,
+        segments: 1,
+        counts: { "github-issue-triage": 1, "factory-review": 2, "factory-next-phase": 1 },
+        origin: { login: "alice", repository: "acme/widgets" },
+      });
+    });
+
+    it("drops a completion past RUN_EVENT_MAX_SEGMENTS and comments on the run's issue/PR", async () => {
+      const h = await start({ runEventMaxSegments: 2 });
+      chain(h, PHASE, PHASE, PHASE);
+      await postGithub(h);
+      await waitFor(() => expect(h.logs.join("\n")).toMatch(/dropped, chain delivery-123 would reach segment 3 \(max 2\)/));
+      await settle();
+      expect(runEnvelopes(h).map((e) => (e.body as { chain: { segments?: number } }).chain.segments)).toEqual([1, 2]);
+      expect(h.postIssueComment).toHaveBeenCalledWith("acme", "widgets", 7, "Stopped the automated chain here: it exceeded 2 phases.");
+    });
+
+    it("defaults the segment cap to 8", async () => {
+      const h = await start();
+      chain(h, ...Array<AcceptedTrigger>(9).fill(PHASE));
+      await postGithub(h);
+      await waitFor(() => expect(h.logs.join("\n")).toMatch(/would reach segment 9 \(max 8\)/));
+      await settle();
+      expect(runEnvelopes(h)).toHaveLength(8);
+    });
+  });
+
   it("a run source is not reachable over HTTP: no webhook route, no tick route", async () => {
     const h = await start();
     expect((await fetch(`http://localhost:${h.port}/webhooks/runs`, { method: "POST", body: "{}" })).status).toBe(404);
@@ -1794,6 +1849,22 @@ describe("held run events and conflict events (docs/adr/0055)", () => {
     await waitFor(() => expect(runEvents(h)).toHaveLength(2));
     expect((runEvents(h)[1]?.body as { chain: unknown }).chain).toMatchObject({
       depth: 1,
+      counts: { "factory-coordinate": 1, "factory-park": 1 },
+    });
+  });
+
+  it("a newSegment wait that really blocked restarts the depth once and still counts the segment", async () => {
+    const FIRST: AcceptedTrigger = { ...PARK, name: "factory-coordinate", onComplete: { emitTo: "runs" } };
+    const PHASE_PARK: AcceptedTrigger = { ...PARK, onComplete: { ...PARK.onComplete!, newSegment: true } };
+    const h = await start({ runEventMaxDepth: 1 });
+    chain(h, FIRST, PHASE_PARK);
+    await postGithub(h);
+    await waitFor(async () => expect(await held(h)).toHaveLength(1));
+    issueClosed(h, 5);
+    await waitFor(() => expect(runEvents(h)).toHaveLength(2));
+    expect((runEvents(h)[1]?.body as { chain: unknown }).chain).toMatchObject({
+      depth: 1,
+      segments: 1,
       counts: { "factory-coordinate": 1, "factory-park": 1 },
     });
   });

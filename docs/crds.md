@@ -112,7 +112,7 @@ former JS `manifest.json` ([ADR 0009](adr/0009-static-build-time-tool-manifests.
   - `tier` (string) — cost/trust class.
   - `agentRef` (string) — names an `Agent` this tool wraps.
   - `image` + `serviceAccountName` (string) — container launch target (the SA must pre-exist).
-  - `runtimeClassName` (*string) — RuntimeClass for the run pod (e.g. gVisor); unset inherits `AGENT_DEFAULT_RUNTIME_CLASS`, `""` opts out of it ([ADR 0061](adr/0061-runtimeclass-passthrough.md)).
+  - `runtimeClassName` (*string) — RuntimeClass for the run pod (e.g. gVisor); unset inherits `AGENT_DEFAULT_RUNTIME_CLASS`, `""` opts out of it ([ADR 0062](adr/0062-runtimeclass-passthrough.md)).
   - `args` / `env` / `secretEnv` / `resources` / `timeoutSeconds` — Job container config; `secretEnv` sources from Secret keys, never literals.
   - `identityProviders` ([]string) — `IdentityProvider` CRs the caller must have linked.
   - `defaultIdentity` (enum `agent;delegated`, default `delegated`) — whose credential a call presents on its resource providers: the caller's link, or each provider's `agentCredential` ([ADR 0049](adr/0049-configurable-agent-identity-mode.md) step 5).
@@ -175,7 +175,7 @@ mirrors `Tool` so agents join the same RBAC-scoped retrieval
 - **Key spec fields:**
   - `description` / `input` / `output` / `allowedRoles` (≥1) / `allowedPrincipals` / `tier` — catalog fields.
   - `image` + `serviceAccountName` (**required**; SA must pre-exist).
-  - `runtimeClassName` (*string) — same as the Tool field ([ADR 0061](adr/0061-runtimeclass-passthrough.md)).
+  - `runtimeClassName` (*string) — same as the Tool field ([ADR 0062](adr/0062-runtimeclass-passthrough.md)).
   - `orchestratorPrompt` — guidance for the **parent** planner about when to delegate here.
   - `agentPrompt` — the system prompt the **sub-agent's** own loop runs with.
   - `skillRefs` ([]string) — `Skill` CRs this agent may load.

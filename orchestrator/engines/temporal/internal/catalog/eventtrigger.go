@@ -54,7 +54,7 @@ type EventTriggerTarget struct {
 	PromptTemplate string    `json:"promptTemplate,omitempty"`
 	ReadOnly       bool      `json:"readOnly,omitempty"`
 	// Outcome names the structured outcome a read-only agent run reports
-	// (docs/adr/0055): "verdict" (the default) or "coordination". It reaches
+	// (docs/adr/0055): "verdict" (the default), "coordination" or "plan". It reaches
 	// the runner as AgentRun.spec.outcome, never through the prompt.
 	Outcome string `json:"outcome,omitempty"`
 	// Identity overrides the identity mode of every agent the turn
@@ -75,6 +75,7 @@ const (
 const (
 	OutcomeVerdict      = "verdict"
 	OutcomeCoordination = "coordination"
+	OutcomePlan         = "plan"
 )
 
 // Kind names which of the (mutually exclusive) targets is set. A descriptor
@@ -153,6 +154,10 @@ type EventTriggerOnComplete struct {
 	// InFlight (docs/adr/0055 §3) is passed through the same way: the gateway
 	// reads the repository's open work when it publishes the completion.
 	InFlight *OnCompleteInFlight `json:"inFlight,omitempty"`
+	// NewSegment is passed through the same way: the gateway restarts the
+	// published event's chain depth and counts a new segment, under its own
+	// global segment cap.
+	NewSegment bool `json:"newSegment,omitempty"`
 }
 
 // OnCompleteInFlight names the params holding the repository and issue whose
@@ -623,8 +628,8 @@ func (d *EventTriggerDescriptor) compile() error {
 	// The runner reports a structured outcome only for a read-only agent run
 	// (docs/adr/0055).
 	if o := d.Spec.Target.Outcome; o != "" {
-		if o != OutcomeVerdict && o != OutcomeCoordination {
-			return fmt.Errorf("outcome must be %q or %q, got %q", OutcomeVerdict, OutcomeCoordination, o)
+		if o != OutcomeVerdict && o != OutcomeCoordination && o != OutcomePlan {
+			return fmt.Errorf("outcome must be %q, %q or %q, got %q", OutcomeVerdict, OutcomeCoordination, OutcomePlan, o)
 		}
 		if d.Spec.Target.AgentRef == "" || !d.Spec.Target.ReadOnly {
 			return fmt.Errorf("outcome requires agentRef and readOnly")

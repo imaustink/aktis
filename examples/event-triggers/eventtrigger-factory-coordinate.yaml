@@ -11,7 +11,10 @@
 #   wait <N>    -> factory-park (held until #N is merged or closed, then back here)
 #   none        -> factory-triage (no valid decision = today's behaviour)
 #
-# Skipped when there is nothing to coordinate against: an intake completion
+# It runs after factory-plan (docs/adr/0061) and carries the planned phase
+# count on as `phases`, so the whole stack is coordinated as one piece of work.
+#
+# Skipped when there is nothing to coordinate against: a plan completion
 # whose body.inFlight board is empty (no open pull requests, no other ai-triage
 # or ai-waiting issues) goes straight to factory-triage. That check is the
 # gateway's GitHub read, not this prompt. A board the gateway could not read
@@ -19,7 +22,7 @@
 #
 # The decision is the model's judgment; routing it is not -- the triggers
 # above match on the recorded enum. Runs one at a time per repository: it is
-# reached only through factory-intake and factory-park, both of which hold
+# reached only through factory-plan and factory-park, both of which hold
 # their completion in the `factory-coordinate` serialize queue, and the queue
 # is held until THIS run finishes.
 #
@@ -35,13 +38,19 @@ spec:
     cel: >-
       source == "runs" && kind == "run" &&
       (body.trigger == "factory-park" ||
-       (body.trigger == "factory-intake" &&
+       (body.trigger == "factory-plan" &&
         !(has(body.inFlight) && size(body.inFlight.pullRequests) == 0 &&
           size(body.inFlight.issues) == 0)))
   params:
     repository: body.params.repository
     number: body.params.number
     title: body.params.title
+    # The planner's phase count (docs/adr/0061); a park passes it through.
+    # No valid plan, or a park from before planning existed: one phase.
+    phases: >-
+      body.trigger == "factory-plan" ?
+        (has(body.outcome.plan) && has(body.outcome.plan.phases) ? string(body.outcome.plan.phases) : "1") :
+        (has(body.params.phases) ? body.params.phases : "1")
   sessionKey: "factory-coordinate:{{repository}}#{{number}}"
   target:
     agentRef: "opencode-swe-agent"
@@ -54,6 +63,10 @@ spec:
       it. Other work may already be in flight in the same repository. Decide,
       BEFORE that work starts, how it should integrate with the in-flight work
       so the pull requests do not conflict. You do not implement anything.
+
+      The planner has planned this issue as {{phases}} stacked pull
+      request(s); its plan is in the issue's comments. Judge the overlap for
+      the whole plan, not only the first phase.
 
       1. Read the issue: `gh issue view {{number}} --repo {{repository}} --comments`.
       2. List the work in flight in {{repository}}:

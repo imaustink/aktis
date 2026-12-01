@@ -108,6 +108,16 @@ spec:
                     - numberParam
                     - repositoryParam
                     type: object
+                  newSegment:
+                    description: |-
+                      newSegment starts a new segment of the chain when this trigger's
+                      completion is published: the event's chain.depth restarts at 1 and
+                      chain.segments goes up by one (per-trigger chain.counts are kept). For
+                      a long chain made of bounded phases, such as one issue implemented as
+                      a stack of pull requests, each with its own review loop. The number of
+                      segments is capped globally by the gateway (RUN_EVENT_MAX_SEGMENTS,
+                      default 8), which no trigger can raise.
+                    type: boolean
                   serialize:
                     description: |-
                       serialize emits completion events one at a time per group and key: an
@@ -294,12 +304,13 @@ spec:
                   outcome:
                     description: |-
                       outcome names the structured outcome the read-only agent run reports
-                      (docs/adr/0055): verdict (the default) or coordination. It reaches the
+                      (docs/adr/0055): verdict (the default), coordination or plan. It reaches the
                       agent as AgentRun.spec.outcome, never through the prompt, so nothing in
                       an event body can switch it.
                     enum:
                     - verdict
                     - coordination
+                    - plan
                     type: string
                   promptTemplate:
                     description: promptTemplate is the request, with {{param}} placeholders.

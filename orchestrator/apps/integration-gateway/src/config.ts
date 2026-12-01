@@ -197,6 +197,14 @@ export interface AppConfig {
    */
   runEventMaxDepth: number;
   /**
+   * The global cap on a run-event chain's segments: a completion of a
+   * trigger with `onComplete.newSegment` restarts the chain's depth and
+   * counts one more segment, and one that would exceed this cap is dropped
+   * (logged, and commented) like a hop past the depth cap. No trigger config
+   * can raise it.
+   */
+  runEventMaxSegments: number;
+  /**
    * How often a held `waitUntilClosed` event re-reads its issues from GitHub
    * (docs/adr/0055 §2), in ms. Unset -> the gateway's default (5 minutes);
    * anything under a second is raised to one.
@@ -281,6 +289,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     connectionsAllowUnverifiedEmail: env.GATEWAY_CONNECTIONS_ALLOW_UNVERIFIED_EMAIL === "true",
     connectionsSessionTtlSeconds: num(env.GATEWAY_CONNECTIONS_SESSION_TTL_SECONDS, 8 * 60 * 60),
     runEventMaxDepth: positiveInt(env.RUN_EVENT_MAX_DEPTH, 12),
+    runEventMaxSegments: positiveInt(env.RUN_EVENT_MAX_SEGMENTS, 8),
     heldEventStateCheckIntervalMs: numOrUndefined(env.GATEWAY_HELD_EVENT_STATE_CHECK_INTERVAL_MS),
     temporalAddress: env.TEMPORAL_ADDRESS ?? "",
     temporalNamespace: env.TEMPORAL_NAMESPACE || "default",

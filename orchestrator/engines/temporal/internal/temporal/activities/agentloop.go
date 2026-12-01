@@ -3,6 +3,7 @@ package activities
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/aktisai/orchestrator/engines/temporal/internal/callertools"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/catalog"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/llm"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/turnfailure"
 )
 
 // Activity names for the agent loop's LLM decision nodes: capability-need
@@ -28,6 +30,32 @@ const (
 type LLM interface {
 	Complete(ctx context.Context, messages []llm.Message) (string, error)
 	CompleteJSON(ctx context.Context, messages []llm.Message, schema llm.ResponseSchema) (json.RawMessage, error)
+}
+
+// NonRetryableAnswers marks an unusable structured answer (cut off, refused,
+// filtered, empty) as a non-retryable, typed failure (internal/turnfailure).
+// Re-sending the same prompt mostly gets the same answer, so retrying only
+// multiplied its cost, and the type lets the chat say what happened.
+func NonRetryableAnswers(l LLM) LLM { return nonRetryableAnswers{l} }
+
+type nonRetryableAnswers struct{ LLM }
+
+// unusableAnswer reports whether err is an llm "unusable answer" (cut off,
+// refused, filtered, empty), through NonRetryableAnswers' wrapper or not.
+// These used to reach the callers as an undecodable answer, so a caller with
+// a default for that (every gate and selector) takes the same default for
+// them; only the planners, which have no default, fail the step.
+func unusableAnswer(err error) bool {
+	return errors.Is(err, llm.ErrIncomplete) || errors.Is(err, llm.ErrRefused) ||
+		errors.Is(err, llm.ErrFiltered) || errors.Is(err, llm.ErrEmpty)
+}
+
+func (n nonRetryableAnswers) CompleteJSON(ctx context.Context, messages []llm.Message, schema llm.ResponseSchema) (json.RawMessage, error) {
+	raw, err := n.LLM.CompleteJSON(ctx, messages, schema)
+	if err != nil {
+		return nil, turnfailure.FromLLM(err)
+	}
+	return raw, nil
 }
 
 type AgentLoopActivities struct {
@@ -82,6 +110,9 @@ func (a *AgentLoopActivities) CheckNeedsCapability(ctx context.Context, request 
 		{Role: "user", Content: request},
 	}, needsCapabilitySchema)
 	if err != nil {
+		if unusableAnswer(err) {
+			return true, nil // ambiguity → capability path
+		}
 		return false, err
 	}
 	var out struct {
@@ -121,6 +152,9 @@ func (a *AgentLoopActivities) CheckSkillFit(ctx context.Context, in CheckSkillFi
 			in.Skill.ID, in.Skill.Description, in.Request)},
 	}, skillFitSchema)
 	if err != nil {
+		if unusableAnswer(err) {
+			return false, nil
+		}
 		return false, err
 	}
 	var out struct {
@@ -170,6 +204,9 @@ func (a *AgentLoopActivities) CheckToolFit(ctx context.Context, in CheckToolFitI
 			in.Tool.ID, in.Tool.Description, in.Request)},
 	}, toolFitSchema)
 	if err != nil {
+		if unusableAnswer(err) {
+			return false, nil
+		}
 		return false, err
 	}
 	var out struct {
@@ -210,6 +247,9 @@ func (a *AgentLoopActivities) SelectSkill(ctx context.Context, in SelectSkillInp
 		{Role: "user", Content: fmt.Sprintf("Request:\n%s\n\nCandidate skills:\n%s\nAnswer with one candidate id or \"\".", in.Request, list.String())},
 	}, selectSkillSchema)
 	if err != nil {
+		if unusableAnswer(err) {
+			return "", nil
+		}
 		return "", err
 	}
 	var out struct {
@@ -472,6 +512,9 @@ func (a *AgentLoopActivities) ComposeResponse(ctx context.Context, in ComposeRes
 		{Role: "user", Content: fmt.Sprintf("User request:\n%s\n\nTool result (shown verbatim):\n%s", in.Request, truncate(in.Result, maxPromptResult))},
 	}, composeResponseSchema)
 	if err != nil {
+		if unusableAnswer(err) {
+			return ComposedResponse{}, nil // framing is optional; never block the reply
+		}
 		return ComposedResponse{}, err
 	}
 	var out ComposedResponse

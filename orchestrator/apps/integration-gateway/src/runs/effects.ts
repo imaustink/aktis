@@ -37,6 +37,7 @@ import {
 export const EVENT_SIGNATURE_HEADER = "x-event-signature";
 const HTTP_REPLY_TIMEOUT_MS = 10_000;
 export const DEFAULT_RUN_EVENT_MAX_DEPTH = 12;
+export const DEFAULT_RUN_EVENT_MAX_SEGMENTS = 8;
 
 /**
  * Default for {@link RunEffectsOptions.resumeWaitMs}: how long a parked turn
@@ -79,6 +80,7 @@ export interface RunEffectsOptions {
   claudeAuthStore?: ClaudeTokenStore;
   resumeWaitMs?: number;
   runEventMaxDepth?: number;
+  runEventMaxSegments?: number;
   runs: RunStarter;
   log: (line: string) => void;
   report: (error: unknown) => void;
@@ -518,7 +520,9 @@ export class RunEffects {
    * deterministic gates, each of which stops the chain here (logged; the
    * first two also commented where the run replied):
    *
-   *  - the global depth cap (`runEventMaxDepth`), which no trigger can raise;
+   *  - the global depth cap (`runEventMaxDepth`) and, for a trigger with
+   *    `onComplete.newSegment`, the global segment cap
+   *    (`runEventMaxSegments`), neither of which any trigger can raise;
    *  - the origin must re-verify NOW: a human whose access was revoked
    *    mid-chain stops it, and every hop still acts as a verified person;
    *  - the target must be a run source, and the chain must have a human
@@ -544,15 +548,27 @@ export class RunEffects {
       return "not-accepted";
     }
 
+    // A new segment (one phase of a multi-phase chain) restarts the depth
+    // too, but unlike a wait there is no human step between phases, so the
+    // segments have a global cap of their own.
+    const newSegment = trigger.onComplete!.newSegment === true;
+    const segments = (chain.segments ?? 0) + (newSegment ? 1 : 0);
     const next: RunChain = {
       id: chain.id,
       // A hold that waited on a human merging something is not a runaway
       // loop: the depth restarts there. Counts are kept, so per-trigger caps
       // still bound the chain.
-      depth: opts.resetDepth ? 1 : chain.depth + 1,
+      depth: opts.resetDepth || newSegment ? 1 : chain.depth + 1,
+      ...(segments > 0 ? { segments } : {}),
       counts: { ...chain.counts, [trigger.name]: (chain.counts[trigger.name] ?? 0) + 1 },
       origin,
     };
+    const maxSegments = this.o.runEventMaxSegments ?? DEFAULT_RUN_EVENT_MAX_SEGMENTS;
+    if (newSegment && segments > maxSegments) {
+      this.o.log(`${tag}: dropped, chain ${chain.id} would reach segment ${segments} (max ${maxSegments})`);
+      await this.comment(trigger, `Stopped the automated chain here: it exceeded ${maxSegments} phases.`);
+      return "not-accepted";
+    }
     const maxDepth = this.o.runEventMaxDepth ?? DEFAULT_RUN_EVENT_MAX_DEPTH;
     if (next.depth > maxDepth) {
       this.o.log(`${tag}: dropped, chain ${chain.id} would reach depth ${next.depth} (max ${maxDepth})`);
@@ -609,6 +625,7 @@ export class RunEffects {
         "aktis.event_id": event.id,
         "aktis.completed_trigger": trigger.name,
         "aktis.chain_depth": next.depth,
+        ...(next.segments ? { "aktis.chain_segments": next.segments } : {}),
       },
     });
     // docs/adr/0055 §3: the queue orders runs that decide something against

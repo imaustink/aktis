@@ -9,7 +9,7 @@ import {
   isReadOnly,
   READ_ONLY_DENY_BASH_PATTERNS,
 } from "./claude.js";
-import { COORDINATE_PROMPT_SECTION, VERDICT_PROMPT_SECTION } from "./outcome.js";
+import { COORDINATE_PROMPT_SECTION, PLAN_PROMPT_SECTION, VERDICT_PROMPT_SECTION } from "./outcome.js";
 
 describe("buildClaudeSettings", () => {
   it("bypasses permissions and bakes in the bash deny rules", () => {
@@ -197,6 +197,13 @@ describe("buildPrompt", () => {
   it("ends a coordination prompt with the coordination instruction instead", () => {
     const prompt = buildPrompt("Check issue #5 against in-flight work.", null, null, [], false, "coordination");
     expect(prompt.endsWith(`\n\n${COORDINATE_PROMPT_SECTION}`)).toBe(true);
+    expect(prompt).not.toContain("aktis-verdict");
+  });
+
+  // Phased work: a plan run records its phase count.
+  it("ends a plan prompt with the plan instruction instead", () => {
+    const prompt = buildPrompt("Plan issue #5.", null, null, [], false, "plan");
+    expect(prompt.endsWith(`\n\n${PLAN_PROMPT_SECTION}`)).toBe(true);
     expect(prompt).not.toContain("aktis-verdict");
   });
 

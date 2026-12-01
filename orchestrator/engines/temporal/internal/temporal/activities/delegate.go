@@ -83,6 +83,9 @@ func (a *AgentLoopActivities) SelectDelegate(ctx context.Context, in SelectDeleg
 		{Role: "user", Content: fmt.Sprintf("Request:\n%s\n\nCandidates:\n%s", in.Request, list.String())},
 	}, selectDelegateSchema)
 	if err != nil {
+		if unusableAnswer(err) {
+			return DelegateChoice{}, nil
+		}
 		return DelegateChoice{}, err
 	}
 	var out struct {

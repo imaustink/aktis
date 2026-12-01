@@ -666,6 +666,13 @@ describe("run outcomes and accepted-trigger chaining fields (docs/adr/0052)", ()
     });
     expect(junk.onComplete).toEqual({ emitTo: "runs" });
   });
+
+  it("carries onComplete.newSegment only when it is a real true", () => {
+    const parse = (newSegment: unknown) =>
+      parseAcceptedTrigger({ name: "t", sessionId: "s", reply: null, onComplete: { emitTo: "runs", newSegment } }).onComplete;
+    expect(parse(true)).toEqual({ emitTo: "runs", newSegment: true });
+    for (const junk of [false, "true", 1, {}, null, undefined]) expect(parse(junk)).toEqual({ emitTo: "runs" });
+  });
 });
 
 describe("OrchestratorClient side-effect-free reads (/events/prefilter, /events/compile)", () => {

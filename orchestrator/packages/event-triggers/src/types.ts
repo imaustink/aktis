@@ -205,6 +205,13 @@ export interface EventTriggerOnComplete {
    * read fails. An empty board does not hand the serialize queue on.
    */
   inFlight?: OnCompleteInFlight;
+  /**
+   * Start a new segment of the chain when the completion is published: the
+   * event's `chain.depth` restarts at 1 and `chain.segments` goes up by one
+   * (`chain.counts` are kept), under the gateway's global
+   * `RUN_EVENT_MAX_SEGMENTS` cap.
+   */
+  newSegment?: boolean;
 }
 
 export interface OnCompleteInFlight {
@@ -235,6 +242,7 @@ export interface AcceptedOnComplete {
   waitUntilClosed?: OnCompleteWaitUntilClosed;
   serialize?: OnCompleteSerialize;
   inFlight?: OnCompleteInFlight;
+  newSegment?: boolean;
 }
 
 export interface EventTriggerStatus {
@@ -254,7 +262,7 @@ export interface EventTriggerResource {
 // ---------------------------------------------------------------------------
 
 /** Structured outcomes a read-only agent run can report (docs/adr/0055). */
-export const RUN_OUTCOMES = ["verdict", "coordination"] as const;
+export const RUN_OUTCOMES = ["verdict", "coordination", "plan"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
 
 export type TriggerTargetKind = "orchestrator" | "skill" | "agent" | "tool" | "none";

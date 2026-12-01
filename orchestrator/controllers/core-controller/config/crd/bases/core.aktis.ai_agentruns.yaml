@@ -242,6 +242,7 @@ spec:
                 enum:
                 - verdict
                 - coordination
+                - plan
                 type: string
               params:
                 additionalProperties:

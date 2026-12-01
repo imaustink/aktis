@@ -88,7 +88,16 @@ type chatRequest struct {
 
 type chatResponse struct {
 	Choices []struct {
-		Message Message `json:"message"`
+		Message struct {
+			Message
+			// Refusal is set, with Content empty, when the model declines a
+			// structured-output request.
+			Refusal string `json:"refusal,omitempty"`
+		} `json:"message"`
+		// FinishReason is "stop" for a complete answer; "length" means it was
+		// cut off at the output limit, "content_filter" that the provider
+		// withheld it.
+		FinishReason string `json:"finish_reason,omitempty"`
 	} `json:"choices"`
 	Error *struct {
 		Message string `json:"message"`

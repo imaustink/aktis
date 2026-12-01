@@ -26,6 +26,8 @@ resources:
   - eventtrigger-factory-fix.yaml
   - eventtrigger-factory-handoff.yaml
   - eventtrigger-factory-intake.yaml
+  - eventtrigger-factory-plan.yaml
+  - eventtrigger-factory-phase.yaml
   - eventtrigger-factory-coordinate.yaml
   - eventtrigger-factory-park.yaml
   - eventtrigger-factory-triage.yaml

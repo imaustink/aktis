@@ -106,6 +106,12 @@ config:
   # Unset -> the gateway's default (12). Per-trigger caps belong in CEL on
   # `body.chain.counts`; this is the backstop no trigger config can raise.
   # runEventMaxDepth: 12
+  # Global cap on a run-event chain's segments: a trigger with
+  # `onComplete.newSegment` restarts the chain's depth at 1 and counts one
+  # more segment (one phase of a multi-phase chain), and a completion past
+  # this cap is dropped and commented like a hop past runEventMaxDepth.
+  # Unset -> the gateway's default (8). No trigger config can raise it.
+  # runEventMaxSegments: 8
 
 # docs/adr/0057: every accepted event's run -- ack, poll, result, label
 # removal, its completion event, and the factory's held events, serialize
