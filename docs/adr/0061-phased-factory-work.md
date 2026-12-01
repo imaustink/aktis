@@ -94,7 +94,13 @@ base is the previous phase's branch, and GitHub retargets it to the default
 branch only when that branch is deleted on merge. So the posted merge order
 also tells the human to check, before each merge, that the PR's base is now
 the default branch, and to change it if not; otherwise the work lands on a
-merged phase branch and never reaches the default branch.
+merged phase branch and never reaches the default branch. Phase 1 itself
+may be stacked on another issue's open PR (`factory-triage-stacked`). That PR
+isn't part of the stack and the runner doesn't know about it, so the comment
+always adds: if the first PR is based on another issue's PR, merge that one
+first, and retarget the first PR only after it has merged, or the retarget
+brings the other PR's unmerged commits along. Carrying that PR through the
+chain as a param, so the comment could name it, is a possible follow-up.
 
 `factory-handoff` stays the exact complement of the other review routes. A
 review completion goes to `factory-fix` (changes requested, under the cap),

@@ -163,6 +163,8 @@ describe("stackFinishComment", () => {
     expect(body).toContain("1. #5\n2. #6\n3. #7");
     expect(body).toContain("merge each one only after the one before it has merged");
     expect(body).toContain("check that its base is now the default branch");
+    expect(body).toContain("If the first one, #5, is based on another issue's pull request");
+    expect(body).toContain("merge that pull request first, and only then retarget #5");
     expect(body).toContain("The last one, #7, closes this issue once it merges into the default branch.");
   });
 
