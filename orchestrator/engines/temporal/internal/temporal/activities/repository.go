@@ -69,6 +69,9 @@ func (a *AgentLoopActivities) ExtractTargetRepository(ctx context.Context, in Ex
 		{Role: "user", Content: in.Request},
 	}, extractRepositorySchema)
 	if err != nil {
+		if unusableAnswer(err) {
+			return "", nil
+		}
 		return "", err
 	}
 	var out struct {

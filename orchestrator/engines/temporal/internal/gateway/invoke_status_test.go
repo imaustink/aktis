@@ -8,7 +8,9 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"testing"
 
@@ -17,6 +19,9 @@ import (
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/temporal"
+
+	"github.com/aktisai/orchestrator/engines/temporal/internal/turnfailure"
 )
 
 // fakeTemporalClient overrides only what handleInvokeStatus calls; every
@@ -76,6 +81,25 @@ func TestHandleInvokeStatusReportsARealFailure(t *testing.T) {
 
 	require.Equal(t, 200, rec.Code)
 	require.JSONEq(t, `{"id":"conversation-abc.6ba7b810-9dad-11d1-80b4-00c04fd430c8","status":"failed","error":"turn failed: launch_error"}`, rec.Body.String())
+}
+
+// A turn that failed on an unusable model answer is reported in words, not as
+// Temporal's error chain (internal/turnfailure); that chain goes to the log.
+func TestHandleInvokeStatusReportsAnUnusableAnswerReadably(t *testing.T) {
+	cutOff := temporal.NewNonRetryableApplicationError("structured completion (plan_action): cut off", turnfailure.TypeAnswerCutOff, nil)
+	handle := &fakeUpdateHandle{errs: []error{fmt.Errorf("action planner: %w", cutOff)}}
+	s := NewServer(&fakeTemporalClient{handle: handle}, "task-queue", nil)
+
+	rec := invokeStatusRequest(t, s, encodeInvocationID("conversation-abc", "6ba7b810-9dad-11d1-80b4-00c04fd430c8"))
+
+	require.Equal(t, 200, rec.Code)
+	var body struct {
+		Status string `json:"status"`
+		Error  string `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, "failed", body.Status)
+	require.Equal(t, turnfailure.MessageCutOff, body.Error)
 }
 
 // An id naming an update Temporal has never heard of (aged-out workflow, or a

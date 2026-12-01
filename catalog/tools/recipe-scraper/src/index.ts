@@ -3,6 +3,7 @@ import { config } from "./config.js";
 import { extractImage } from "./extractors/image.js";
 import { extractTikTokPhoto } from "./extractors/tiktok-photo.js";
 import { extractVideo } from "./extractors/video.js";
+import { PageUnavailableError, SiteBlockedError } from "./extractors/page-status.js";
 import { extractWeb } from "./extractors/web.js";
 import { hasRecipeContent } from "./has-recipe-content.js";
 import { formatRecipe } from "./llm/format.js";
@@ -20,6 +21,7 @@ const EXIT = {
   blockedUrl: 3,
   extraction: 4,
   formatting: 5,
+  siteBlocked: 6,
   general: 1,
 } as const;
 
@@ -162,6 +164,26 @@ function toPipelineError(err: unknown): {
 } {
   if (err instanceof PipelineError) {
     return { code: err.code, exitCode: err.exitCode, message: err.message };
+  }
+  if (err instanceof SiteBlockedError) {
+    // Worded for the person in the chat: the skill relays it, and pasting
+    // the recipe is what works when a site refuses automated access.
+    return {
+      code: "site_blocked",
+      exitCode: EXIT.siteBlocked,
+      message: clip(
+        `${err.host} blocked automated access to this page (${err.detail}), so the recipe could not be read. ` +
+          `Open the page in a browser and paste the recipe text instead.`,
+        2000,
+      ),
+    };
+  }
+  if (err instanceof PageUnavailableError) {
+    return {
+      code: "extraction",
+      exitCode: EXIT.extraction,
+      message: clip(`The page could not be loaded: ${err.host} answered with HTTP ${err.status}.`, 2000),
+    };
   }
   if (err instanceof UrlGuardError) {
     return {

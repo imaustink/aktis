@@ -7,6 +7,7 @@ import { config } from "../config.js";
 import { assertUrlAllowed } from "../security/url-guard.js";
 import type { SafeUrl } from "../security/url-guard.js";
 import type { Extraction } from "../types.js";
+import { assertPageUsable } from "./page-status.js";
 
 // Apply stealth evasions once at module load.
 chromium.use(StealthPlugin());
@@ -75,10 +76,18 @@ export async function extractWeb(safe: SafeUrl): Promise<Extraction> {
     });
 
     const page = await context.newPage();
-    await page.goto(safe.url.toString(), { waitUntil: "domcontentloaded" });
+    const response = await page.goto(safe.url.toString(), { waitUntil: "domcontentloaded" });
 
     const html = await page.content();
     const pageTitle = await page.title();
+    // A bot check or an HTTP error page is not the page the user linked: say
+    // so, instead of handing it to the formatter as "content".
+    assertPageUsable(safe.url.host, {
+      status: response?.status() ?? null,
+      headers: response?.headers() ?? {},
+      title: pageTitle,
+      html,
+    });
 
     const dom = new JSDOM(html, { url: safe.url.toString() });
     const reader = new Readability(dom.window.document);
