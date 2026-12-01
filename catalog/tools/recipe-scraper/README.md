@@ -207,8 +207,9 @@ parent branch on failure class without parsing output.
 | `0`  | —             | success |
 | `2`  | `usage`       | bad invocation (missing URL) |
 | `3`  | `blocked_url` | SSRF / scheme guard rejected the URL |
-| `4`  | `extraction`  | extractor failed (e.g. yt-dlp error) |
+| `4`  | `extraction`  | extractor failed (e.g. yt-dlp error, or the page answered HTTP 4xx/5xx) |
 | `5`  | `formatting`  | LLM formatting failed |
+| `6`  | `site_blocked` | the site answered with a bot check (e.g. a Cloudflare challenge); the user should paste the recipe |
 | `1`  | `general`     | unexpected error |
 
 ## Configuration
@@ -323,6 +324,7 @@ base).
 | `[TikTok] … Unexpected response from webpage request` | Stale yt-dlp and/or no impersonation support (`curl_cffi`). The image ships the standalone build, which bundles it; rebuild to pull a current yt-dlp. `yt-dlp --list-impersonate-targets` must show Chrome **without** "(unavailable)". |
 | `Invalid response body … Premature close` from the OpenAI SDK | An `openai` SDK version that predates the container's Node runtime (Node 24). Fixed by using `openai@^6`. If you downgrade the SDK, keep it compatible with the base image's Node. |
 | `Executable doesn't exist at …headless_shell` | `playwright` npm version drifted from the Dockerfile base image. Pin them to the same version. |
+| `site_blocked` / exit 6 | The site answered automated clients with a bot check (e.g. Cloudflare's `cf-mitigated: challenge`, HTTP 403). The tool only detects this and does not try to get past it; open the page in a browser and paste the recipe text instead. |
 | Blocked URL / exit 3 | The SSRF guard rejected the URL (non-http(s) scheme or a non-public IP). Expected for internal/metadata targets. |
 
 ## Project layout
