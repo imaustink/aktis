@@ -32,6 +32,8 @@ const state = vi.hoisted(() => ({
   /** Whether the stubbed git reports HEAD on a remote-tracking branch (i.e. pushed). */
   headOnRemote: true,
   discovered: null as null | { repo: string; branch: string; pr: string | null; prUrl: string | null; prCreatedAt: string | null },
+  /** Every call the runner made to settleAfterVerdict (reviewSettle.ts). */
+  settled: [] as { outcome: { verdict?: string }; repo: string | null | undefined; turnStartedAt: number; env: NodeJS.ProcessEnv }[],
 }));
 
 vi.mock("@aktis/agent-runtime", async (orig) => ({
@@ -101,6 +103,12 @@ vi.mock("./identityDelegation.js", async (orig) => ({
   resolveUndelegatedToken: async () => "gh-token",
 }));
 
+vi.mock("./reviewSettle.js", () => ({
+  settleAfterVerdict: async (o: (typeof state.settled)[number]) => {
+    state.settled.push(o);
+  },
+}));
+
 vi.mock("./git.js", async (orig) => ({
   ...(await orig<typeof import("./git.js")>()),
   resolveGitIdentity: async () => ({ name: "t", email: "t@example.com" }),
@@ -136,6 +144,7 @@ describe("index outcome wiring", () => {
     state.goal = null;
     state.outcome = null;
     state.revParseCalls = 0;
+    state.settled = [];
     state.headOnRemote = true;
     state.headBefore = state.headAfter = "aaa";
     state.discovered = {
@@ -243,5 +252,27 @@ describe("index outcome wiring", () => {
     state.modelVerdictArgs = ["ready"];
     const reply = await runMain();
     expect(reply.outcome).toEqual({ madeNewCommits: false, verdict: "ready" });
+  });
+  // A ready review must leave the PR mergeable (reviewSettle.ts): the runner
+  // hands every review's outcome to the settle hook, with the token that
+  // posted the review. Write runs never settle.
+  it("a review hands its outcome, repository and token to the settle hook", async () => {
+    state.readOnly = true;
+    state.modelVerdictArgs = ["ready"];
+    const reply = await runMain();
+    expect(state.settled).toHaveLength(1);
+    expect(state.settled[0]!.outcome).toEqual(reply.outcome);
+    expect(state.settled[0]!.outcome.verdict).toBe("ready");
+    expect(state.settled[0]!.repo).toBe("acme/widgets");
+    expect(typeof state.settled[0]!.turnStartedAt).toBe("number");
+    expect(state.settled[0]!.env.GH_TOKEN).toBe("gh-token");
+  });
+
+  it("a write run never settles reviews", async () => {
+    state.readOnly = false;
+    state.headAfter = "bbb";
+    state.modelVerdictArgs = ["ready"];
+    await runMain();
+    expect(state.settled).toEqual([]);
   });
 });

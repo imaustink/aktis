@@ -34,6 +34,7 @@ import {
 } from "./identityDelegation.js";
 import { GH_READ_TOKEN_ENV, GH_WRITE_TOKEN_ENV, installGhShim } from "./ghShim.js";
 import { clip } from "./security/redact.js";
+import { settleAfterVerdict } from "./reviewSettle.js";
 import { installMountedSkills, listInstalledSkills, splitSkillInvocation } from "./skills.js";
 import { parseAwsProfiles, writeAwsConfig } from "./awsConfig.js";
 import { closingLine, ensureClosingReference, parseClosesIssue } from "./closingRef.js";
@@ -539,17 +540,33 @@ async function handler(session: AgentSession): Promise<AgentReply> {
   // unchanged and must hand off rather than re-review.
   const pushedNewCommits = !readOnly && madeNewCommits && (await isHeadOnRemote(repoDir!, childEnv, session.signal));
 
+  // Runner-observed facts for chained triggers (docs/adr/0052 §2).
+  const turnOutcome = await collectOutcome({
+    discovered,
+    madeNewCommits: pushedNewCommits,
+    report,
+    verdictFile: verdict.verdictFile,
+    coordinateFile: verdict.coordinateFile,
+  });
+  // A `ready` review leaves the PR mergeable: its earlier change requests are
+  // dismissed and its open threads resolved (reviewSettle.ts). The review was
+  // posted with the write credential (`gh pr review` is a shim write rule), so
+  // settle with that one, and with the shim off PATH: it sends GraphQL to the
+  // read token.
+  if (readOnly) {
+    await settleAfterVerdict({
+      outcome: turnOutcome,
+      repo: discovered.repo,
+      turnStartedAt,
+      env: { ...childEnv, PATH: process.env.PATH, GH_TOKEN: writeToken, GITHUB_TOKEN: writeToken },
+      signal: session.signal,
+    });
+  }
+
   return {
     message: `${clip(summary, 1500)}${prLine}${closingNote}`,
     result: encodeSweContinuation(nextMarker),
-    // Runner-observed facts for chained triggers (docs/adr/0052 §2).
-    outcome: await collectOutcome({
-      discovered,
-      madeNewCommits: pushedNewCommits,
-      report,
-      verdictFile: verdict.verdictFile,
-      coordinateFile: verdict.coordinateFile,
-    }),
+    outcome: turnOutcome,
   };
 }
 

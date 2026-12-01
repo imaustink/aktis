@@ -49,6 +49,7 @@ import {
   resolveUndelegatedToken,
 } from "./identityDelegation.js";
 import { clip } from "./security/redact.js";
+import { settleAfterVerdict } from "./reviewSettle.js";
 
 const toolConfig = loadToolConfig();
 
@@ -267,17 +268,31 @@ async function runTurn(ctx: TurnContext, instruction: string, marker: SweMarker 
   // unchanged and must hand off rather than re-review.
   const pushedNewCommits = !ctx.readOnly && madeNewCommits && (await isHeadOnRemote(repoDir!, ctx.childEnv, ctx.signal));
 
+  const turnOutcome = await collectOutcome({
+    discovered,
+    madeNewCommits: pushedNewCommits,
+    report: ctx.report,
+    verdictFile: ctx.verdictFile,
+    coordinateFile: ctx.coordinateFile,
+  });
+  // A `ready` review leaves the PR mergeable: its earlier change requests are
+  // dismissed and its open threads resolved (reviewSettle.ts), with the turn's
+  // own token (opencode has no read/write split and no gh shim).
+  if (ctx.readOnly) {
+    await settleAfterVerdict({
+      outcome: turnOutcome,
+      repo: discovered.repo,
+      turnStartedAt: ctx.turnStartedAt,
+      env: ctx.childEnv,
+      signal: ctx.signal,
+    });
+  }
+
   return {
     reply: `${clip(summary, 1500)}${prLine}${closingNote}`,
     nextMarker,
     succeeded: true,
-    outcome: await collectOutcome({
-      discovered,
-      madeNewCommits: pushedNewCommits,
-      report: ctx.report,
-      verdictFile: ctx.verdictFile,
-      coordinateFile: ctx.coordinateFile,
-    }),
+    outcome: turnOutcome,
   };
 }
 
