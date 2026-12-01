@@ -88,6 +88,34 @@ sandbox would require re-adding `CAP_SYS_ADMIN`, which is a worse trade than
 dropping all capabilities and letting the locked-down container be the boundary
 (the standard approach for throwaway, untrusted-content containers).
 
+### Sandboxed runtime (optional)
+
+A Tool or Agent can run its Job pod under a sandboxed runtime such as gVisor
+or Kata with `spec.runtimeClassName`, or every run can by default through the
+core-controller's `runJob.defaultRuntimeClassName`
+([ADR 0061](adr/0061-runtimeclass-passthrough.md)). Nothing is set by default;
+the RuntimeClass has to exist on the nodes first.
+
+### No Kubernetes API token in a run pod that never calls the API
+
+Every ServiceAccount in `charts/community-components` defaults to
+`automountServiceAccountToken: false`. A run pod handles untrusted input by
+design, and an API token it never uses is an authenticated foothold for
+anything that subverts the container. Two exceptions, both because the token
+is how the component works:
+
+- **kubectl-readonly** is a `kubectl` invocation. It is also the component
+  that can be granted Secrets read cluster-wide (`readSecrets`), so anything
+  that subverts it can use the token directly, bypassing the tool's own
+  allowlist. See [its README](../catalog/tools/kubectl-readonly/README.md).
+- **claude-code-swe-agent** mounts its token only when
+  `claudeCodeSweAgent.clusterRead.enabled` is true, for `kubectl` against the
+  read-only ClusterRole that option creates.
+
+A sandboxed runtime does not address this threat: using a mounted token is an
+authorized API call, not a container escape. A component that genuinely needs
+the API should set `automount: true` and carry a Role scoped to what it needs.
+
 ## 4. Resource & cost exhaustion
 
 Because extraction touches paid APIs and can pull large media:

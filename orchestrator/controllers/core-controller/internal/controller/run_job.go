@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -91,6 +92,36 @@ type runJobParams struct {
 
 	callback       toolv1alpha1.ToolRunCallback
 	timeoutSeconds int32
+
+	// runtimeClassName is the Tool's/Agent's spec.runtimeClassName as
+	// written: nil inherits AGENT_DEFAULT_RUNTIME_CLASS, "" opts out of it.
+	// See resolveRuntimeClassName.
+	runtimeClassName *string
+}
+
+// resolveRuntimeClassName folds a Tool's/Agent's spec.runtimeClassName over
+// the cluster-wide default (AGENT_DEFAULT_RUNTIME_CLASS) into the value
+// corev1.PodSpec.RuntimeClassName wants: an explicit name wins, an explicit
+// "" means the cluster's own runtime, and unset inherits the default. With
+// nothing configured the result is nil, so pods run exactly as before.
+//
+// The name is never validated here. A RuntimeClass that does not exist makes
+// the API server reject the Job's pod (FailedCreate events on the Job), so
+// the run never starts and fails once the Job's activeDeadlineSeconds passes.
+// Checking for the class up front would need cluster-scoped read access the
+// controller does not otherwise hold, and the runtime inventory is the
+// operator's, not this controller's (docs/adr/0061).
+func resolveRuntimeClassName(spec *string) *string {
+	if spec != nil {
+		if *spec == "" {
+			return nil
+		}
+		return ptr.To(*spec)
+	}
+	if d := os.Getenv("AGENT_DEFAULT_RUNTIME_CLASS"); d != "" {
+		return ptr.To(d)
+	}
+	return nil
 }
 
 // buildRunJob builds the hardened one-shot Job every run kind launches
@@ -136,6 +167,18 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 				},
 			},
 		)
+	}
+
+	runtimeClassName := resolveRuntimeClassName(p.runtimeClassName)
+	if runtimeClassName != nil {
+		// Checked here, not left to the API server: a Job whose pod template
+		// fails validation is a Create error the reconciler retries forever,
+		// while an error from this builder fails the run with a clear reason.
+		// The CRD pattern catches a bad spec value; this also catches a bad
+		// AGENT_DEFAULT_RUNTIME_CLASS and a CR stored under an older CRD.
+		if errs := validation.IsDNS1123Subdomain(*runtimeClassName); len(errs) > 0 {
+			return nil, fmt.Errorf("job %s/%s: invalid runtimeClassName %q: %s", p.namespace, p.jobName, *runtimeClassName, strings.Join(errs, "; "))
+		}
 	}
 
 	resources, err := toCoreResourceRequirements(p.resources)
@@ -203,6 +246,7 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 				},
 				Spec: corev1.PodSpec{
 					ServiceAccountName: p.serviceAccountName,
+					RuntimeClassName:   runtimeClassName,
 					RestartPolicy:      corev1.RestartPolicyNever,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: ptr.To(true),
