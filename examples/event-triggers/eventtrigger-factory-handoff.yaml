@@ -53,8 +53,8 @@ spec:
       (body.status == "succeeded" && has(body.outcome.verdict) && body.outcome.verdict == "ready" &&
        has(body.params.phase) && has(body.params.phases) && body.params.phases != "" && body.params.phases != "1" &&
        body.params.phase == body.params.phases) ?
-        "all " + body.params.phases + " phases are done and the last one was judged ready to merge. Every" +
-        " pull request in the stack is now ready for review, and the merge order is on issue #" + body.params.issue :
+        "all " + body.params.phases + " phases are done and the last one was judged ready to merge. Check that" +
+        " every pull request in the stack is ready for review and that the merge order is on issue #" + body.params.issue :
       (body.trigger == "factory-fix" && body.status != "succeeded") ? "the automated fix run did not succeed" :
       body.trigger == "factory-fix" ? "the automated fix run pushed no changes" :
       (body.trigger == "factory-resync" && body.status != "succeeded") ? "the automated conflict resolution did not succeed" :
