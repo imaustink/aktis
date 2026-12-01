@@ -544,6 +544,14 @@ integration-gateway:
 openwebui:
   enabled: true
 
+  # The websocket Redis had no requests (BestEffort: first evicted under
+  # memory pressure). Peak 15Mi over 7 days on the homelab (2026-12-01).
+  websocket:
+    redis:
+      resources:
+        requests: { cpu: 10m, memory: 32Mi }
+        limits: { memory: 128Mi }
+
   # Sourced from a Secret (chart PR #27) instead of plaintext here, so it
   # doesn't land in the Helm release's stored values. NOT a Pocket ID token --
   # Open WebUI has no refresh mechanism of its own (a static API-key field,
@@ -746,6 +754,25 @@ openwebui:
 # actually pointed at it.
 nats:
   enabled: true
+  # NATS, its config reloader and nats-box had no requests (BestEffort: first
+  # evicted under memory pressure). Peaks over 7 days on the homelab
+  # (2026-12-01): nats 20Mi, reloader 5Mi, nats-box 2Mi.
+  container:
+    merge:
+      resources:
+        requests: { cpu: 10m, memory: 32Mi }
+        limits: { memory: 128Mi }
+  reloader:
+    merge:
+      resources:
+        requests: { cpu: 5m, memory: 16Mi }
+        limits: { memory: 48Mi }
+  natsBox:
+    container:
+      merge:
+        resources:
+          requests: { cpu: 5m, memory: 16Mi }
+          limits: { memory: 48Mi }
 
 # Hand-authored SearXNG instance (chart templates/searxng.yaml, not a Helm
 # subchart) backing community-components' web-search Tool. ClusterIP only,

@@ -213,7 +213,10 @@ openwebui:
 searxng:
   enabled: false
   image:
-    tag: latest
+    # Pinned: `latest` brings in whatever upstream built last whenever the
+    # pod is rescheduled. SearXNG tags are date-commit; this one is what
+    # production ran as `latest` on 2026-12-01.
+    tag: 2026.11.29-254cb8159
   # Secret (must already exist) supplying the real secret_key, substituted
   # into settings.yml by an initContainer at pod startup (see searxng.yaml
   # for why SearXNG's own auto-generation doesn't apply here).
