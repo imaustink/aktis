@@ -103,6 +103,10 @@ spec:
             - name: RUN_EVENT_MAX_SEGMENTS
               value: {{ .Values.config.runEventMaxSegments | quote }}
             {{- end }}
+            {{- if .Values.config.checksPollIntervalMs }}
+            - name: GATEWAY_CHECKS_POLL_INTERVAL_MS
+              value: {{ .Values.config.checksPollIntervalMs | quote }}
+            {{- end }}
             - name: TEMPORAL_ADDRESS
               value: {{ required "integration-gateway.temporal.address is required (docs/adr/0057)" .Values.temporal.address | quote }}
             - name: TEMPORAL_NAMESPACE

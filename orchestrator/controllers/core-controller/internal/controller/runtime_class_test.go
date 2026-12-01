@@ -32,7 +32,7 @@ import (
 	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
 )
 
-// The three-state resolution from ADR 0062: unset inherits the cluster
+// The three-state resolution from ADR 0063: unset inherits the cluster
 // default, a name wins over it, and an explicit "" opts out of it.
 func TestResolveRuntimeClassName(t *testing.T) {
 	cases := []struct {
@@ -153,7 +153,7 @@ func TestInvalidRuntimeClassFailsTheBuild(t *testing.T) {
 	})
 }
 
-var _ = Describe("runtimeClassName on Tool and Agent (ADR 0062)", func() {
+var _ = Describe("runtimeClassName on Tool and Agent (ADR 0063)", func() {
 	ctx := context.Background()
 
 	It("keeps an explicit empty string through the API server", func() {

@@ -352,6 +352,50 @@ func TestEventTriggerOnCompleteNewSegmentDecode(t *testing.T) {
 	require.JSONEq(t, `{"emitTo":"runs","newSegment":true}`, string(raw))
 }
 
+// onComplete.waitForChecks decodes from the CR, is echoed as-is, and a
+// timeout outside 1-360 minutes or a missing param makes the trigger invalid.
+func TestEventTriggerOnCompleteWaitForChecks(t *testing.T) {
+	decode := func(waitForChecks map[string]any) *catalog.EventTriggerDescriptor {
+		d, err := catalog.DecodeEventTrigger(triggerCR("factory-checks", map[string]any{
+			"match":      map[string]any{"cel": `kind == "run"`},
+			"params":     map[string]any{"repository": "body.params.repository", "number": "body.outcome.pullRequest.number"},
+			"target":     map[string]any{"none": map[string]any{}},
+			"onComplete": map[string]any{"emitTo": "runs", "waitForChecks": waitForChecks},
+		}, "True"))
+		require.NoError(t, err)
+		return d
+	}
+
+	d := decode(map[string]any{"repositoryParam": "repository", "numberParam": "number", "timeoutMinutes": int64(30)})
+	require.NoError(t, d.Invalid())
+	c := d.Spec.OnComplete.WaitForChecks
+	require.NotNil(t, c)
+	require.Equal(t, "repository", c.RepositoryParam)
+	require.Equal(t, "number", c.NumberParam)
+	require.NotNil(t, c.TimeoutMinutes)
+	require.Equal(t, 30, *c.TimeoutMinutes)
+	raw, err := json.Marshal(d.Spec.OnComplete)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"emitTo":"runs","waitForChecks":{"repositoryParam":"repository","numberParam":"number","timeoutMinutes":30}}`, string(raw))
+
+	// Unset: the gateway's default applies, and nothing is echoed for it.
+	d = decode(map[string]any{"repositoryParam": "repository", "numberParam": "number"})
+	require.NoError(t, d.Invalid())
+	require.Nil(t, d.Spec.OnComplete.WaitForChecks.TimeoutMinutes)
+	raw, err = json.Marshal(d.Spec.OnComplete)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"emitTo":"runs","waitForChecks":{"repositoryParam":"repository","numberParam":"number"}}`, string(raw))
+
+	for _, bound := range []int64{1, 360} {
+		require.NoError(t, decode(map[string]any{"repositoryParam": "repository", "numberParam": "number", "timeoutMinutes": bound}).Invalid())
+	}
+	for _, bad := range []int64{0, -5, 361} {
+		err := decode(map[string]any{"repositoryParam": "repository", "numberParam": "number", "timeoutMinutes": bad}).Invalid()
+		require.ErrorContains(t, err, "timeoutMinutes must be 1-360")
+	}
+	require.ErrorContains(t, decode(map[string]any{"repositoryParam": "repository"}).Invalid(), "repositoryParam and numberParam are required")
+}
+
 // docs/adr/0055 §1: a conflict-kind envelope matches like any other.
 func TestEventTriggerMatchesConflictKind(t *testing.T) {
 	d, err := catalog.DecodeEventTrigger(triggerCR("factory-resync", map[string]any{

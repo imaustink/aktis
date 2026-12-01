@@ -667,6 +667,28 @@ describe("run outcomes and accepted-trigger chaining fields (docs/adr/0052)", ()
     expect(junk.onComplete).toEqual({ emitTo: "runs" });
   });
 
+  it("carries onComplete.waitForChecks, dropping a malformed one, and a bad timeoutMinutes on its own", () => {
+    const parse = (waitForChecks: unknown) =>
+      parseAcceptedTrigger({ name: "t", sessionId: "s", reply: null, onComplete: { emitTo: "runs", waitForChecks } }).onComplete;
+    expect(parse({ repositoryParam: "repository", numberParam: "number", timeoutMinutes: 30 })).toEqual({
+      emitTo: "runs",
+      waitForChecks: { repositoryParam: "repository", numberParam: "number", timeoutMinutes: 30 },
+    });
+    expect(parse({ repositoryParam: "repository", numberParam: "number" })).toEqual({
+      emitTo: "runs",
+      waitForChecks: { repositoryParam: "repository", numberParam: "number" },
+    });
+    for (const timeoutMinutes of [0, 361, 1.5, "30", null]) {
+      expect(parse({ repositoryParam: "repository", numberParam: "number", timeoutMinutes })).toEqual({
+        emitTo: "runs",
+        waitForChecks: { repositoryParam: "repository", numberParam: "number" },
+      });
+    }
+    for (const junk of [{ repositoryParam: "", numberParam: "number" }, { repositoryParam: "repository", numberParam: 3 }, "x", [], true]) {
+      expect(parse(junk)).toEqual({ emitTo: "runs" });
+    }
+  });
+
   it("carries onComplete.newSegment only when it is a real true", () => {
     const parse = (newSegment: unknown) =>
       parseAcceptedTrigger({ name: "t", sessionId: "s", reply: null, onComplete: { emitTo: "runs", newSegment } }).onComplete;

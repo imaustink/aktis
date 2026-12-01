@@ -15,6 +15,7 @@ import {
 import type { SenderClaims } from "../sender-assertion.js";
 import type { SessionPageStore } from "../session-page-store.js";
 import { startSpan, type TraceSpan } from "../telemetry.js";
+import { checksTimeoutMinutes, classifyChecks, type ChecksBody, type ChecksReading } from "./checks.js";
 import {
   actorLogin,
   chainOf,
@@ -452,6 +453,21 @@ export class RunEffects {
       }
     }
 
+    // Bad params publish at once, without `body.checks`: CEL routes on
+    // `has(body.checks)`, never on a state nobody read.
+    let waitForChecks: HoldPlan["waitForChecks"];
+    if (oc.waitForChecks) {
+      const w = oc.waitForChecks;
+      const repoMatch = REPOSITORY.exec(params[w.repositoryParam] ?? "");
+      const number = positiveInt(params[w.numberParam]);
+      if (repoMatch && number) {
+        const pr = { owner: repoMatch[1] as string, repo: repoMatch[2] as string, number };
+        waitForChecks = { pr, timeoutMs: checksTimeoutMinutes(w.timeoutMinutes) * 60 * 1000 };
+      } else {
+        this.o.log(`${tag}: not waiting for checks (waitForChecks params ${w.repositoryParam}/${w.numberParam} are not a repository and number); publishing without body.checks`);
+      }
+    }
+
     let queue: string | undefined;
     if (oc.serialize) {
       const key = params[oc.serialize.keyParam];
@@ -459,12 +475,18 @@ export class RunEffects {
       else this.o.log(`${tag}: not serializing (param ${oc.serialize.keyParam} is empty)`);
     }
 
-    if (waitFor || queue) {
-      this.o.log(`${tag}: held${waitFor ? ` until ${refKey(waitFor)} is closed` : ""}${waitFor && queue ? " and" : ""}${queue ? ` until queue ${queue} is free` : ""}`);
+    if (waitFor || waitForChecks || queue) {
+      const holds = [
+        ...(waitFor ? [`until ${refKey(waitFor)} is closed`] : []),
+        ...(waitForChecks ? [`until the checks on ${refKey(waitForChecks.pr)} finish (at most ${waitForChecks.timeoutMs / 60000} minutes)`] : []),
+        ...(queue ? [`until queue ${queue} is free`] : []),
+      ];
+      this.o.log(`${tag}: held ${holds.join(" and ")}`);
     }
     return {
       ...(waitFor ? { waitFor, blocked: true } : {}),
       ...(waitFor && parkedOn ? { parkedOn } : {}),
+      ...(waitForChecks ? { waitForChecks } : {}),
       ...(queue ? { queue } : {}),
     };
   }
@@ -499,6 +521,21 @@ export class RunEffects {
     }
   }
 
+  /**
+   * `onComplete.waitForChecks`: the PR re-read (a push mid-hold moves its
+   * head) and the check runs and commit statuses on its head, classified.
+   * "closed" when it is closed, merged or gone. Throws when GitHub can't be
+   * read -- the activity retries; it is never read as a state.
+   */
+  async readChecks(pr: IssueRef): Promise<ChecksReading> {
+    const gh = this.o.githubReplyClient;
+    const pull = await gh.getPullRequest(pr.owner, pr.repo, pr.number);
+    if (!pull || pull.state !== "open") return { state: "closed", headSha: pull?.headSha ?? "", failing: [], pending: [] };
+    if (!/^[0-9a-f]{7,64}$/i.test(pull.headSha)) throw new Error(`pull request ${refKey(pr)} has no readable head commit (${JSON.stringify(pull.headSha)})`);
+    const { checkRuns, statuses } = await gh.getCommitChecks(pr.owner, pr.repo, pull.headSha);
+    return { headSha: pull.headSha, ...classifyChecks(checkRuns, statuses) };
+  }
+
   /** Best-effort notice on the held run's issue that its follow-up will never be published. */
   async commentChainDropped(completed: CompletedRun, parkedOn: IssueRef | undefined): Promise<void> {
     const gh = this.replyTarget(completed.trigger);
@@ -528,7 +565,7 @@ export class RunEffects {
    *  - the target must be a run source, and the chain must have a human
    *    origin at all (a run event never carries a bot or a made-up sender).
    */
-  async emitRunEvent(completed: CompletedRun, opts: { resetDepth?: boolean; holdsQueue?: QueueHold } = {}): Promise<EmitRunEventResult> {
+  async emitRunEvent(completed: CompletedRun, opts: { resetDepth?: boolean; holdsQueue?: QueueHold; checks?: ChecksBody } = {}): Promise<EmitRunEventResult> {
     const { envelope, sender, trigger, finished, traceparent } = completed;
     const emitTo = trigger.onComplete!.emitTo;
     const tag = `run event ${trigger.name || "trigger"} -> ${emitTo}`;
@@ -615,6 +652,8 @@ export class RunEffects {
         outcome: (finished.outcome ?? {}) as JsonValue,
         chain: next as unknown as JsonValue,
         ...(inFlight ? { inFlight } : {}),
+        // Only a `waitForChecks` hold that ran sets it (docs/event-triggers.md §10).
+        ...(opts.checks ? { checks: opts.checks as unknown as JsonValue } : {}),
       },
     };
     // Its own span, in the finished run's trace, so a chain reads as one trace.

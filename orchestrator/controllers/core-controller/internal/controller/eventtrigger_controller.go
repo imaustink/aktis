@@ -284,6 +284,9 @@ func onCompleteParamError(spec corev1alpha1.EventTriggerSpec) (string, bool) {
 	if w := oc.WaitUntilClosed; w != nil {
 		refs = append(refs, [2]string{"waitUntilClosed.repositoryParam", w.RepositoryParam}, [2]string{"waitUntilClosed.numberParam", w.NumberParam})
 	}
+	if c := oc.WaitForChecks; c != nil {
+		refs = append(refs, [2]string{"waitForChecks.repositoryParam", c.RepositoryParam}, [2]string{"waitForChecks.numberParam", c.NumberParam})
+	}
 	if q := oc.Serialize; q != nil {
 		refs = append(refs, [2]string{"serialize.keyParam", q.KeyParam})
 	}

@@ -93,7 +93,7 @@ dropping all capabilities and letting the locked-down container be the boundary
 A Tool or Agent can run its Job pod under a sandboxed runtime such as gVisor
 or Kata with `spec.runtimeClassName`, or every run can by default through the
 core-controller's `runJob.defaultRuntimeClassName`
-([ADR 0062](adr/0062-runtimeclass-passthrough.md)). Nothing is set by default;
+([ADR 0063](adr/0063-runtimeclass-passthrough.md)). Nothing is set by default;
 the RuntimeClass has to exist on the nodes first.
 
 ### No Kubernetes API token in a run pod that never calls the API

@@ -112,6 +112,10 @@ config:
   # this cap is dropped and commented like a hop past runEventMaxDepth.
   # Unset -> the gateway's default (8). No trigger config can raise it.
   # runEventMaxSegments: 8
+  # How often a completion held by onComplete.waitForChecks re-reads its PR's
+  # check runs and commit statuses from GitHub, in ms
+  # (GATEWAY_CHECKS_POLL_INTERVAL_MS). Unset -> the gateway's default (60000).
+  # checksPollIntervalMs: 60000
 
 # docs/adr/0057: every accepted event's run -- ack, poll, result, label
 # removal, its completion event, and the factory's held events, serialize

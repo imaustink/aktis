@@ -111,7 +111,7 @@ type runJobParams struct {
 // fails once the Job's activeDeadlineSeconds passes.
 // Checking for the class up front would need cluster-scoped read access the
 // controller does not otherwise hold, and the runtime inventory is the
-// operator's, not this controller's (docs/adr/0062).
+// operator's, not this controller's (docs/adr/0063).
 func resolveRuntimeClassName(spec *string) *string {
 	if spec != nil {
 		if *spec == "" {
