@@ -154,8 +154,9 @@ machinery; the factory itself is just EventTrigger CRs.
   itself** made that assignment.
 - **Loop bounds:**
   - per trigger, in CEL:
-    - at most 2 fixes (so 3 reviews) per phase, which scales with
-      `counts["factory-phase"]`;
+    - at most 2 fixes (so 3 reviews) per phase, counted from the
+      `fixBase` / `reviewBase` params `factory-phase` records when the phase
+      starts;
     - at most 4 `factory-phase` runs (5 phases);
     - at most 5 waits;
   - globally in the gateway:
@@ -396,7 +397,7 @@ Every trigger lives in `examples/event-triggers/eventtrigger-<name>.yaml`.
 | `github-pr-review` | github | `ai-review` labeled on any PR | agent, `readOnly` | ack; removes label (the review is the output) | yes |
 | `factory-review` | runs | a triage/phase/pr-triage/fix/resync run succeeded with a PR; fix/resync must have pushed; < 3 reviews per phase | agent, `readOnly` | ack; adds + later removes `ai-review` | yes |
 | `factory-fix` | runs | review verdict `changes-requested`, < 2 fixes per phase, and (for `github-pr-review`) a same-repo branch | agent | ack + result; adds + later removes `ai-triage` | yes |
-| `factory-handoff` | runs | every review outcome neither `factory-fix` nor `factory-phase` takes, every fix/resync that failed or pushed nothing, and every phase run that failed or opened no PR | `none` | ack with the reason; **assigns the PR (or, for a failed phase, the issue) to `sender.login`** | no (end of chain) |
+| `factory-handoff` | runs | every review outcome neither `factory-fix` nor `factory-phase` takes, every fix/resync that failed or pushed nothing, and every phase run that failed, opened no PR, or ended on the PR it stacks on | `none` | ack with the reason; **assigns the PR (or, for a failed phase, the issue) to `sender.login`** | no (end of chain) |
 | `factory-resync` | pr-conflicts | conflict event | agent (merge base in, never force-push) | ack + result; adds + later removes `ai-triage` | yes |
 
 Every agent hop uses `sessionKey: github:<repo>#<number>` on the PR, so
@@ -432,7 +433,8 @@ obvious:
 
    `factory-review`'s `< 3` per phase is a backstop.
 4. **Phase params travel through the loop.** `factory-review` and
-   `factory-fix` copy `issue`, `phase`, `phases` and `stack` from the run
+   `factory-fix` copy `issue`, `phase`, `phases`, `stack`, `fixBase` and
+   `reviewBase` from the run
    before them. A trigger added to that loop must copy them too, or a phased
    PR falls out of its stack.
 5. **`body.params` values are strings.** Compare with
@@ -510,7 +512,7 @@ If a step never comes, use the next section.
 
 | What | Where | Default |
 | --- | --- | --- |
-| Fix rounds per phase | `factory-fix` + `factory-handoff` CEL: `counts["factory-fix"] < 2 * (1 + counts["factory-phase"])` | 2 (so 3 reviews) |
+| Fix rounds per phase | `factory-fix` + `factory-handoff` CEL: `counts["factory-fix"] - fixBase < 2` | 2 (so 3 reviews) |
 | Phases per issue | the agents' `MAX_PLAN_PHASES`, and `factory-phase` + `factory-handoff` CEL: `counts["factory-phase"] < 4` | 5 |
 | Phase restarts of the hop cap | `integration-gateway.config.runEventMaxSegments` | 8 |
 | Waits per issue | `factory-park` + `factory-triage` CEL: `counts["factory-park"] < 5` | 5 |

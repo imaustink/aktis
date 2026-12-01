@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -327,6 +329,7 @@ func TestFactoryPhasedRouting(t *testing.T) {
 		require.Equal(t, routed{trigger: "factory-phase", params: map[string]string{
 			"repository": "acme/widgets", "number": "7", "issue": "7", "phase": "2", "phases": "3",
 			"stackOn": "12", "stack": "12", "closesIssue": "", "draft": "true",
+			"fixBase": "0", "reviewBase": "1",
 		}}, got)
 	})
 
@@ -370,13 +373,14 @@ func TestFactoryPhasedRouting(t *testing.T) {
 
 	t.Run("each phase gets its own fixes", func(t *testing.T) {
 		// Phase 2, after phase 1 used both of its fixes: still fixable.
-		got := route(t, triggers, runEvent(t, "factory-review", changes, "", map[string]int{"factory-phase": 1, "factory-fix": 2, "factory-review": 4}, reviewed("13", "2", "3", "12")))
+		phase2 := with(reviewed("13", "2", "3", "12"), "fixBase", "2", "reviewBase", "3")
+		got := route(t, triggers, runEvent(t, "factory-review", changes, "", map[string]int{"factory-phase": 1, "factory-fix": 2, "factory-review": 4}, phase2))
 		require.Equal(t, "factory-fix", got.trigger)
 		require.Equal(t, "2", got.params["phase"])
 		require.Equal(t, "12", got.params["stack"])
 		require.Equal(t, "true", got.params["draft"])
 		// Out of fixes in phase 2: handed off, and the later phases don't start.
-		got = route(t, triggers, runEvent(t, "factory-review", changes, "", map[string]int{"factory-phase": 1, "factory-fix": 4}, reviewed("13", "2", "3", "12")))
+		got = route(t, triggers, runEvent(t, "factory-review", changes, "", map[string]int{"factory-phase": 1, "factory-fix": 4, "factory-review": 6}, phase2))
 		require.Equal(t, "factory-handoff", got.trigger)
 		require.Contains(t, got.params["reason"], "phase 2 of 3 reached the limit of 3 automated review rounds")
 	})
@@ -392,7 +396,7 @@ func TestFactoryPhasedRouting(t *testing.T) {
 	})
 
 	t.Run("a fix on a phase is re-reviewed with its phase", func(t *testing.T) {
-		fixed := with(reviewed("13", "2", "3", "12"), "draft", "true")
+		fixed := with(reviewed("13", "2", "3", "12"), "draft", "true", "fixBase", "1", "reviewBase", "3")
 		got := route(t, triggers, runEvent(t, "factory-fix", map[string]any{"madeNewCommits": true}, "", map[string]int{"factory-phase": 1, "factory-review": 4}, fixed))
 		require.Equal(t, "factory-review", got.trigger)
 		require.Equal(t, "2", got.params["phase"])
@@ -411,6 +415,97 @@ func TestFactoryPhasedRouting(t *testing.T) {
 			require.Equal(t, "factory-handoff", got.trigger)
 		})
 	}
+
+	t.Run("a phase doesn't inherit an earlier phase's unused fixes", func(t *testing.T) {
+		// Phases 1 and 2 were each ready on their first review, so phase 3
+		// starts after 0 fixes and 2 reviews: it still gets only 2 fixes.
+		phase3 := with(reviewed("14", "3", "3", "12,13"), "fixBase", "0", "reviewBase", "2")
+		got := route(t, triggers, runEvent(t, "factory-review", changes, "", map[string]int{"factory-phase": 2, "factory-fix": 1, "factory-review": 4}, phase3))
+		require.Equal(t, "factory-fix", got.trigger)
+		require.Equal(t, "0", got.params["fixBase"])
+		require.Equal(t, "2", got.params["reviewBase"])
+		got = route(t, triggers, runEvent(t, "factory-review", changes, "", map[string]int{"factory-phase": 2, "factory-fix": 2, "factory-review": 5}, phase3))
+		require.Equal(t, "factory-handoff", got.trigger)
+		require.Contains(t, got.params["reason"], "phase 3 of 3 reached the limit of 3 automated review rounds")
+	})
+
+	t.Run("a phase run that ends on the PR it stacks on is handed off, not reviewed", func(t *testing.T) {
+		phased := map[string]string{"repository": "acme/widgets", "number": "7", "issue": "7", "phase": "2", "phases": "3",
+			"stackOn": "12", "stack": "12", "closesIssue": "", "draft": "true", "fixBase": "0", "reviewBase": "1"}
+		got := route(t, triggers, runEvent(t, "factory-phase",
+			map[string]any{"pullRequest": map[string]any{"number": 12, "url": "u"}, "madeNewCommits": true}, "", map[string]int{"factory-phase": 1}, phased))
+		require.Equal(t, "factory-handoff", got.trigger)
+		require.Equal(t, "7", got.params["number"])
+		require.Contains(t, got.params["reason"], "phase 2 of 3 ended on #12, the previous phase's pull request")
+	})
+
+	// Drive whole chains through the routing, building each completion the
+	// way the gateway does (counts include the finished run; factory-phase's
+	// newSegment restarts the depth at 1), and check that every loop ends in
+	// factory-handoff -- never at RUN_EVENT_MAX_DEPTH (12 by default), which
+	// drops the chain with no owner.
+	const maxDepth = 12
+	simulate := func(t *testing.T, fixesBeforeReady map[string]int) (last routed, perPhase map[string]map[string]int, deepest int) {
+		t.Helper()
+		counts := map[string]int{"factory-intake": 1, "factory-plan": 1, "factory-triage": 1, "factory-review": 1}
+		params := reviewed("12", "1", fmt.Sprint(len(fixesBeforeReady)), "")
+		trigger, depth, nextPR := "factory-review", 4, 13
+		perPhase = map[string]map[string]int{"1": {"factory-review": 1}}
+		verdict := func(phase string) map[string]any {
+			if perPhase[phase]["factory-fix"] < fixesBeforeReady[phase] {
+				return changes
+			}
+			return ready
+		}
+		outcome := verdict("1")
+		for range 100 {
+			got := route(t, triggers, runEvent(t, trigger, outcome, "", counts, params))
+			require.NotEqual(t, "ignored", got.trigger, "a %s completion went nowhere", trigger)
+			counts = maps.Clone(counts)
+			counts[got.trigger]++
+			if got.trigger == "factory-phase" {
+				depth = 1
+			} else {
+				depth++
+			}
+			deepest = max(deepest, depth)
+			if got.trigger == "factory-handoff" {
+				return got, perPhase, deepest
+			}
+			trigger, params = got.trigger, got.params
+			if perPhase[params["phase"]] == nil {
+				perPhase[params["phase"]] = map[string]int{}
+			}
+			perPhase[params["phase"]][trigger]++
+			switch trigger {
+			case "factory-phase":
+				outcome = map[string]any{"pullRequest": map[string]any{"number": nextPR, "url": "u"}, "madeNewCommits": true}
+				nextPR++
+			case "factory-fix":
+				outcome = map[string]any{"madeNewCommits": true}
+			case "factory-review":
+				outcome = verdict(params["phase"])
+			}
+		}
+		t.Fatal("the chain never handed off")
+		return
+	}
+
+	t.Run("phase 3 still hands off after its own 2 fixes when phases 1 and 2 were ready at once", func(t *testing.T) {
+		last, perPhase, deepest := simulate(t, map[string]int{"1": 0, "2": 0, "3": 99})
+		require.Contains(t, last.params["reason"], "phase 3 of 3 reached the limit of 3 automated review rounds")
+		require.Equal(t, map[string]int{"factory-phase": 1, "factory-review": 3, "factory-fix": 2}, perPhase["3"])
+		require.LessOrEqual(t, deepest, maxDepth)
+	})
+
+	t.Run("every phase segment stays inside the depth cap, even when each phase uses its whole budget", func(t *testing.T) {
+		last, perPhase, deepest := simulate(t, map[string]int{"1": 2, "2": 2, "3": 2, "4": 2, "5": 2})
+		require.Contains(t, last.params["reason"], "all 5 phases are done")
+		for _, k := range []string{"2", "3", "4", "5"} {
+			require.Equal(t, map[string]int{"factory-phase": 1, "factory-review": 3, "factory-fix": 2}, perPhase[k], "phase %s", k)
+		}
+		require.LessOrEqual(t, deepest, maxDepth)
+	})
 
 	t.Run("no more than 5 phases run, whatever the params say", func(t *testing.T) {
 		got := route(t, triggers, runEvent(t, "factory-review", ready, "", map[string]int{"factory-phase": 4}, reviewed("16", "4", "5", "12,13,14")))

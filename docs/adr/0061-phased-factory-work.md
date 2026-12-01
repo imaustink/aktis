@@ -63,6 +63,7 @@ facts travel as run params:
 | `phase`, `phases` | this phase (1-based) and the planned total |
 | `stack` | the earlier phases' PR numbers, bottom first |
 | `stackOn` | the PR this phase branches from |
+| `fixBase`, `reviewBase` | the chain's fix and review counts when this phase started (§4) |
 | `closesIssue` | the issue number on the **last** phase only; empty otherwise |
 | `draft` | `"true"` on every phase but the last |
 
@@ -99,17 +100,27 @@ merged phase branch and never reaches the default branch.
 review completion goes to `factory-fix` (changes requested, under the cap),
 `factory-phase` (ready, not the last phase, under the phase cap) or
 `factory-handoff` (everything else). Handoff also takes a `factory-phase` run
-that failed or opened no PR, on the issue, with the reason that the earlier
-phases' PRs are still drafts.
+that failed, opened no PR, or ended on `#stackOn` itself (it committed onto
+the previous phase's branch instead of opening its own PR), on the issue,
+with the reason that the earlier phases' PRs are still drafts;
+`factory-review` doesn't review that last case. A phase's session key
+includes `stackOn`, so re-labelling the issue doesn't resume the previous
+stack's phase sessions.
 
 ### 4. Loop bounds per phase
 
 A stacked chain is legitimately longer than 0052's bounds allow, so:
-- **Per-trigger caps scale with the phases started.** With `p =
-  counts["factory-phase"]`, `factory-fix`/`factory-handoff` allow `2 × (1 +
-  p)` fixes and `factory-review` allows `3 × (1 + p)` reviews. So each phase
-  gets the budget one issue used to get. A phase can inherit an earlier
-  phase's unused fixes; the total stays bounded.
+- **Per-trigger caps apply per phase.** `factory-phase` records the chain's
+  `counts["factory-fix"]` and `counts["factory-review"]` when the phase
+  starts, as the params `fixBase` and `reviewBase`, and `factory-review` /
+  `factory-fix` carry them. `factory-fix`/`factory-handoff` allow
+  `counts["factory-fix"] - fixBase < 2` and `factory-review` allows
+  `counts["factory-review"] - reviewBase < 3` (phase 1 has no base, so 0).
+  So each phase gets exactly the budget one issue used to get, never an
+  earlier phase's unused rounds. A phase segment is then at most 7 hops deep
+  (phase run, 3 reviews, 2 fixes, handoff), well inside
+  `RUN_EVENT_MAX_DEPTH`, so the caps, not the depth cap, end every loop and
+  the stack always gets a handoff.
 - **At most 4 `factory-phase` runs per chain** (5 phases), in CEL, on top of
   the planner's own 1–5 limit.
 - **A new gateway primitive, `onComplete.newSegment`.** It restarts the chain's

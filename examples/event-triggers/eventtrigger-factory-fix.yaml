@@ -26,7 +26,7 @@ spec:
       source == "runs" && kind == "run" &&
       body.trigger in ["factory-review", "github-pr-review"] &&
       has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
-      (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] < 2 * (1 + ("factory-phase" in body.chain.counts ? body.chain.counts["factory-phase"] : 0))) &&
+      (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] - (has(body.params.fixBase) && body.params.fixBase.matches('^[0-9]+$') ? int(body.params.fixBase) : 0) < 2) &&
       (body.trigger != "github-pr-review" ||
        (has(body.params.headRepository) && body.params.headRepository == body.params.repository))
   params:
@@ -38,6 +38,8 @@ spec:
     phase: 'has(body.params.phase) ? body.params.phase : ""'
     phases: 'has(body.params.phases) ? body.params.phases : ""'
     stack: 'has(body.params.stack) ? body.params.stack : ""'
+    fixBase: 'has(body.params.fixBase) ? body.params.fixBase : ""'
+    reviewBase: 'has(body.params.reviewBase) ? body.params.reviewBase : ""'
     draft: >-
       has(body.params.phase) && has(body.params.phases) && body.params.phase != "" &&
       body.params.phase != body.params.phases ? "true" : "false"

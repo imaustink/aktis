@@ -1295,6 +1295,12 @@ extraManifests:
         phases: body.params.phases
         # The phase-k PR that was just reviewed; this phase branches from it.
         stackOn: body.params.number
+        # The chain's fix and review counts when this phase starts. factory-fix,
+        # factory-review and factory-handoff cap each phase's own rounds against
+        # them (2 fixes, 3 reviews), so a phase never inherits an earlier one's
+        # unused budget and every phase segment ends well inside RUN_EVENT_MAX_DEPTH.
+        fixBase: 'string("factory-fix" in body.chain.counts ? body.chain.counts["factory-fix"] : 0)'
+        reviewBase: 'string("factory-review" in body.chain.counts ? body.chain.counts["factory-review"] : 0)'
         stack: >-
           body.params.stack == "" ? body.params.number : body.params.stack + "," + body.params.number
         closesIssue: >-
@@ -1303,7 +1309,7 @@ extraManifests:
           string(int(body.params.phase) + 1) == body.params.phases ? "false" : "true"
       # Its own session per phase: continuing phase k's session would resume on
       # phase k's branch and PR instead of starting a new one on top of it.
-      sessionKey: "github:{{`{{repository}}`}}#{{`{{number}}`}}:phase-{{`{{phase}}`}}"
+      sessionKey: "github:{{`{{repository}}`}}#{{`{{number}}`}}:phase-{{`{{phase}}`}}-on-{{`{{stackOn}}`}}"
       target:
         agentRef: "claude-code-swe-agent"
         promptTemplate: |
@@ -1733,7 +1739,9 @@ extraManifests:
           body.status == "succeeded" &&
           (has(body.outcome.pullRequest) || body.trigger in ["github-pr-triage", "factory-fix", "factory-resync"]) &&
           (!(body.trigger in ["factory-fix", "factory-resync"]) || (has(body.outcome.madeNewCommits) && body.outcome.madeNewCommits)) &&
-          (!("factory-review" in body.chain.counts) || body.chain.counts["factory-review"] < 3 * (1 + ("factory-phase" in body.chain.counts ? body.chain.counts["factory-phase"] : 0)))
+          !(body.trigger == "factory-phase" && has(body.outcome.pullRequest) && has(body.params.stackOn) &&
+            string(body.outcome.pullRequest.number) == body.params.stackOn) &&
+          (!("factory-review" in body.chain.counts) || body.chain.counts["factory-review"] - (has(body.params.reviewBase) && body.params.reviewBase.matches('^[0-9]+$') ? int(body.params.reviewBase) : 0) < 3)
       params:
         repository: body.params.repository
         # The PR the run ended on; a run that was already on the PR
@@ -1748,6 +1756,8 @@ extraManifests:
         phase: 'has(body.params.phase) ? body.params.phase : ""'
         phases: 'has(body.params.phases) ? body.params.phases : ""'
         stack: 'has(body.params.stack) ? body.params.stack : ""'
+        fixBase: 'has(body.params.fixBase) ? body.params.fixBase : ""'
+        reviewBase: 'has(body.params.reviewBase) ? body.params.reviewBase : ""'
         phaseNote: >-
           has(body.params.phase) && has(body.params.phases) && has(body.params.issue) &&
           body.params.phases != "" && body.params.phases != "1" ?
@@ -1901,7 +1911,7 @@ extraManifests:
           source == "runs" && kind == "run" &&
           body.trigger in ["factory-review", "github-pr-review"] &&
           has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
-          (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] < 2 * (1 + ("factory-phase" in body.chain.counts ? body.chain.counts["factory-phase"] : 0))) &&
+          (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] - (has(body.params.fixBase) && body.params.fixBase.matches('^[0-9]+$') ? int(body.params.fixBase) : 0) < 2) &&
           (body.trigger != "github-pr-review" ||
            (has(body.params.headRepository) && body.params.headRepository == body.params.repository))
       params:
@@ -1913,6 +1923,8 @@ extraManifests:
         phase: 'has(body.params.phase) ? body.params.phase : ""'
         phases: 'has(body.params.phases) ? body.params.phases : ""'
         stack: 'has(body.params.stack) ? body.params.stack : ""'
+        fixBase: 'has(body.params.fixBase) ? body.params.fixBase : ""'
+        reviewBase: 'has(body.params.reviewBase) ? body.params.reviewBase : ""'
         draft: >-
           has(body.params.phase) && has(body.params.phases) && body.params.phase != "" &&
           body.params.phase != body.params.phases ? "true" : "false"
@@ -2004,7 +2016,7 @@ extraManifests:
           source == "runs" && kind == "run" &&
           ((body.trigger in ["factory-review", "github-pr-review"] &&
             !(has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
-              (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] < 2 * (1 + ("factory-phase" in body.chain.counts ? body.chain.counts["factory-phase"] : 0))) &&
+              (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] - (has(body.params.fixBase) && body.params.fixBase.matches('^[0-9]+$') ? int(body.params.fixBase) : 0) < 2) &&
               (body.trigger != "github-pr-review" ||
                (has(body.params.headRepository) && body.params.headRepository == body.params.repository))) &&
             !(body.trigger == "factory-review" && body.status == "succeeded" &&
@@ -2017,12 +2029,17 @@ extraManifests:
            (body.trigger in ["factory-fix", "factory-resync"] &&
             (body.status != "succeeded" || !(has(body.outcome.madeNewCommits) && body.outcome.madeNewCommits))) ||
            (body.trigger == "factory-phase" &&
-            (body.status != "succeeded" || !has(body.outcome.pullRequest))))
+            (body.status != "succeeded" || !has(body.outcome.pullRequest) ||
+             (has(body.params.stackOn) && string(body.outcome.pullRequest.number) == body.params.stackOn))))
       params:
         repository: body.params.repository
         number: body.params.number
         assignee: sender.login
         reason: >-
+          (body.trigger == "factory-phase" && body.status == "succeeded" && has(body.outcome.pullRequest)) ?
+            "phase " + body.params.phase + " of " + body.params.phases + " ended on #" + body.params.stackOn + ", the previous" +
+            " phase's pull request, instead of opening its own, so the rest of the plan needs a human (the earlier" +
+            " phases' pull requests are still drafts)" :
           body.trigger == "factory-phase" ?
             "phase " + body.params.phase + " of " + body.params.phases + " did not open a pull request, so the rest of" +
             " the plan needs a human (the earlier phases' pull requests are still drafts)" :

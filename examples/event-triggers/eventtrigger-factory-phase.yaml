@@ -20,9 +20,19 @@
 #
 # `onComplete.newSegment`: each phase gets its own hop budget. The depth
 # restarts at 1 here, and the gateway's own segment cap (RUN_EVENT_MAX_SEGMENTS)
-# bounds how many times. The fix/review caps in factory-fix, factory-handoff
-# and factory-review scale with the number of phases started, so each phase
-# gets 2 fixes and 3 reviews. At most 4 phase runs (5 phases) per chain.
+# bounds how many times. `fixBase` / `reviewBase` record the chain's fix and
+# review counts when the phase starts; factory-fix, factory-handoff and
+# factory-review cap the phase's own rounds against them, so each phase gets
+# exactly 2 fixes and 3 reviews, never an earlier phase's unused budget, and a
+# phase segment is at most 7 hops deep. At most 4 phase runs (5 phases) per
+# chain.
+#
+# A phase run that ends on #stackOn itself (it committed onto phase k's branch
+# instead of opening its own PR) is not reviewed: factory-handoff takes it.
+#
+# The session key includes stackOn, so re-labelling the issue (a new plan and
+# a new phase-1 PR) starts each phase fresh instead of resuming the previous
+# stack's session.
 apiVersion: core.aktis.ai/v1alpha1
 kind: EventTrigger
 metadata:
@@ -48,6 +58,12 @@ spec:
     phases: body.params.phases
     # The phase-k PR that was just reviewed; this phase branches from it.
     stackOn: body.params.number
+    # The chain's fix and review counts when this phase starts. factory-fix,
+    # factory-review and factory-handoff cap each phase's own rounds against
+    # them (2 fixes, 3 reviews), so a phase never inherits an earlier one's
+    # unused budget and every phase segment ends well inside RUN_EVENT_MAX_DEPTH.
+    fixBase: 'string("factory-fix" in body.chain.counts ? body.chain.counts["factory-fix"] : 0)'
+    reviewBase: 'string("factory-review" in body.chain.counts ? body.chain.counts["factory-review"] : 0)'
     stack: >-
       body.params.stack == "" ? body.params.number : body.params.stack + "," + body.params.number
     closesIssue: >-
@@ -56,7 +72,7 @@ spec:
       string(int(body.params.phase) + 1) == body.params.phases ? "false" : "true"
   # Its own session per phase: continuing phase k's session would resume on
   # phase k's branch and PR instead of starting a new one on top of it.
-  sessionKey: "github:{{repository}}#{{number}}:phase-{{phase}}"
+  sessionKey: "github:{{repository}}#{{number}}:phase-{{phase}}-on-{{stackOn}}"
   target:
     agentRef: "opencode-swe-agent"
     promptTemplate: |

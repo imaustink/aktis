@@ -488,7 +488,8 @@ bot-drop guard (§1) is untouched.
   take `chain.segments` past it is dropped, logged and commented on the same
   way ("it exceeded N phases"). No trigger config can exceed it. `counts` are
   kept across segments, so per-trigger caps that should apply per phase need
-  their own bookkeeping (or a bound that scales with the segment count).
+  their own bookkeeping: the factory records the counts at the start of each
+  phase as params and caps against the difference.
 
 **Durability.** A run survives a rollout of the gateway or the orchestrator.
 Each accepted event's run is a Temporal workflow (`eventRun`, docs/adr/0057)
