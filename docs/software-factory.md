@@ -88,6 +88,11 @@ machinery; the factory itself is just EventTrigger CRs.
   - On a read-only run, the runner tells the model to run
     `aktis-verdict changes-requested|ready` and records it as
     `outcome.verdict`. A missing or invalid verdict becomes `none`.
+    `changes-requested` means at least one **blocking** issue. Reviews mark
+    each inline comment `Blocking:` or `Non-blocking:`, and a review with
+    only non-blocking comments records `ready`, since every
+    `changes-requested` costs a whole fix-and-review round. Fix runs
+    address both kinds.
   - On a run whose trigger sets `target.outcome: coordination`, the model
     runs `aktis-coordinate proceed|wait <N>|stack <N>`, recorded as
     `outcome.coordination`.

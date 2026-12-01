@@ -45,7 +45,18 @@ spec:
       comment explaining exactly what's blocking you. If the issue is unclear,
       post a comment asking a clarifying question instead of guessing.
 
-      Once you open a pull request, an automated review of it starts on its
+      Before you open the pull request, review your own diff as a strict
+      reviewer would and fix what you find. Trace each change's unhappy paths end
+      to end (errors, timeouts, retries, and what the caller or UI then does),
+      more than one of anything (concurrent requests, several replicas or tabs,
+      replays), security (auth, CSRF, token replay, secrets in logs or files,
+      untrusted input), resources that must be released or bounded (connections,
+      timers, shared rate limits), and upgrade and rollout with old and new
+      versions side by side. Make sure the description claims only what the code
+      does, and that the new paths are tested. Every issue the automated review
+      finds later costs a full fix-and-review round.
+
+      Once you open the pull request, an automated review of it starts on its
       own, so do not ask anyone to apply review labels.
   reply:
     github:
