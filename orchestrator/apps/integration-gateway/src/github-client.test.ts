@@ -60,6 +60,18 @@ describe("GithubReplyClient conflict-sweep reads (docs/adr/0055)", () => {
     expect(await client.getPullRequest("acme", "widgets", 13)).toBeUndefined();
   });
 
+  it("listOpenWork: open PRs, and open issues with any of the labels (not the PRs the issues endpoint also lists)", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes("/pulls?")) return json(200, [{ number: 12 }, { number: 14 }]);
+      if (url.includes("labels=ai-triage")) return json(200, [{ number: 9 }, { number: 12, pull_request: {} }, { number: 7 }]);
+      if (url.includes("labels=ai-waiting")) return json(200, [{ number: 3 }, { number: 9 }]);
+      return json(500, {});
+    });
+    const client = new GithubReplyClient({ ...baseConfig, fetchImpl });
+    expect(await client.listOpenWork("acme", "widgets", ["ai-triage", "ai-waiting"])).toEqual({ pullRequests: [12, 14], issues: [3, 7, 9] });
+    expect(String(fetchImpl.mock.calls[0]?.[0])).toContain("/repos/acme/widgets/pulls?state=open&per_page=100");
+  });
+
   it("getIssueState: open / closed / missing, and throws on other failures", async () => {
     const fetchImpl = vi
       .fn()

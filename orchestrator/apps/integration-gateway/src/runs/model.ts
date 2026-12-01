@@ -156,10 +156,12 @@ export interface FinishedRun {
  * How publishing a run event ended: accepted, and its run started; accepted,
  * but its run could not be started ("accepted-not-started": final, since a
  * second publish would be a second acceptance, and no run will release a
- * queue it was to hold); delivered but not accepted (or stopped by a gate) --
+ * queue it was to hold); accepted and started, but published onto an empty
+ * `inFlight` board, so its run does not hold the queue ("accepted-queue-free",
+ * docs/adr/0055 §3); delivered but not accepted (or stopped by a gate) --
  * final; or "failed", a transport failure worth retrying.
  */
-export type EmitRunEventResult = "accepted" | "accepted-not-started" | "not-accepted" | "failed";
+export type EmitRunEventResult = "accepted" | "accepted-not-started" | "accepted-queue-free" | "not-accepted" | "failed";
 
 /** A serialize queue (docs/adr/0055 §2) and who holds it. */
 export interface QueueHold {

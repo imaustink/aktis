@@ -60,6 +60,7 @@ func TestRunEvent202EchoesOnCompleteHolds(t *testing.T) {
 		EmitTo:          "runs",
 		WaitUntilClosed: &catalog.OnCompleteWaitUntilClosed{RepositoryParam: "repository", NumberParam: "number"},
 		Serialize:       &catalog.OnCompleteSerialize{Group: "coord", KeyParam: "repository"},
+		InFlight:        &catalog.OnCompleteInFlight{RepositoryParam: "repository", NumberParam: "number", IssueLabels: []string{"ai-triage"}},
 	}
 	base := serve(t, &Server{Engine: newFakeEngine(), Triggers: triggerRegistry(t, trigger("factory-review", spec))})
 	trig := decode[map[string]any](t, postEvent(t, base, runEnvelope(nil), nil))["trigger"].(map[string]any)
@@ -67,6 +68,7 @@ func TestRunEvent202EchoesOnCompleteHolds(t *testing.T) {
 		"emitTo":          "runs",
 		"waitUntilClosed": map[string]any{"repositoryParam": "repository", "numberParam": "number"},
 		"serialize":       map[string]any{"group": "coord", "keyParam": "repository"},
+		"inFlight":        map[string]any{"repositoryParam": "repository", "numberParam": "number", "issueLabels": []any{"ai-triage"}},
 	}, trig["onComplete"])
 }
 

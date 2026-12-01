@@ -466,6 +466,15 @@ var _ = Describe("EventTrigger Controller", func() {
 			Expect(cond.Message).To(ContainSubstring("serialize.keyParam"))
 		})
 
+		It("is InvalidOnComplete when inFlight names a missing param", func() {
+			t := emitting("emit-inflight-missing", runsName)
+			t.Spec.OnComplete.InFlight = &corev1alpha1.OnCompleteInFlight{RepositoryParam: "repository", NumberParam: "number"}
+			cond := readyAfterReconcile(t)
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(cond.Reason).To(Equal("InvalidOnComplete"))
+			Expect(cond.Message).To(ContainSubstring("inFlight.repositoryParam"))
+		})
+
 		It("rejects a serialize group that is not a DNS label at admission", func() {
 			t := emitting("emit-serialize-bad-group", runsName)
 			t.Spec.OnComplete.Serialize = &corev1alpha1.OnCompleteSerialize{Group: "Factory Coordinate", KeyParam: "repo"}

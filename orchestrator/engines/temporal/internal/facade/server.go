@@ -251,7 +251,8 @@ type triggerResponse struct {
 	Reply     *catalog.RenderedReply `json:"reply"`
 	Params    map[string]string      `json:"params"`
 	// OnComplete is present only when the trigger sets onComplete.emitTo, with
-	// its waitUntilClosed / serialize holds (docs/adr/0055) passed through.
+	// its waitUntilClosed / serialize holds and inFlight read (docs/adr/0055)
+	// passed through.
 	OnComplete *catalog.EventTriggerOnComplete `json:"onComplete,omitempty"`
 }
 

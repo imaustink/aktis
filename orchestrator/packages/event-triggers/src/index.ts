@@ -11,6 +11,7 @@ export type {
   AcceptedOnComplete,
   Condition,
   ConflictsSource,
+  OnCompleteInFlight,
   OnCompleteSerialize,
   OnCompleteWaitUntilClosed,
   CronSource,

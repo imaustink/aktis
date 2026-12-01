@@ -35,3 +35,11 @@ spec:
     serialize:
       group: factory-coordinate
       keyParam: repository
+    # When the queue frees up, the gateway reads what else is open in the
+    # repository into the completion (body.inFlight). An empty board has
+    # nothing to coordinate against: factory-triage takes it directly and
+    # factory-coordinate does not run.
+    inFlight:
+      repositoryParam: repository
+      numberParam: number
+      issueLabels: [ai-triage, ai-waiting]

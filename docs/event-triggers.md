@@ -194,6 +194,9 @@ Rules:
   gateway instead of publishing it at once (§10). Each `*Param` must name a key
   of `spec.params` and `group` must be a DNS label, else the trigger is
   `Ready=False` (`InvalidOnComplete`).
+- `onComplete.inFlight: {repositoryParam, numberParam, issueLabels}` has the
+  gateway read the repository's open work into the completion event when it
+  publishes it (§10). Both `*Param`s must name keys of `spec.params`, as above.
 - A trigger whose CEL fails to compile is `Ready=False` and never matches.
 
 ## 2. The envelope
@@ -579,15 +582,36 @@ chain's origin) is retried with backoff for up to 24 hours after the first
 failure -- held or not -- then dropped, logged, and a comment on the run's
 issue says it needs a human.
 
+### The in-flight read (`onComplete.inFlight`)
+
+`inFlight: {repositoryParam, numberParam, issueLabels}` adds what else is open
+in a repository to the completion event, read from GitHub when the event is
+published (so after any hold above is released):
+
+```
+body.inFlight: {pullRequests: [12, ...], issues: [9, ...]}
+```
+
+`pullRequests` lists every open pull request. `issues` lists every open issue
+carrying one of `issueLabels`. The issue named by `numberParam` is left out of
+both. If the read fails, or the params are not a repository and a number, the
+field is left out entirely. Triggers must route a missing `inFlight` like a
+busy board, never like an empty one.
+
+A completion published onto an empty board (both lists empty) does not hand its
+`serialize` queue to the run it starts: the publish frees the queue. That run
+does not decide anything against the board, and the issue is already marked
+in flight by its label, so the next completion in the queue still sees it.
+
 ### The coordinator
 
 | Trigger | Matches | Target | Reply / onComplete |
 | --- | --- | --- | --- |
-| `factory-intake` | `ai-triage` applied to an issue (priority 10, so it wins over `github-issue-triage`); in production also a new issue on the auto-triage repos | `none` | `serialize: {group: factory-coordinate, keyParam: repository}` |
-| `factory-coordinate` | `body.trigger in ["factory-intake", "factory-park"]` | SWE agent, `readOnly`, `outcome: coordination` | ack, result, `addLabels: [ai-triage]`, `removeLabel: ai-waiting`; `emitTo: runs` |
+| `factory-intake` | `ai-triage` applied to an issue (priority 10, so it wins over `github-issue-triage`); in production also a new issue on the auto-triage repos | `none` | in production `addLabels: [ai-triage]`; `serialize: {group: factory-coordinate, keyParam: repository}`, `inFlight` (labels `ai-triage`, `ai-waiting`) |
+| `factory-coordinate` | a `factory-park` completion, or a `factory-intake` one whose `inFlight` is missing or not empty | SWE agent, `readOnly`, `outcome: coordination` | ack, result, `addLabels: [ai-triage]`, `removeLabel: ai-waiting`; `emitTo: runs` |
 | `factory-park` | coordinate `succeeded`, `decision == "wait"`, a number other than the issue's own, `counts["factory-park"] < 5` | `none` | ack, `addLabels: [ai-waiting]`, `removeLabel: ai-triage`; `waitUntilClosed` on `waitFor` + the same `serialize` |
 | `factory-triage-stacked` | coordinate `succeeded`, `decision == "stack"`, a number other than the issue's own | SWE agent (branch from PR #N, `--base` its branch) | ack, result, `removeLabel: ai-triage`; `emitTo: runs` |
-| `factory-triage` | every other coordinate completion: `proceed`, `none`, a failed coordinator, an unroutable wait (its own number, or 5 waits already) | SWE agent | ack, result, `removeLabel: ai-triage`; `emitTo: runs` |
+| `factory-triage` | every other coordinate completion: `proceed`, `none`, a failed coordinator, an unroutable wait (its own number, or 5 waits already); and a `factory-intake` completion whose `inFlight` is present and empty (no coordinator run) | SWE agent | ack, result, `removeLabel: ai-triage`; `emitTo: runs` |
 
 The coordinator records its decision like a review verdict: the runner
 installs `aktis-coordinate` (`proceed` | `wait <N>` | `stack <N>`), and on a

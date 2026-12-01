@@ -157,6 +157,42 @@ ai-triage ─► factory-intake (none; serialize factory-coordinate:<repo>)
   is the sweep's (§1). The coordinator is told to prefer `wait` unless the
   dependency is real.
 
+### 4. No coordinator on an empty board (`onComplete.inFlight`)
+
+*Amended 2026-11-30.* An issue labeled in a repository with nothing else in
+flight was still coordinated. That spent an agent run, minutes of latency and
+an "against other in-flight work" comment, only for the coordinator to answer
+`proceed`, the only possible answer. Whether anything is in flight is not a
+judgment call, so it is checked in code, not by the model.
+
+`onComplete.inFlight: {repositoryParam, numberParam, issueLabels}` is a third
+generic gateway primitive. When a completion is published (after its holds
+are released), the gateway reads the repository's open pull requests and the
+open issues carrying any of `issueLabels`, excluding the issue's own number.
+It adds the result as `body.inFlight: {pullRequests, issues}`. A failed read
+leaves the field out.
+
+- **Routing.** `factory-intake` sets it (labels `ai-triage`, `ai-waiting`).
+  An intake completion whose `inFlight` is present and empty goes to
+  `factory-triage`. Any other intake completion goes to `factory-coordinate`,
+  as before. A missing `inFlight` (unreadable board) is coordinated, so a
+  GitHub outage costs a coordinator run, never a collision.
+- **Same board as the coordinator.** It counts what the coordinator prompt
+  reads: every open pull request and every in-flight issue. Issues still
+  queued for coordination carry `ai-triage`, so they count too.
+- **The queue.** The board is read after the `factory-coordinate:<repo>` turn
+  arrives, so issues ahead in the queue are already labeled. A completion
+  published onto an empty board does not hand the queue to the run it
+  starts: the publish frees it. Holding it for a whole triage run would
+  serialize the triage runs themselves, and the next issue still sees this
+  one through its label.
+- **Labeling.** Production's intake also fires on `opened` issues that have
+  no label. So intake applies `ai-triage` at acceptance, rather than relying
+  on the coordinator, which no longer always runs, to add it.
+- **Park returns** are still always coordinated. The wait released because
+  something merged or closed, and `factory-coordinate` is where `ai-waiting`
+  is swapped back for `ai-triage`.
+
 ### Ownership of `ai-triage`
 
 `factory-intake` leaves the human's label on. `factory-coordinate` re-adds it
@@ -174,8 +210,9 @@ because bot-authored label webhooks are dropped.
 - Every new mechanism is generic: a source kind and two `onComplete` holds. The
   factory itself is still only CRs, so changing the policy (another wait cap, a
   different queue key) means editing triggers.
-- One coordinator run is added ahead of every factory ticket: minutes of
-  latency, and one read-only agent run of cost. One repository's tickets are
+- One coordinator run is added ahead of every factory ticket that has other
+  work in flight beside it: minutes of latency, and one read-only agent run
+  of cost. A ticket on an idle repository skips it (§4). One repository's tickets are
   coordinated serially, though triage, review and fix runs still run
   concurrently.
 - New GitHub reads per gateway: one search plus one PR read per open factory PR

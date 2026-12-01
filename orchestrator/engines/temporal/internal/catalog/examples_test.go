@@ -111,6 +111,38 @@ func TestFactoryCoordinationRouting(t *testing.T) {
 		})
 	}
 
+	// The gateway's onComplete.inFlight read (docs/adr/0055 §3): an empty
+	// board skips the coordinator; a busy or unknown one does not.
+	withInFlight := func(t *testing.T, envelopeJSON string, inFlight map[string]any) string {
+		t.Helper()
+		var e map[string]any
+		require.NoError(t, json.Unmarshal([]byte(envelopeJSON), &e))
+		e["body"].(map[string]any)["inFlight"] = inFlight
+		b, err := json.Marshal(e)
+		require.NoError(t, err)
+		return string(b)
+	}
+	t.Run("an intake completion onto an empty board skips the coordinator", func(t *testing.T) {
+		got := route(t, triggers, withInFlight(t, runEvent(t, "factory-intake", map[string]any{}, "", nil, nil),
+			map[string]any{"pullRequests": []int{}, "issues": []int{}}))
+		require.Equal(t, "factory-triage", got.trigger)
+		require.Equal(t, map[string]string{"repository": "acme/widgets", "number": "7", "closesIssue": "7", "title": "Add widgets"}, got.params)
+	})
+	for name, board := range map[string]map[string]any{
+		"an open pull request":    {"pullRequests": []int{12}, "issues": []int{}},
+		"another in-flight issue": {"pullRequests": []int{}, "issues": []int{9}},
+	} {
+		t.Run("an intake completion with "+name+" is coordinated", func(t *testing.T) {
+			got := route(t, triggers, withInFlight(t, runEvent(t, "factory-intake", map[string]any{}, "", nil, nil), board))
+			require.Equal(t, "factory-coordinate", got.trigger)
+		})
+	}
+	t.Run("a park completion is coordinated even onto an empty board", func(t *testing.T) {
+		got := route(t, triggers, withInFlight(t, runEvent(t, "factory-park", map[string]any{}, "", nil, nil),
+			map[string]any{"pullRequests": []int{}, "issues": []int{}}))
+		require.Equal(t, "factory-coordinate", got.trigger)
+	})
+
 	toTriage := []struct {
 		name    string
 		outcome map[string]any

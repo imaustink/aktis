@@ -194,6 +194,38 @@ type EventTriggerOnComplete struct {
 	// group and key is still going (docs/adr/0055 §3).
 	// +optional
 	Serialize *OnCompleteSerialize `json:"serialize,omitempty"`
+
+	// inFlight has the gateway read, when it publishes the completion event
+	// (after any hold above is released), which work is open in the
+	// repository named by repositoryParam: its open pull requests and its
+	// open issues carrying one of issueLabels, other than the issue named by
+	// numberParam. The event's body then carries
+	// inFlight: {pullRequests: [N...], issues: [N...]}, so triggers can route
+	// on an empty board (docs/adr/0055 §3). A failed read leaves the field
+	// out. A completion published onto an empty board does not hand its
+	// serialize queue to the run it starts.
+	// +optional
+	InFlight *OnCompleteInFlight `json:"inFlight,omitempty"`
+}
+
+// OnCompleteInFlight names the params holding the repository and the issue
+// whose in-flight work the completion event reports.
+type OnCompleteInFlight struct {
+	// repositoryParam names the spec.params key holding "owner/name".
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	RepositoryParam string `json:"repositoryParam"`
+
+	// numberParam names the spec.params key holding the issue's own number,
+	// which is never reported as in flight.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	NumberParam string `json:"numberParam"`
+
+	// issueLabels are the labels that mark an open issue as in flight.
+	// +optional
+	// +kubebuilder:validation:MaxItems=10
+	IssueLabels []string `json:"issueLabels,omitempty"`
 }
 
 // OnCompleteWaitUntilClosed names the params holding the issue/PR to wait on.
