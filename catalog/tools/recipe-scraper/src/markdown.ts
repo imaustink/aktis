@@ -45,7 +45,19 @@ export function renderMarkdown(envelope: Envelope): string {
     blocks.push(`## Tips\n\n${renderNumberedList(recipe.tips)}`);
   }
 
-  blocks.push(`[Source](${envelope.url})`);
+  const archiveUrl = envelope.provenance.archiveUrl;
+  const archivedAt = envelope.provenance.archivedAt;
+  if (typeof archiveUrl === "string" && typeof archivedAt === "string") {
+    // Read from an archived snapshot (extractors/archive.ts) because the live
+    // site refused us. Say so in the result itself -- the recipe may be stale,
+    // and the `warning` event that also says so is only a transient status.
+    blocks.push(
+      `> Read from the Internet Archive's copy of this page from ${archivedAt}; the live page may have changed since.`,
+    );
+    blocks.push(`[Source](${envelope.url}) · [Archived copy](${archiveUrl})`);
+  } else {
+    blocks.push(`[Source](${envelope.url})`);
+  }
 
   return blocks.join("\n\n");
 }

@@ -129,4 +129,43 @@ describe("renderMarkdown", () => {
     expect(markdown).not.toContain("## Tips");
     expect(markdown).toContain("# Untitled Recipe");
   });
+  describe("archived copies", () => {
+    const base: Envelope = {
+      source_type: "web",
+      url: "https://www.nestle.com/stories/toll-house-cookie-recipe",
+      title: "Cookies",
+      recipe: {
+        isRecipe: true,
+        name: null,
+        ingredientSections: [{ name: null, items: ["flour"] }],
+        directionSections: [{ name: null, items: ["Bake"] }],
+        equipment: [],
+        tips: [],
+      },
+      provenance: { extractor: "readability", sourceType: "web" },
+      warnings: [],
+    };
+
+    it("renders a live-page recipe with only the source link", () => {
+      const markdown = renderMarkdown(base);
+      expect(markdown.endsWith("\n\n[Source](https://www.nestle.com/stories/toll-house-cookie-recipe)")).toBe(true);
+      expect(markdown).not.toContain("Internet Archive");
+    });
+
+    it("says the recipe came from an archived snapshot and links it", () => {
+      const archiveUrl =
+        "https://web.archive.org/web/20251204180318id_/https://www.nestle.com/stories/toll-house-cookie-recipe";
+      const markdown = renderMarkdown({
+        ...base,
+        provenance: { extractor: "wayback+readability", archiveUrl, archivedAt: "2025-12-04", sourceType: "web" },
+      });
+      expect(markdown.endsWith(
+        [
+          "> Read from the Internet Archive's copy of this page from 2025-12-04; the live page may have changed since.",
+          "",
+          `[Source](https://www.nestle.com/stories/toll-house-cookie-recipe) · [Archived copy](${archiveUrl})`,
+        ].join("\n"),
+      )).toBe(true);
+    });
+  });
 });
