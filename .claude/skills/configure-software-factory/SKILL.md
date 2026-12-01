@@ -161,8 +161,10 @@ Re-read doc §6 before any edit. In particular:
 
 - Renaming a trigger means updating every `body.trigger in [...]` list and
   `counts[...]` key that names it.
-- Changing a cap or condition in `factory-fix` or `factory-phase` means
-  mirroring it in `factory-handoff`. The same goes for
+- Changing a cap or condition in `factory-fix`, `factory-checks` or
+  `factory-phase` means mirroring it in `factory-handoff` (ADR 0062: handoff
+  takes what fix and checks don't among reviews, and what fix and phase
+  don't among checks completions). The same goes for
   `factory-park`/`factory-triage-stacked` ↔ `factory-triage`.
 - A trigger added to the review/fix loop must copy the phase params
   (`issue`, `phase`, `phases`, `stack`, `fixBase`, `reviewBase`) from the run

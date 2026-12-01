@@ -197,6 +197,12 @@ export interface EventTriggerOnComplete {
   emitTo?: string;
   /** Hold the completion event until the GitHub issue/PR named by these params is closed. */
   waitUntilClosed?: OnCompleteWaitUntilClosed;
+  /**
+   * Hold the completion event until the checks on the head commit of the PR
+   * named by these params finish (or it closes, or `timeoutMinutes` pass),
+   * and publish it with `body.checks: {state, headSha, failing, pending}`.
+   */
+  waitForChecks?: OnCompleteWaitForChecks;
   /** Emit at most one completion event at a time per (group, key): held until the run the previous one started finishes. */
   serialize?: OnCompleteSerialize;
   /**
@@ -230,6 +236,15 @@ export interface OnCompleteWaitUntilClosed {
   numberParam: string;
 }
 
+export interface OnCompleteWaitForChecks {
+  /** Name of the param holding `owner/repo`. */
+  repositoryParam: string;
+  /** Name of the param holding the pull request number. */
+  numberParam: string;
+  /** How long to wait for the checks to finish: an integer 1-360, default 60. */
+  timeoutMinutes?: number;
+}
+
 export interface OnCompleteSerialize {
   group: string;
   /** Name of the param whose value keys the queue (e.g. `repository`). */
@@ -240,6 +255,7 @@ export interface OnCompleteSerialize {
 export interface AcceptedOnComplete {
   emitTo: string;
   waitUntilClosed?: OnCompleteWaitUntilClosed;
+  waitForChecks?: OnCompleteWaitForChecks;
   serialize?: OnCompleteSerialize;
   inFlight?: OnCompleteInFlight;
   newSegment?: boolean;

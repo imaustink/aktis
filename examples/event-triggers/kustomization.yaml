@@ -25,6 +25,7 @@ resources:
   - eventtrigger-factory-review.yaml
   - eventtrigger-factory-fix.yaml
   - eventtrigger-factory-handoff.yaml
+  - eventtrigger-factory-checks.yaml
   - eventtrigger-factory-intake.yaml
   - eventtrigger-factory-plan.yaml
   - eventtrigger-factory-phase.yaml

@@ -1,4 +1,5 @@
 import type { CompiledConflicts } from "../event-sources.js";
+import type { ChecksBody, ChecksReading } from "./checks.js";
 import type { AcceptedTrigger, OrchestratorInvokeResult } from "../orchestrator-client.js";
 import type {
   CompletedRun,
@@ -55,8 +56,14 @@ export interface RunActivities {
   planHold(completed: CompletedRun): Promise<HoldPlan>;
   /** A held event's issues: "released" once `waitFor` is closed or gone, "abandoned" once `parkedOn` is. */
   holdState(waitFor: IssueRef, parkedOn: IssueRef | undefined): Promise<"waiting" | "released" | "abandoned">;
-  /** docs/adr/0052 §1: publishes a completion to its `onComplete.emitTo`, behind the depth cap and per-hop re-verification. */
-  emitRunEvent(completed: CompletedRun, opts: { resetDepth?: boolean; holdsQueue?: QueueHold }): Promise<EmitRunEventResult>;
+  /**
+   * `onComplete.waitForChecks`: the PR's state and the checks on its CURRENT
+   * head commit, classified. THROWS when GitHub can't be read, so Temporal
+   * retries it: a failed read never concludes a state.
+   */
+  readChecks(pr: IssueRef): Promise<ChecksReading>;
+  /** docs/adr/0052 §1: publishes a completion to its `onComplete.emitTo`, behind the depth cap and per-hop re-verification; `checks` becomes `body.checks`. */
+  emitRunEvent(completed: CompletedRun, opts: { resetDepth?: boolean; holdsQueue?: QueueHold; checks?: ChecksBody }): Promise<EmitRunEventResult>;
   /** Tells the held run's issue that its chain stopped: the next step could not be delivered. */
   commentChainDropped(completed: CompletedRun, parkedOn: IssueRef | undefined): Promise<void>;
   /** Joins (starting it if needed) a serialize queue's workflow. */

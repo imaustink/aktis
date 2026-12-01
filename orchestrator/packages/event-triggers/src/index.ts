@@ -13,6 +13,7 @@ export type {
   ConflictsSource,
   OnCompleteInFlight,
   OnCompleteSerialize,
+  OnCompleteWaitForChecks,
   OnCompleteWaitUntilClosed,
   CronSource,
   Envelope,

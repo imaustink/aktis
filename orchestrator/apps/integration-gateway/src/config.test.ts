@@ -71,6 +71,14 @@ describe("loadConfig GitHub host resolution", () => {
   });
 });
 
+describe("loadConfig GATEWAY_CHECKS_POLL_INTERVAL_MS (onComplete.waitForChecks)", () => {
+  it("is unset by default (the run settings' 1 minute applies) and read as ms when set", () => {
+    expect(loadConfig({}).checksPollIntervalMs).toBeUndefined();
+    expect(loadConfig({ GATEWAY_CHECKS_POLL_INTERVAL_MS: "30000" }).checksPollIntervalMs).toBe(30000);
+    expect(loadConfig({ GATEWAY_CHECKS_POLL_INTERVAL_MS: "often" }).checksPollIntervalMs).toBeUndefined();
+  });
+});
+
 describe("loadConfig GATEWAY_HELD_EVENT_STATE_CHECK_INTERVAL_MS (docs/adr/0055 §2)", () => {
   it("is unset by default (the gateway's default applies) and reads a non-negative number", () => {
     expect(loadConfig({}).heldEventStateCheckIntervalMs).toBeUndefined();

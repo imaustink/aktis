@@ -13,6 +13,7 @@ import {
   startChild,
   workflowInfo,
 } from "@temporalio/workflow";
+import { checksVerdict, type ChecksBody, type ChecksReading } from "./checks.js";
 import type { RunActivities } from "./contract.js";
 import {
   githubReplyTarget,
@@ -26,6 +27,7 @@ import {
   TURN_ATTEMPTS,
   workflowIds,
   DEFAULT_RUN_SETTINGS,
+  type ChecksProgress,
   type CompletedRun,
   type EventRunInput,
   type FinishedRun,
@@ -102,6 +104,16 @@ function linksFor(settings: RunSettings) {
     retry: { maximumAttempts: LINK_ATTEMPTS },
   });
 }
+
+/**
+ * One read of a held PR's checks (`onComplete.waitForChecks`). A transient
+ * GitHub error is retried here; one that outlasts the retries only skips
+ * this poll -- a failed read never concludes the hold (checksVerdict).
+ */
+const checkReads = proxyActivities<Pick<RunActivities, "readChecks">>({
+  startToCloseTimeout: "2 minutes",
+  retry: { initialInterval: "5 seconds", backoffCoefficient: 2, maximumInterval: "1 minute", maximumAttempts: 5 },
+});
 
 /** Label removal is retried for an hour: a stranded label means a human can never re-trigger by hand. */
 const labels = proxyActivities<Pick<RunActivities, "removeLabel">>({
@@ -237,9 +249,11 @@ export async function eventRun(input: EventRunInput): Promise<void> {
 /** Publishes a completion now, or hands it to a held-event workflow when its trigger holds it. */
 async function complete(completed: CompletedRun, input: EventRunInput): Promise<void> {
   const oc = completed.trigger.onComplete!;
-  if (oc.waitUntilClosed || oc.serialize) {
+  // `waitForChecks` adds no command to a run whose trigger has none (it is
+  // only read from the trigger), so runs in flight replay unchanged.
+  if (oc.waitUntilClosed || oc.serialize || oc.waitForChecks) {
     const plan = await effects.planHold(completed);
-    if (plan.waitFor || plan.queue) {
+    if (plan.waitFor || plan.queue || plan.waitForChecks) {
       const memo: HeldMemo = {
         ...(plan.parkedOn ? { parkedOn: refKey(plan.parkedOn) } : {}),
         ...(plan.waitFor ? { waitFor: refKey(plan.waitFor) } : {}),
@@ -266,7 +280,7 @@ async function complete(completed: CompletedRun, input: EventRunInput): Promise<
 async function publish(
   completed: CompletedRun,
   settings: RunSettings,
-  opts: { resetDepth?: boolean; holdsQueue?: QueueHold; parkedOn?: IssueRef },
+  opts: { resetDepth?: boolean; holdsQueue?: QueueHold; parkedOn?: IssueRef; checks?: ChecksBody },
 ): Promise<void> {
   const name = completed.trigger.name || "trigger";
   let firstFailure: number | undefined;
@@ -276,6 +290,7 @@ async function publish(
       result = await emits.emitRunEvent(completed, {
         ...(opts.resetDepth ? { resetDepth: true } : {}),
         ...(opts.holdsQueue ? { holdsQueue: opts.holdsQueue } : {}),
+        ...(opts.checks ? { checks: opts.checks } : {}),
       });
     } catch (error) {
       // Unknown outcome (see `emits`): the next hop may already be running,
@@ -309,8 +324,13 @@ async function publish(
 
 /**
  * docs/adr/0055 §2: a completion held until its `waitFor` issue/PR is closed
- * (abandoned if its own issue closes first) and/or it has its turn in a
- * serialize queue, then published.
+ * (abandoned if its own issue closes first), then until its PR's checks
+ * finish (`waitForChecks`), and/or until it has its turn in a serialize
+ * queue -- in that order -- then published.
+ *
+ * The checks wait needs no `patched()`: it runs only for an input that
+ * carries `waitForChecks` (or `checksProgress`), which no workflow started
+ * before it existed does, so their replay issues the same commands.
  */
 export async function heldRunEvent(input: HeldRunEventInput): Promise<void> {
   let myTurn = false;
@@ -319,7 +339,8 @@ export async function heldRunEvent(input: HeldRunEventInput): Promise<void> {
   });
   const name = input.completed.trigger.name || "trigger";
 
-  if (input.waitFor) {
+  // A run continued-as-new from its checks wait is already past `waitFor`.
+  if (input.waitFor && !input.checksProgress) {
     for (let i = 0; i < ITERATIONS_PER_RUN; i++) {
       await sleep(input.settings.heldEventCheckMs);
       const state = await effects.holdState(input.waitFor, input.parkedOn);
@@ -334,6 +355,8 @@ export async function heldRunEvent(input: HeldRunEventInput): Promise<void> {
     }
   }
 
+  const checks = input.waitForChecks ? await awaitChecks(input, name) : undefined;
+
   let holdsQueue: QueueHold | undefined;
   if (input.queue) {
     holdsQueue = { queue: input.queue, holder: workflowInfo().workflowId };
@@ -344,7 +367,66 @@ export async function heldRunEvent(input: HeldRunEventInput): Promise<void> {
     ...(input.blocked ? { resetDepth: true } : {}),
     ...(holdsQueue ? { holdsQueue } : {}),
     ...(input.parkedOn ? { parkedOn: input.parkedOn } : {}),
+    ...(checks ? { checks } : {}),
   });
+}
+
+/**
+ * `onComplete.waitForChecks`: polls the PR's checks every
+ * `settings.checksPollMs` until checksVerdict says the hold is over -- the
+ * checks on its current head all finished, it closed, or the timeout passed
+ * -- and returns the `body.checks` to publish. Its progress (start, head,
+ * last read) survives continue-as-new; time is workflow time, so a gateway
+ * restart neither restarts nor stretches the timeout.
+ */
+async function awaitChecks(input: HeldRunEventInput, name: string): Promise<ChecksBody> {
+  const { pr, timeoutMs } = input.waitForChecks!;
+  const pollMs = input.settings.checksPollMs ?? DEFAULT_RUN_SETTINGS.checksPollMs!;
+  const graceMs = input.settings.checksGraceMs ?? DEFAULT_RUN_SETTINGS.checksGraceMs!;
+  const progress: ChecksProgress = input.checksProgress ?? { startedAt: Date.now() };
+  let lastError: string | undefined;
+  for (let i = 0; ; i++) {
+    let reading: ChecksReading | undefined;
+    try {
+      reading = await checkReads.readChecks(pr);
+    } catch (error) {
+      lastError = messageOf(error);
+      await effects.log(`held run event ${name}: could not read the checks on ${refKey(pr)} (${lastError}); trying again next poll`);
+    }
+    const now = Date.now();
+    if (reading) {
+      if (reading.headSha !== progress.headSha) {
+        progress.headSha = reading.headSha;
+        progress.headSince = now;
+      }
+      progress.last = reading;
+    }
+    const elapsedMs = now - progress.startedAt;
+    const verdict = checksVerdict(reading, progress.last, {
+      elapsedMs,
+      sinceHeadMs: Math.min(elapsedMs, now - (progress.headSince ?? progress.startedAt)),
+      timeoutMs,
+      graceMs,
+    });
+    if (verdict?.state === "unknown") {
+      // No read succeeded in the whole hold: say so plainly. A 403 on every
+      // read usually means the GitHub App lacks Checks: read or Commit
+      // statuses: read on this repository.
+      await effects.log(
+        `held run event ${name}: WARNING no read of the checks on ${refKey(pr)} succeeded in ${Math.round(timeoutMs / 60000)} minutes` +
+          `${lastError ? ` (last error: ${lastError})` : ""}; publishing checks state unknown. A 403 usually means the GitHub App lacks the Checks: read or Commit statuses: read permission`,
+      );
+      return verdict;
+    }
+    if (verdict) {
+      await effects.log(`held run event ${name}: checks on ${refKey(pr)} ${verdict.headSha ? `at ${verdict.headSha.slice(0, 12)} ` : ""}are ${verdict.state}`);
+      return verdict;
+    }
+    if (i >= ITERATIONS_PER_RUN - 1 || workflowInfo().continueAsNewSuggested) {
+      await makeContinueAsNewFunc<typeof heldRunEvent>({ memo: workflowInfo().memo ?? {} })({ ...input, checksProgress: progress });
+    }
+    await sleep(Math.max(1, Math.min(pollMs, timeoutMs - elapsedMs)));
+  }
 }
 
 /**

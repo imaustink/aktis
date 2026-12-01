@@ -189,6 +189,19 @@ type EventTriggerOnComplete struct {
 	// +optional
 	WaitUntilClosed *OnCompleteWaitUntilClosed `json:"waitUntilClosed,omitempty"`
 
+	// waitForChecks holds the completion event back until the checks on the
+	// current head commit of the pull request named by two of this trigger's
+	// params have all finished (check runs and commit statuses), the pull
+	// request is closed or merged, or timeoutMinutes pass. The event is then
+	// published with body.checks: {state, headSha, failing, pending}, state
+	// being passing, failing, pending (timed out), none (no checks at all),
+	// closed, or unknown (timed out without one successful read of the
+	// checks). Params that are not a repository and a positive number publish
+	// at once without body.checks. With waitUntilClosed, the checks are
+	// waited for after the close; with serialize, before the queue.
+	// +optional
+	WaitForChecks *OnCompleteWaitForChecks `json:"waitForChecks,omitempty"`
+
 	// serialize emits completion events one at a time per group and key: an
 	// event is held while the run started by the previous event with the same
 	// group and key is still going (docs/adr/0055 §3).
@@ -249,6 +262,28 @@ type OnCompleteWaitUntilClosed struct {
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	NumberParam string `json:"numberParam"`
+}
+
+// OnCompleteWaitForChecks names the params holding the pull request whose
+// checks the completion event waits for, and how long it waits.
+type OnCompleteWaitForChecks struct {
+	// repositoryParam names the spec.params key holding "owner/name".
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	RepositoryParam string `json:"repositoryParam"`
+
+	// numberParam names the spec.params key holding the pull request number.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	NumberParam string `json:"numberParam"`
+
+	// timeoutMinutes is how long the event waits for the checks to finish
+	// before it is published with state "pending". Default 60.
+	// +optional
+	// +kubebuilder:default=60
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=360
+	TimeoutMinutes *int32 `json:"timeoutMinutes,omitempty"`
 }
 
 // OnCompleteSerialize names a queue: one in-flight run per group and key.

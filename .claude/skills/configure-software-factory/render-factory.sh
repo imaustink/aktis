@@ -58,7 +58,7 @@ else
 fi
 files+=(eventtrigger-github-pr-triage.yaml eventtrigger-github-pr-review.yaml
         eventtrigger-factory-review.yaml eventtrigger-factory-fix.yaml
-        eventtrigger-factory-handoff.yaml)
+        eventtrigger-factory-checks.yaml eventtrigger-factory-handoff.yaml)
 [ "$conflicts" = 1 ] && files+=(eventtrigger-factory-resync.yaml)
 [ "$issuereview" = 1 ] && files+=(eventtrigger-github-issue-review.yaml)
 

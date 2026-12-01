@@ -2,6 +2,7 @@ import type { Envelope, JsonValue } from "@aktis/event-triggers";
 import type { PullRequestState } from "../github-client.js";
 import type { AcceptedTrigger, OrchestratorInvokeResult } from "../orchestrator-client.js";
 import type { SenderClaims } from "../sender-assertion.js";
+import type { ChecksReading } from "./checks.js";
 
 /**
  * The data the event-run workflows (docs/adr/0057) carry, and the pure rules
@@ -202,6 +203,14 @@ export interface RunSettings {
    * (EMIT_TIMEOUT_MS) plus the run's start retries.
    */
   queueClaimGraceMs: number;
+  /**
+   * How often a held `waitForChecks` event re-reads its PR's checks
+   * (GATEWAY_CHECKS_POLL_INTERVAL_MS). Optional only because workflows
+   * started before it existed carry settings without it.
+   */
+  checksPollMs?: number;
+  /** How long zero checks on a PR's head is read as "CI has not registered yet" (3 minutes; shorter only in tests). */
+  checksGraceMs?: number;
 }
 
 export const DEFAULT_RUN_SETTINGS: RunSettings = {
@@ -212,6 +221,8 @@ export const DEFAULT_RUN_SETTINGS: RunSettings = {
   publishRetryWindowMs: 24 * 60 * 60 * 1000,
   // EMIT_TIMEOUT_MS (10 minutes) plus five.
   queueClaimGraceMs: 15 * 60 * 1000,
+  checksPollMs: 60 * 1000,
+  checksGraceMs: 3 * 60 * 1000,
 };
 
 /** The longest wait between two publishes of one completion (the backoff doubles up to this). */
@@ -293,12 +304,31 @@ export interface HoldPlan {
   queue?: string;
   /** `waitFor` was open when held: the chain's depth restarts when it is published. */
   blocked?: boolean;
+  /**
+   * `onComplete.waitForChecks`: held (after `waitFor`, before the queue)
+   * until the checks on this PR's current head finish, it closes, or
+   * `timeoutMs` passes; published with `body.checks`.
+   */
+  waitForChecks?: { pr: IssueRef; timeoutMs: number };
+}
+
+/** Where a `waitForChecks` hold has got to, carried across continue-as-new. */
+export interface ChecksProgress {
+  /** Workflow time the checks hold started. */
+  startedAt: number;
+  /** The head commit last read, and when it was first seen. */
+  headSha?: string;
+  headSince?: number;
+  /** The last successful read. */
+  last?: ChecksReading;
 }
 
 /** A held completion, as `heldRunEvent` receives it. */
 export interface HeldRunEventInput extends HoldPlan {
   completed: CompletedRun;
   settings: RunSettings;
+  /** Set once the hold has reached its checks wait (so `waitFor` is behind it): a continued-as-new run resumes there. */
+  checksProgress?: ChecksProgress;
 }
 
 /** What `heldRunEvent` records in its memo, so a new hold can see what is already waiting on what. */

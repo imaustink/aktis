@@ -86,6 +86,31 @@ describe("GithubReplyClient conflict-sweep reads (docs/adr/0055)", () => {
     await expect(client.getIssueState("a", "b", 1)).rejects.toThrow(/500/);
   });
 
+  it("getCommitChecks: check runs (filter=latest, paginated) and commit statuses on a commit; throws on failure", async () => {
+    const runs = (from: number, n: number) =>
+      Array.from({ length: n }, (_, i) => ({ id: from + i, name: `job-${from + i}`, status: "completed", conclusion: "success", app: { id: 15368 } }));
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(json(200, { total_count: 101, check_runs: runs(1, 100) }))
+      .mockResolvedValueOnce(json(200, { total_count: 101, check_runs: [{ id: 500, name: "test", status: "in_progress", conclusion: null }, { bogus: true }] }))
+      .mockResolvedValueOnce(json(200, { state: "pending", total_count: 1, statuses: [{ context: "ci/legacy", state: "pending" }] }));
+    const client = new GithubReplyClient({ ...baseConfig, fetchImpl });
+    const got = await client.getCommitChecks("acme", "widgets", "abc123");
+    expect(got.checkRuns).toHaveLength(101);
+    expect(got.checkRuns[0]).toEqual({ id: 1, name: "job-1", appId: 15368, status: "completed", conclusion: "success" });
+    expect(got.checkRuns[100]).toEqual({ id: 500, name: "test", status: "in_progress", conclusion: null });
+    expect(got.statuses).toEqual([{ context: "ci/legacy", state: "pending" }]);
+    const urls = fetchImpl.mock.calls.map((c) => String(c[0]));
+    expect(urls).toEqual([
+      "https://api.github.com/repos/acme/widgets/commits/abc123/check-runs?filter=latest&per_page=100&page=1",
+      "https://api.github.com/repos/acme/widgets/commits/abc123/check-runs?filter=latest&per_page=100&page=2",
+      "https://api.github.com/repos/acme/widgets/commits/abc123/status?per_page=100&page=1",
+    ]);
+
+    const failing = new GithubReplyClient({ ...baseConfig, fetchImpl: vi.fn().mockResolvedValue(json(502, {})) });
+    await expect(failing.getCommitChecks("acme", "widgets", "abc123")).rejects.toThrow(/502/);
+  });
+
   it("getAssignmentActors: the latest assigned event's actor per assignee, across pages", async () => {
     const assigned = (assignee: string, actor: string) => ({ event: "assigned", assignee: { login: assignee }, actor: { login: actor } });
     const filler = Array.from({ length: 98 }, () => ({ event: "commented", actor: { login: "x" } }));
