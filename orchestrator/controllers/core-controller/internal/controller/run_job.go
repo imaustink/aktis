@@ -105,9 +105,10 @@ type runJobParams struct {
 // "" means the cluster's own runtime, and unset inherits the default. With
 // nothing configured the result is nil, so pods run exactly as before.
 //
-// The name is never validated here. A RuntimeClass that does not exist makes
-// the API server reject the Job's pod (FailedCreate events on the Job), so
-// the run never starts and fails once the Job's activeDeadlineSeconds passes.
+// Only the name's format is checked (in buildRunJob), never that the class
+// exists. A RuntimeClass that does not exist makes the API server reject the
+// Job's pod (FailedCreate events on the Job), so the run never starts and
+// fails once the Job's activeDeadlineSeconds passes.
 // Checking for the class up front would need cluster-scoped read access the
 // controller does not otherwise hold, and the runtime inventory is the
 // operator's, not this controller's (docs/adr/0061).

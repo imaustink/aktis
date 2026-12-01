@@ -65,10 +65,12 @@ runJob:
   # RuntimeClass already installed on the nodes. Empty (the default) leaves
   # runtimeClassName unset, so pods use the cluster's own runtime as before.
   #
-  # Not validated by the controller: a name with no matching RuntimeClass
-  # makes every affected run's pod creation fail (FailedCreate on the Job)
-  # until the run times out. A Tool or Agent can name its own class, or set
-  # spec.runtimeClassName: "" to opt out of this default (docs/adr/0061).
+  # The controller checks only that the name is a DNS subdomain (a malformed
+  # one fails each affected run), not that the RuntimeClass exists: a name
+  # with no matching RuntimeClass makes every affected run's pod creation
+  # fail (FailedCreate on the Job) until the run times out. A Tool or Agent
+  # can name its own class, or set spec.runtimeClassName: "" to opt out of
+  # this default (docs/adr/0061).
   defaultRuntimeClassName: ""
 
 leaderElection:
