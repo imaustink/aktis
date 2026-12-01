@@ -121,6 +121,26 @@ var _ = Describe("Run event env", func() {
 			Expect(envOf(jobFor(run.Name))).To(HaveKeyWithValue("AGENT_OUTCOME", "coordination"))
 		})
 
+		It("admits spec.outcome plan and carries it as AGENT_OUTCOME", func() {
+			run := &toolv1alpha1.AgentRun{
+				ObjectMeta: metav1.ObjectMeta{Name: "agentrun-outcome-plan", Namespace: "default"},
+				Spec: toolv1alpha1.AgentRunSpec{
+					AgentRef: agentName,
+					Goal:     "plan the issue",
+					Callback: callback,
+					ReadOnly: true,
+					Outcome:  toolv1alpha1.RunOutcomePlan,
+				},
+			}
+			Expect(k8sClient.Create(ctx, run)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, run) })
+
+			r := &AgentRunReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: run.Name, Namespace: "default"}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(envOf(jobFor(run.Name))).To(HaveKeyWithValue("AGENT_OUTCOME", "plan"))
+		})
+
 		It("carries spec.identityMode as AGENT_IDENTITY_MODE (docs/adr/0049)", func() {
 			run := &toolv1alpha1.AgentRun{
 				ObjectMeta: metav1.ObjectMeta{Name: "agentrun-identity-mode", Namespace: "default"},

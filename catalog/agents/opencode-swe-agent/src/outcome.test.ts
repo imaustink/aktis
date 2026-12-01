@@ -6,7 +6,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   buildOutcome,
   clearCoordination,
+  clearPlan,
   clearVerdict,
+  MAX_PLAN_PHASES,
+  PLAN_COMMAND,
+  PLAN_FILE_ENV,
+  PLAN_PROMPT_SECTION,
+  readPlan,
   COORDINATE_PROMPT_SECTION,
   outcomePromptSection,
   reportedOutcome,
@@ -314,11 +320,15 @@ describe("reportedOutcome", () => {
     expect(reportedOutcome({ readOnly: true })).toBe("verdict");
     expect(reportedOutcome({ readOnly: true, outcome: "verdict" })).toBe("verdict");
     expect(reportedOutcome({ readOnly: true, outcome: "coordination" })).toBe("coordination");
+    expect(reportedOutcome({ readOnly: true, outcome: "plan" })).toBe("plan");
+    expect(reportedOutcome({ readOnly: false, outcome: "plan" })).toBeNull();
+    expect(reportedOutcome({ readOnly: true, outcome: "PLAN" })).toBe("verdict");
   });
 
   it("maps to the matching prompt section", () => {
     expect(outcomePromptSection("verdict")).toBe(VERDICT_PROMPT_SECTION);
     expect(outcomePromptSection("coordination")).toBe(COORDINATE_PROMPT_SECTION);
+    expect(outcomePromptSection("plan")).toBe(PLAN_PROMPT_SECTION);
     expect(outcomePromptSection(null)).toBeNull();
     expect(COORDINATE_PROMPT_SECTION).toContain(`${COORDINATE_COMMAND} wait <number>`);
   });
@@ -385,5 +395,151 @@ describe("collectOutcome with coordination", () => {
     });
     expect("coordination" in outcome).toBe(false);
     expect("verdict" in outcome).toBe(false);
+  });
+});
+
+// Phased work: the planner records how many stacked PRs an issue needs with aktis-plan.
+describe(`the ${PLAN_COMMAND} command`, () => {
+  let home: string;
+  let binDir: string;
+  let file: string;
+  const run = (args: string[], env: NodeJS.ProcessEnv = { ...process.env, [PLAN_FILE_ENV]: file }) =>
+    spawnSync(join(binDir, PLAN_COMMAND), args, { env, encoding: "utf8" });
+
+  beforeEach(async () => {
+    home = mkdtempSync(join(tmpdir(), "plan-cli-"));
+    ({ binDir, planFile: file } = await installVerdictCommand({ homeDir: home }));
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  it("allows at most five phases", () => {
+    expect(MAX_PLAN_PHASES).toBe(5);
+  });
+
+  it("records each valid phase count, which the runner then reads back", async () => {
+    for (let k = 1; k <= MAX_PLAN_PHASES; k++) {
+      const res = run([String(k)]);
+      expect(res.status, String(k)).toBe(0);
+      expect(readFileSync(file, "utf8")).toBe(`${k}\n`);
+      expect(await readPlan(file)).toEqual({ phases: k });
+    }
+  });
+
+  it("resolves by name once its directory is on PATH", () => {
+    const res = spawnSync(PLAN_COMMAND, ["2"], {
+      env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, [PLAN_FILE_ENV]: file },
+      encoding: "utf8",
+    });
+    expect(res.status).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("2\n");
+  });
+
+  it("rejects anything else with a usage message and writes nothing", () => {
+    for (const args of [[], ["0"], ["6"], ["10"], ["01"], ["-1"], ["1.5"], ["two"], ["2", "3"], ["2;touch x"], [" 2"], ["#2"], [""]]) {
+      const res = run(args);
+      expect(res.status, JSON.stringify(args)).not.toBe(0);
+      expect(res.stderr).toContain(`usage: ${PLAN_COMMAND}`);
+      expect(existsSync(file), JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  it("an invalid call doesn't overwrite a plan already recorded this turn", () => {
+    expect(run(["3"]).status).toBe(0);
+    expect(run(["9"]).status).not.toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("3\n");
+  });
+
+  it("fails without the runner's file env rather than writing somewhere else", () => {
+    const env = { ...process.env };
+    delete env[PLAN_FILE_ENV];
+    const res = run(["2"], env);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain(PLAN_FILE_ENV);
+  });
+});
+
+describe("plan file", () => {
+  let home: string;
+  let file: string;
+  beforeEach(async () => {
+    home = mkdtempSync(join(tmpdir(), "plan-file-"));
+    ({ planFile: file } = await installVerdictCommand({ homeDir: home }));
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  it("is empty when nothing was recorded", async () => {
+    expect(await readPlan(file)).toEqual({});
+  });
+
+  it("is empty for anything outside 1..5", async () => {
+    for (const raw of ["", "0", "6", "01", "-2", "2 3", "two", "1.0", "99999999999999999999"]) {
+      writeFileSync(file, `${raw}\n`);
+      expect(await readPlan(file), raw).toEqual({});
+    }
+  });
+
+  it("clearPlan drops a previous turn's plan", async () => {
+    writeFileSync(file, "4\n");
+    await clearPlan(file);
+    expect(await readPlan(file)).toEqual({});
+    await clearPlan(file); // idempotent when already absent
+  });
+
+  it("lives outside the working tree, under the home directory, next to the verdict", async () => {
+    const paths = await installVerdictCommand({ homeDir: home });
+    expect(paths.planFile).toBe(join(home, ".aktis", "plan"));
+    expect(existsSync(join(paths.binDir, PLAN_COMMAND))).toBe(true);
+  });
+});
+
+describe("PLAN_PROMPT_SECTION", () => {
+  it("names the command, its range and what a count above one means", () => {
+    expect(PLAN_PROMPT_SECTION).toContain(`\`${PLAN_COMMAND} 1\``);
+    expect(PLAN_PROMPT_SECTION).toContain(`${PLAN_COMMAND} <K>`);
+    expect(PLAN_PROMPT_SECTION).toContain("exactly once");
+    expect(PLAN_PROMPT_SECTION).toContain("stacked pull requests");
+    expect(PLAN_PROMPT_SECTION).toContain(`At most ${MAX_PLAN_PHASES}`);
+  });
+});
+
+describe("collectOutcome with a plan", () => {
+  let home: string;
+  let verdictFile: string;
+  let coordinateFile: string;
+  let planFile: string;
+  beforeEach(async () => {
+    home = mkdtempSync(join(tmpdir(), "collect-plan-"));
+    ({ verdictFile, coordinateFile, planFile } = await installVerdictCommand({ homeDir: home }));
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  const collect = (report: "verdict" | "coordination" | "plan" | null) =>
+    collectOutcome({ discovered: null, madeNewCommits: false, report, verdictFile, coordinateFile, planFile });
+
+  it("reports only the plan on a plan run", async () => {
+    writeFileSync(planFile, "3\n");
+    writeFileSync(verdictFile, "ready\n");
+    writeFileSync(coordinateFile, "proceed\n");
+    expect(await collect("plan")).toEqual({ madeNewCommits: false, plan: { phases: 3 } });
+  });
+
+  it("reports an empty plan when the planner recorded nothing valid", async () => {
+    expect(await collect("plan")).toEqual({ madeNewCommits: false, plan: {} });
+    writeFileSync(planFile, "7\n");
+    expect(await collect("plan")).toEqual({ madeNewCommits: false, plan: {} });
+  });
+
+  it("reports an empty plan when no plan file was handed over", async () => {
+    expect(await collectOutcome({ discovered: null, madeNewCommits: false, report: "plan", verdictFile, coordinateFile })).toEqual({
+      madeNewCommits: false,
+      plan: {},
+    });
+  });
+
+  it("never reports a plan on a verdict, coordination or write run", async () => {
+    writeFileSync(planFile, "2\n");
+    for (const report of ["verdict", "coordination", null] as const) {
+      expect("plan" in (await collect(report)), String(report)).toBe(false);
+    }
   });
 });

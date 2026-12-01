@@ -35,16 +35,19 @@ import {
 import { GH_READ_TOKEN_ENV, GH_WRITE_TOKEN_ENV, installGhShim } from "./ghShim.js";
 import { clip } from "./security/redact.js";
 import { settleAfterVerdict } from "./reviewSettle.js";
+import { draftAfterWrite, finishStackAfterVerdict } from "./phases.js";
 import { installMountedSkills, listInstalledSkills, splitSkillInvocation } from "./skills.js";
 import { parseAwsProfiles, writeAwsConfig } from "./awsConfig.js";
 import { closingLine, ensureClosingReference, parseClosesIssue } from "./closingRef.js";
 import {
   clearCoordination,
+  clearPlan,
   clearVerdict,
   collectOutcome,
   reportedOutcome,
   COORDINATE_FILE_ENV,
   installVerdictCommand,
+  PLAN_FILE_ENV,
   VERDICT_FILE_ENV,
 } from "./outcome.js";
 
@@ -219,6 +222,9 @@ async function handler(session: AgentSession): Promise<AgentReply> {
   // installed and reported the same way -- prompted for and reported only
   // when AgentRun.spec.outcome is "coordination" (outcome.ts reportedOutcome).
   childEnv[COORDINATE_FILE_ENV] = verdict.coordinateFile;
+  // `aktis-plan` (phased work): the planner's phase count, the same way --
+  // prompted for and reported only when AgentRun.spec.outcome is "plan".
+  childEnv[PLAN_FILE_ENV] = verdict.planFile;
   if (delegating) {
     const shim = await installGhShim({ homeDir: toolConfig.homeDir });
     if (shim) {
@@ -324,6 +330,7 @@ async function handler(session: AgentSession): Promise<AgentReply> {
   // written during THIS turn, never left over from an earlier one.
   await clearVerdict(verdict.verdictFile);
   await clearCoordination(verdict.coordinateFile);
+  await clearPlan(verdict.planFile);
 
   const outcome = toolConfig.remoteControlEnabled
     ? await runClaudeTurnRemoteControlled(prompt, {
@@ -401,6 +408,7 @@ async function handler(session: AgentSession): Promise<AgentReply> {
         report,
         verdictFile: verdict.verdictFile,
         coordinateFile: verdict.coordinateFile,
+        planFile: verdict.planFile,
       }),
     };
   }
@@ -516,6 +524,19 @@ async function handler(session: AgentSession): Promise<AgentReply> {
     }
   }
 
+  // Phased work: every phase but the last (`draft=true`) must end as a draft
+  // PR (phases.ts). Runner-owned, after the turn; it never undrafts. Writes a
+  // PR, so it runs with the write credential and the gh shim off PATH (the
+  // shim sends GraphQL to the read token).
+  await draftAfterWrite({
+    readOnly,
+    params: session.params,
+    repo: discovered.repo,
+    pr: discovered.pr,
+    env: { ...childEnv, PATH: process.env.PATH, GH_TOKEN: writeToken, GITHUB_TOKEN: writeToken },
+    signal: session.signal,
+  });
+
   const nextMarker: SweMarker = {
     repo: discovered.repo,
     branch: discovered.branch,
@@ -547,18 +568,30 @@ async function handler(session: AgentSession): Promise<AgentReply> {
     report,
     verdictFile: verdict.verdictFile,
     coordinateFile: verdict.coordinateFile,
+    planFile: verdict.planFile,
   });
   // A `ready` review leaves the PR mergeable: its earlier change requests are
   // dismissed and its open threads resolved (reviewSettle.ts). The review was
   // posted with the write credential (`gh pr review` is a shim write rule), so
   // settle with that one, and with the shim off PATH: it sends GraphQL to the
   // read token.
+  // A `ready` review of a stack's last phase also finishes the stack
+  // (phases.ts): the earlier phases' draft PRs are marked ready and the issue
+  // gets the merge order, with the same credential.
   if (readOnly) {
+    const reviewEnv = { ...childEnv, PATH: process.env.PATH, GH_TOKEN: writeToken, GITHUB_TOKEN: writeToken };
     await settleAfterVerdict({
       outcome: turnOutcome,
       repo: discovered.repo,
       turnStartedAt,
-      env: { ...childEnv, PATH: process.env.PATH, GH_TOKEN: writeToken, GITHUB_TOKEN: writeToken },
+      env: reviewEnv,
+      signal: session.signal,
+    });
+    await finishStackAfterVerdict({
+      outcome: turnOutcome,
+      repo: discovered.repo,
+      params: session.params,
+      env: reviewEnv,
       signal: session.signal,
     });
   }

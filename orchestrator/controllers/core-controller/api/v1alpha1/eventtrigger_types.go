@@ -80,7 +80,7 @@ type EventTriggerTarget struct {
 	ReadOnly bool `json:"readOnly,omitempty"`
 
 	// outcome names the structured outcome the read-only agent run reports
-	// (docs/adr/0055): verdict (the default) or coordination. It reaches the
+	// (docs/adr/0055): verdict (the default), coordination or plan. It reaches the
 	// agent as AgentRun.spec.outcome, never through the prompt, so nothing in
 	// an event body can switch it.
 	// +optional
@@ -206,6 +206,16 @@ type EventTriggerOnComplete struct {
 	// serialize queue to the run it starts.
 	// +optional
 	InFlight *OnCompleteInFlight `json:"inFlight,omitempty"`
+
+	// newSegment starts a new segment of the chain when this trigger's
+	// completion is published: the event's chain.depth restarts at 1 and
+	// chain.segments goes up by one (per-trigger chain.counts are kept). For
+	// a long chain made of bounded phases, such as one issue implemented as
+	// a stack of pull requests, each with its own review loop. The number of
+	// segments is capped globally by the gateway (RUN_EVENT_MAX_SEGMENTS,
+	// default 8), which no trigger can raise.
+	// +optional
+	NewSegment bool `json:"newSegment,omitempty"`
 }
 
 // OnCompleteInFlight names the params holding the repository and the issue

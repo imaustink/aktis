@@ -1,0 +1,89 @@
+# Software factory, step 0b (docs/adr/0061): before any work starts, a
+# read-only planner sizes the issue and records how many phases it needs with
+# `aktis-plan <K>` (1 to 5). `target.outcome: plan` makes the run report
+# `outcome.plan` instead of a review verdict. It reaches the runner as
+# AgentRun.spec.outcome, never through the prompt.
+#
+#   K = 1        one pull request, as before
+#   K = 2..5     K stacked pull requests, implemented and reviewed one after
+#                another (factory-triage, then factory-phase); every PR but the
+#                last is a draft, and only the last one closes the issue
+#   no plan      treated as 1 (today's behaviour)
+#
+# The plan itself (what each phase covers) is the run's reply, posted on the
+# issue, and every implementing run reads it from there. The phase COUNT is
+# the only part routing depends on, and it travels as run params.
+#
+# Runs on every issue, outside the per-repository queue: planning doesn't
+# depend on other in-flight work. Its completion is what queues for the
+# coordinator (`serialize`), and the gateway reads the board into it when the
+# queue frees up (`inFlight`). An empty board has nothing to coordinate
+# against: factory-triage takes it directly and factory-coordinate doesn't run.
+apiVersion: core.aktis.ai/v1alpha1
+kind: EventTrigger
+metadata:
+  name: factory-plan
+spec:
+  sourceRef: runs
+  match:
+    cel: >-
+      source == "runs" && kind == "run" && body.trigger == "factory-intake"
+  params:
+    repository: body.params.repository
+    number: body.params.number
+    title: body.params.title
+  sessionKey: "factory-plan:{{repository}}#{{number}}"
+  target:
+    agentRef: "opencode-swe-agent"
+    readOnly: true
+    outcome: plan
+    promptTemplate: |
+      You are the planner of an automated software factory working in
+      {{repository}}. Issue {{repository}}#{{number}} ("{{title}}") is about to
+      be implemented by automated agents. Each one opens a single pull request,
+      which gets an automated review and fixes before the next one starts.
+      Decide, BEFORE any work starts, whether this issue fits in one reviewable
+      pull request or must be split into phases. You do not implement anything.
+
+      1. Read the issue: `gh issue view {{number}} --repo {{repository}} --comments`.
+      2. Clone the repository and read the code the issue touches, enough to
+         judge the size and shape of the change.
+      3. Decide the number of phases, K:
+         - K = 1 when one focused pull request can do it. This is the usual
+           answer.
+         - K = 2 to 5 when the work is clearly too large for one reviewable
+           pull request: roughly more than 800 changed lines, several
+           subsystems that each need their own review, a migration that has
+           to land in steps, or an issue that itself lists stages. Use as few
+           phases as will do.
+         Each phase is one pull request that builds on the previous one. Each
+         must stand on its own: it builds, its tests pass, and it leaves the
+         product working, even if the later phases never land. The last phase
+         completes the issue.
+      4. Record the decision with the command described below.
+      5. Then reply with the plan. That reply is posted on the issue, and the
+         implementing agents follow it, so be specific.
+         - K = 1: one or two sentences on why one pull request is enough.
+         - K > 1: a numbered list, one entry per phase, each with a short
+           title, what it changes (files, components, interfaces), what it
+           deliberately leaves to later phases, and how it is verified.
+
+      Do not comment, label, push, or open anything yourself.
+  reply:
+    github:
+      repository: "{{repository}}"
+      issueNumber: "{{number}}"
+      ack: "🤖 Planning this before work starts."
+      result: true
+  onComplete:
+    emitTo: runs
+    serialize:
+      group: factory-coordinate
+      keyParam: repository
+    # When the queue frees up, the gateway reads what else is open in the
+    # repository into the completion (body.inFlight). An empty board has
+    # nothing to coordinate against: factory-triage takes it directly.
+    inFlight:
+      repositoryParam: repository
+      numberParam: number
+      issueLabels: [ai-triage, ai-waiting]

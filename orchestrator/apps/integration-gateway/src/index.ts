@@ -487,6 +487,7 @@ async function main(): Promise<void> {
     ...(connections ? { connections } : {}),
     resumeWaitMs: config.resumeWaitMs,
     runEventMaxDepth: config.runEventMaxDepth,
+    runEventMaxSegments: config.runEventMaxSegments,
     claudeCredentialRefreshEnabled: config.claudeCredentialRefreshEnabled,
     claudeCredentialRefreshMarginMs: config.claudeCredentialRefreshMarginMs,
     ...(claudeCredentials ? { claudeCredentialRefreshes: claudeCredentials } : {}),

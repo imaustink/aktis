@@ -1,9 +1,10 @@
 # Software factory, step 3b (docs/adr/0052 §4): every review completion
 # (factory-review or github-pr-review) that factory-fix does not take --
 # verdict "ready", no valid verdict ("none"), a review run that did not
-# succeed, the 2-fix cap reached, or changes requested by `ai-review` on a
+# succeed, the per-phase 2-fix cap reached, or changes requested by `ai-review` on a
 # fork PR -- and every factory-fix or factory-resync run that failed or pushed
-# nothing (which factory-review won't pick up) assigns the PR to the human who
+# nothing (which factory-review won't pick up), and every factory-phase run that
+# failed, opened no PR, or ended on the PR it stacks on, assigns it to the human who
 # started the chain, so no chain ends without an owner. target.none runs nothing: no
 # agent, no identity check, only the reply side effects.
 #
@@ -22,16 +23,38 @@ spec:
       source == "runs" && kind == "run" &&
       ((body.trigger in ["factory-review", "github-pr-review"] &&
         !(has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
-          (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] < 2) &&
+          (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] - (has(body.params.fixBase) && body.params.fixBase.matches('^[0-9]+$') ? int(body.params.fixBase) : 0) < 2) &&
           (body.trigger != "github-pr-review" ||
-           (has(body.params.headRepository) && body.params.headRepository == body.params.repository)))) ||
+           (has(body.params.headRepository) && body.params.headRepository == body.params.repository))) &&
+        !(body.trigger == "factory-review" && body.status == "succeeded" &&
+        has(body.outcome.verdict) && body.outcome.verdict == "ready" &&
+        has(body.params.phase) && has(body.params.phases) && has(body.params.issue) && has(body.params.stack) &&
+        body.params.phase.matches('^[1-5]$') && body.params.phases.matches('^[1-5]$') &&
+        body.params.issue.matches('^[1-9][0-9]*$') &&
+        int(body.params.phase) < int(body.params.phases) &&
+        (!("factory-phase" in body.chain.counts) || body.chain.counts["factory-phase"] < 4))) ||
        (body.trigger in ["factory-fix", "factory-resync"] &&
-        (body.status != "succeeded" || !(has(body.outcome.madeNewCommits) && body.outcome.madeNewCommits))))
+        (body.status != "succeeded" || !(has(body.outcome.madeNewCommits) && body.outcome.madeNewCommits))) ||
+       (body.trigger == "factory-phase" &&
+        (body.status != "succeeded" || !has(body.outcome.pullRequest) ||
+         (has(body.params.stackOn) && string(body.outcome.pullRequest.number) == body.params.stackOn))))
   params:
     repository: body.params.repository
     number: body.params.number
     assignee: sender.login
     reason: >-
+      (body.trigger == "factory-phase" && body.status == "succeeded" && has(body.outcome.pullRequest)) ?
+        "phase " + body.params.phase + " of " + body.params.phases + " ended on #" + body.params.stackOn + ", the previous" +
+        " phase's pull request, instead of opening its own, so the rest of the plan needs a human (the earlier" +
+        " phases' pull requests are still drafts)" :
+      body.trigger == "factory-phase" ?
+        "phase " + body.params.phase + " of " + body.params.phases + " did not open a pull request, so the rest of" +
+        " the plan needs a human (the earlier phases' pull requests are still drafts)" :
+      (body.status == "succeeded" && has(body.outcome.verdict) && body.outcome.verdict == "ready" &&
+       has(body.params.phase) && has(body.params.phases) && body.params.phases != "" && body.params.phases != "1" &&
+       body.params.phase == body.params.phases) ?
+        "all " + body.params.phases + " phases are done and the last one was judged ready to merge. Check that" +
+        " every pull request in the stack is ready for review and that the merge order is on issue #" + body.params.issue :
       (body.trigger == "factory-fix" && body.status != "succeeded") ? "the automated fix run did not succeed" :
       body.trigger == "factory-fix" ? "the automated fix run pushed no changes" :
       (body.trigger == "factory-resync" && body.status != "succeeded") ? "the automated conflict resolution did not succeed" :
@@ -40,6 +63,10 @@ spec:
       (has(body.outcome.verdict) && body.outcome.verdict == "ready") ? "the reviewer judged it ready to merge" :
       (body.trigger == "github-pr-review" && has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
        !(has(body.params.headRepository) && body.params.headRepository == body.params.repository)) ? "changes were requested, but the pull request's branch is not in this repository, so it is not fixed automatically" :
+      (has(body.outcome.verdict) && body.outcome.verdict == "changes-requested" &&
+       has(body.params.phases) && body.params.phases != "" && body.params.phases != "1") ?
+        "phase " + body.params.phase + " of " + body.params.phases + " reached the limit of 3 automated review" +
+        " rounds with changes still requested, so the later phases were not started" :
       (has(body.outcome.verdict) && body.outcome.verdict == "changes-requested") ? "it reached the limit of 3 automated review rounds with changes still requested" :
       "the reviewer did not record a verdict"
   target:
@@ -48,5 +75,5 @@ spec:
     github:
       repository: "{{repository}}"
       issueNumber: "{{number}}"
-      ack: "🤖 Automated work on this pull request is done: {{reason}}. Handing this pull request to @{{assignee}} for a final review."
+      ack: "🤖 Automated work here is done: {{reason}}. Handing this to @{{assignee}} for a final review."
       assignees: ["{{assignee}}"]

@@ -267,6 +267,8 @@ function parseOnComplete(oc: Record<string, unknown>): { onComplete?: AcceptedOn
       ...(f && nonEmpty(f.repositoryParam) && nonEmpty(f.numberParam)
         ? { inFlight: { repositoryParam: f.repositoryParam, numberParam: f.numberParam, ...(labels.length ? { issueLabels: labels } : {}) } }
         : {}),
+      // Only a real `true` starts a new segment: anything else is the default.
+      ...(oc.newSegment === true ? { newSegment: true } : {}),
     },
   };
 }

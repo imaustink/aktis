@@ -9,8 +9,10 @@
 # e.g. it could not push to a fork's branch, or only replied to comments) is
 # not re-reviewed: factory-handoff gives the PR to a human instead.
 #
-# Loop bound: at most 3 reviews per chain (`body.chain.counts`), on top of the
-# gateway's global RUN_EVENT_MAX_DEPTH. A readOnly run's runner appends the
+# Loop bound: at most 3 reviews per chain (`body.chain.counts`) -- or per phase
+# of phased work, counted from the reviewBase param (docs/adr/0061 §4) -- on
+# top of the gateway's global RUN_EVENT_MAX_DEPTH (restarted per phase by
+# factory-phase's newSegment). A readOnly run's runner appends the
 # `aktis-verdict` instruction to the prompt itself, so this prompt only asks
 # for the review; the recorded verdict arrives as `body.outcome.verdict` on the
 # review's own run event, which factory-fix / factory-handoff route on.
@@ -28,15 +30,33 @@ spec:
   match:
     cel: >-
       source == "runs" && kind == "run" &&
-      body.trigger in ["github-issue-triage", "factory-triage", "factory-triage-stacked", "github-pr-triage", "factory-fix", "factory-resync"] &&
+      body.trigger in ["github-issue-triage", "factory-triage", "factory-triage-stacked", "factory-phase", "github-pr-triage", "factory-fix", "factory-resync"] &&
       body.status == "succeeded" &&
       (has(body.outcome.pullRequest) || body.trigger in ["github-pr-triage", "factory-fix", "factory-resync"]) &&
       (!(body.trigger in ["factory-fix", "factory-resync"]) || (has(body.outcome.madeNewCommits) && body.outcome.madeNewCommits)) &&
-      (!("factory-review" in body.chain.counts) || body.chain.counts["factory-review"] < 3)
+      !(body.trigger == "factory-phase" && has(body.outcome.pullRequest) && has(body.params.stackOn) &&
+        string(body.outcome.pullRequest.number) == body.params.stackOn) &&
+      (!("factory-review" in body.chain.counts) || body.chain.counts["factory-review"] - (has(body.params.reviewBase) && body.params.reviewBase.matches('^[0-9]+$') ? int(body.params.reviewBase) : 0) < 3)
   params:
     repository: body.params.repository
     number: >-
       has(body.outcome.pullRequest) ? body.outcome.pullRequest.number : body.params.number
+    # Phased work (docs/adr/0061), carried through the review/fix loop so
+    # factory-phase knows what comes next and the runner can finish the
+    # stack. Empty on work that isn't phased.
+    issue: 'has(body.params.issue) ? body.params.issue : ""'
+    phase: 'has(body.params.phase) ? body.params.phase : ""'
+    phases: 'has(body.params.phases) ? body.params.phases : ""'
+    stack: 'has(body.params.stack) ? body.params.stack : ""'
+    fixBase: 'has(body.params.fixBase) ? body.params.fixBase : ""'
+    reviewBase: 'has(body.params.reviewBase) ? body.params.reviewBase : ""'
+    phaseNote: >-
+      has(body.params.phase) && has(body.params.phases) && has(body.params.issue) &&
+      body.params.phases != "" && body.params.phases != "1" ?
+        "This pull request is phase " + body.params.phase + " of " + body.params.phases +
+        " of the plan posted on issue #" + body.params.issue + ". Review it against that phase's scope:" +
+        " don't request changes for work the plan leaves to a later phase, but do flag anything this" +
+        " phase breaks or leaves half-done." : ""
   # The PR, so fix runs and re-reviews share one session per PR.
   sessionKey: "github:{{repository}}#{{number}}"
   target:
@@ -46,6 +66,8 @@ spec:
       Pull request {{repository}}#{{number}} is ready for an automated code
       review. Read its title, description and discussion with
       `gh pr view {{number}} --comments`.
+
+      {{phaseNote}}
 
       Review this pull request. Check out the branch, examine the diff, and
       assess correctness, test coverage, security, and any risks. Post your

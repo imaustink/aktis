@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_RUN_SETTINGS, PUBLISH_RETRY_MAX_MS, queueHoldTimeoutMs, type RunSettings } from "./model.js";
+import { DEFAULT_RUN_SETTINGS, PUBLISH_RETRY_MAX_MS, parseChain, queueHoldTimeoutMs, type RunSettings } from "./model.js";
 
 describe("queueHoldTimeoutMs (docs/adr/0055 §2)", () => {
   const HOUR = 60 * 60 * 1000;
@@ -17,5 +17,22 @@ describe("queueHoldTimeoutMs (docs/adr/0055 §2)", () => {
     expect(longer({ publishRetryWindowMs: DEFAULT_RUN_SETTINGS.publishRetryWindowMs + HOUR })).toBe(base + 2 * HOUR);
     expect(longer({ turnTimeoutMs: DEFAULT_RUN_SETTINGS.turnTimeoutMs + 1 })).toBeGreaterThan(base);
     expect(longer({ linkWaitTimeoutMs: DEFAULT_RUN_SETTINGS.linkWaitTimeoutMs + 1 })).toBeGreaterThan(base);
+  });
+});
+
+describe("parseChain segments", () => {
+  const base = { id: "c-1", depth: 2, counts: { a: 1 }, origin: { login: "alice", repository: "acme/widgets" } };
+
+  it("reads a chain without segments as before (absent, i.e. 0)", () => {
+    expect(parseChain(base)).toEqual(base);
+  });
+
+  it("carries a valid segment count", () => {
+    expect(parseChain({ ...base, segments: 0 })).toEqual({ ...base, segments: 0 });
+    expect(parseChain({ ...base, segments: 3 })).toEqual({ ...base, segments: 3 });
+  });
+
+  it.each([[-1], [1.5], ["2"], [null], [{}], [Number.MAX_SAFE_INTEGER + 1]])("treats segments %j as an unreadable chain", (segments) => {
+    expect(parseChain({ ...base, segments })).toBeUndefined();
   });
 });

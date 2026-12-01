@@ -28,12 +28,14 @@ import {
 import { closingLine, ensureClosingReference, parseClosesIssue } from "./closingRef.js";
 import {
   clearCoordination,
+  clearPlan,
   clearVerdict,
   collectOutcome,
   reportedOutcome,
   type ReportedOutcome,
   COORDINATE_FILE_ENV,
   installVerdictCommand,
+  PLAN_FILE_ENV,
   VERDICT_FILE_ENV,
   type SweOutcome,
 } from "./outcome.js";
@@ -50,6 +52,7 @@ import {
 } from "./identityDelegation.js";
 import { clip } from "./security/redact.js";
 import { settleAfterVerdict } from "./reviewSettle.js";
+import { draftAfterWrite, finishStackAfterVerdict } from "./phases.js";
 
 const toolConfig = loadToolConfig();
 
@@ -85,6 +88,8 @@ interface TurnContext {
   verdictFile: string;
   /** Runner-owned file `aktis-coordinate` writes to (outcome.ts, docs/adr/0055). */
   coordinateFile: string;
+  /** Runner-owned file `aktis-plan` writes to (outcome.ts, phased work). */
+  planFile: string;
   signal: AbortSignal;
 }
 
@@ -127,6 +132,7 @@ async function runTurn(ctx: TurnContext, instruction: string, marker: SweMarker 
   // turn, never left over from an earlier one.
   await clearVerdict(ctx.verdictFile);
   await clearCoordination(ctx.coordinateFile);
+  await clearPlan(ctx.planFile);
   const result = await sendMessage(ctx.serverBaseUrl, ctx.sessionId, promptText, ctx.auth, ctx.signal);
 
   if (result.failed) {
@@ -158,6 +164,7 @@ async function runTurn(ctx: TurnContext, instruction: string, marker: SweMarker 
           report: ctx.report,
           verdictFile: ctx.verdictFile,
           coordinateFile: ctx.coordinateFile,
+          planFile: ctx.planFile,
         }),
       };
     }
@@ -244,6 +251,18 @@ async function runTurn(ctx: TurnContext, instruction: string, marker: SweMarker 
     }
   }
 
+  // Phased work: every phase but the last (`draft=true`) must end as a draft
+  // PR (phases.ts). Runner-owned, after the turn, with the turn's own token;
+  // it never undrafts.
+  await draftAfterWrite({
+    readOnly: ctx.readOnly,
+    params: ctx.params,
+    repo: discovered.repo,
+    pr: discovered.pr,
+    env: ctx.childEnv,
+    signal: ctx.signal,
+  });
+
   const nextMarker: SweMarker = {
     repo: discovered.repo,
     branch: discovered.branch,
@@ -274,15 +293,26 @@ async function runTurn(ctx: TurnContext, instruction: string, marker: SweMarker 
     report: ctx.report,
     verdictFile: ctx.verdictFile,
     coordinateFile: ctx.coordinateFile,
+    planFile: ctx.planFile,
   });
   // A `ready` review leaves the PR mergeable: its earlier change requests are
   // dismissed and its open threads resolved (reviewSettle.ts), with the turn's
   // own token (opencode has no read/write split and no gh shim).
+  // A `ready` review of a stack's last phase also finishes the stack
+  // (phases.ts): the earlier phases' draft PRs are marked ready and the issue
+  // gets the merge order.
   if (ctx.readOnly) {
     await settleAfterVerdict({
       outcome: turnOutcome,
       repo: discovered.repo,
       turnStartedAt: ctx.turnStartedAt,
+      env: ctx.childEnv,
+      signal: ctx.signal,
+    });
+    await finishStackAfterVerdict({
+      outcome: turnOutcome,
+      repo: discovered.repo,
+      params: ctx.params,
       env: ctx.childEnv,
       signal: ctx.signal,
     });
@@ -497,6 +527,9 @@ async function main(): Promise<void> {
     // installed and reported the same way -- prompted for and reported only
     // when AgentRun.spec.outcome is "coordination" (outcome.ts reportedOutcome).
     childEnv[COORDINATE_FILE_ENV] = verdict.coordinateFile;
+    // `aktis-plan` (phased work): the planner's phase count, the same way --
+    // prompted for and reported only when AgentRun.spec.outcome is "plan".
+    childEnv[PLAN_FILE_ENV] = verdict.planFile;
 
     const opencodeConfigDir = join(xdgConfigHome, "opencode");
     await mkdir(opencodeConfigDir, { recursive: true });
@@ -564,6 +597,7 @@ async function main(): Promise<void> {
         params: runtimeConfig.params,
         verdictFile: verdict.verdictFile,
         coordinateFile: verdict.coordinateFile,
+        planFile: verdict.planFile,
         signal: abort.signal,
       },
       instruction,

@@ -1,0 +1,125 @@
+# Software factory, step 4 (docs/adr/0061): phase k of a planned stack was
+# judged ready by factory-review, and it isn't the last phase, so phase k+1
+# starts. It branches from phase k's pull request and opens its own pull
+# request on top of it. That PR enters factory-review like issue triage's did.
+#
+# Routing facts travel as run params, set by factory-triage(-stacked) for
+# phase 1 and carried through factory-review / factory-fix:
+#   issue   the issue being implemented
+#   phase   this run's phase (1-based); phases: the planned total (1 to 5)
+#   stack   the earlier phases' PR numbers, bottom first ("12,13")
+#   stackOn the PR this phase branches from (the one just reviewed)
+# Every phase but the last opens as a draft and doesn't close the issue
+# (`draft`, `closesIssue`, both enforced by the runner). After the last
+# phase's ready review, the runner marks the whole stack ready for review and
+# posts the merge order on the issue; factory-handoff then hands it over.
+#
+# factory-handoff takes every review completion this doesn't (its match
+# excludes exactly this condition), and every factory-phase run that failed or
+# opened no PR.
+#
+# `onComplete.newSegment`: each phase gets its own hop budget. The depth
+# restarts at 1 here, and the gateway's own segment cap (RUN_EVENT_MAX_SEGMENTS)
+# bounds how many times. `fixBase` / `reviewBase` record the chain's fix and
+# review counts when the phase starts; factory-fix, factory-handoff and
+# factory-review cap the phase's own rounds against them, so each phase gets
+# exactly 2 fixes and 3 reviews, never an earlier phase's unused budget, and a
+# phase segment is at most 7 hops deep. At most 4 phase runs (5 phases) per
+# chain.
+#
+# A phase run that ends on #stackOn itself (it committed onto phase k's branch
+# instead of opening its own PR) is not reviewed: factory-handoff takes it.
+#
+# The session key includes stackOn, so re-labelling the issue (a new plan and
+# a new phase-1 PR) starts each phase fresh instead of resuming the previous
+# stack's session.
+apiVersion: core.aktis.ai/v1alpha1
+kind: EventTrigger
+metadata:
+  name: factory-phase
+spec:
+  sourceRef: runs
+  match:
+    cel: >-
+      source == "runs" && kind == "run" &&
+      body.trigger == "factory-review" && body.status == "succeeded" &&
+      has(body.outcome.verdict) && body.outcome.verdict == "ready" &&
+      has(body.params.phase) && has(body.params.phases) && has(body.params.issue) && has(body.params.stack) &&
+      body.params.phase.matches('^[1-5]$') && body.params.phases.matches('^[1-5]$') &&
+      body.params.issue.matches('^[1-9][0-9]*$') &&
+      int(body.params.phase) < int(body.params.phases) &&
+      (!("factory-phase" in body.chain.counts) || body.chain.counts["factory-phase"] < 4)
+  params:
+    repository: body.params.repository
+    # The issue: acks and results go there, as for factory-triage.
+    number: body.params.issue
+    issue: body.params.issue
+    phase: string(int(body.params.phase) + 1)
+    phases: body.params.phases
+    # The phase-k PR that was just reviewed; this phase branches from it.
+    stackOn: body.params.number
+    # The chain's fix and review counts when this phase starts. factory-fix,
+    # factory-review and factory-handoff cap each phase's own rounds against
+    # them (2 fixes, 3 reviews), so a phase never inherits an earlier one's
+    # unused budget and every phase segment ends well inside RUN_EVENT_MAX_DEPTH.
+    fixBase: 'string("factory-fix" in body.chain.counts ? body.chain.counts["factory-fix"] : 0)'
+    reviewBase: 'string("factory-review" in body.chain.counts ? body.chain.counts["factory-review"] : 0)'
+    stack: >-
+      body.params.stack == "" ? body.params.number : body.params.stack + "," + body.params.number
+    closesIssue: >-
+      string(int(body.params.phase) + 1) == body.params.phases ? body.params.issue : ""
+    draft: >-
+      string(int(body.params.phase) + 1) == body.params.phases ? "false" : "true"
+  # Its own session per phase: continuing phase k's session would resume on
+  # phase k's branch and PR instead of starting a new one on top of it.
+  sessionKey: "github:{{repository}}#{{number}}:phase-{{phase}}-on-{{stackOn}}"
+  target:
+    agentRef: "opencode-swe-agent"
+    promptTemplate: |
+      Continue GitHub issue {{repository}}#{{issue}} with phase {{phase}} of
+      {{phases}}. Read the issue and its comments first, including the
+      planner's phased plan: `gh issue view {{issue}} --repo {{repository}} --comments`.
+
+      The earlier phases are open pull requests, stacked bottom first:
+      {{stack}}. Phase {{phase}} builds on the most recent one, #{{stackOn}}:
+      1. Find its branch: `gh pr view {{stackOn}} --repo {{repository}} --json state,headRefName`.
+      2. If #{{stackOn}} is still open, check out its branch and create a new
+         branch from it for this phase. Open your pull request with
+         `--base <that branch>`. If it is no longer open, work from the default
+         branch instead.
+      3. Implement ONLY phase {{phase}} as the plan describes it. Don't redo or
+         rework earlier phases beyond what this phase needs.
+      4. Prefix the pull request's title with "[{{phase}}/{{phases}}]". In its
+         description, say that it is phase {{phase}} of {{phases}} of
+         #{{issue}}, stacked on #{{stackOn}}, and must be merged after it.
+         Don't add a closing keyword (Closes, Fixes, Resolves) for #{{issue}}
+         yourself: the runner links the issue from the last phase's pull
+         request only, and keeps the earlier ones as drafts.
+
+      Work only in {{repository}}. Do not create a new repository and do not
+      substitute any other repository -- if you cannot complete this phase as
+      planned, stop and post a comment on #{{issue}} explaining exactly what's
+      blocking you.
+
+      Before you open the pull request, review your own diff as a strict
+      reviewer would and fix what you find. Trace each change's unhappy paths end
+      to end (errors, timeouts, retries, and what the caller or UI then does),
+      more than one of anything (concurrent requests, several replicas or tabs,
+      replays), security (auth, CSRF, token replay, secrets in logs or files,
+      untrusted input), resources that must be released or bounded (connections,
+      timers, shared rate limits), and upgrade and rollout with old and new
+      versions side by side. Make sure the description claims only what the code
+      does, and that the new paths are tested. Every issue the automated review
+      finds later costs a full fix-and-review round.
+
+      Once you open the pull request, an automated review of it starts on its
+      own, so do not ask anyone to apply review labels.
+  reply:
+    github:
+      repository: "{{repository}}"
+      issueNumber: "{{number}}"
+      ack: "🤖 Starting phase {{phase}} of {{phases}}, stacked on #{{stackOn}}."
+      result: true
+  onComplete:
+    emitTo: runs
+    newSegment: true

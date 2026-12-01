@@ -19,6 +19,17 @@ describe("loadConfig event sources (ADR 0048)", () => {
   });
 });
 
+describe("loadConfig RUN_EVENT_MAX_SEGMENTS", () => {
+  it("defaults to 8 and reads a positive integer", () => {
+    expect(loadConfig({}).runEventMaxSegments).toBe(8);
+    expect(loadConfig({ RUN_EVENT_MAX_SEGMENTS: "3" }).runEventMaxSegments).toBe(3);
+  });
+
+  it.each(["0", "-1", "x", ""])("falls back to 8 for %j", (raw) => {
+    expect(loadConfig({ RUN_EVENT_MAX_SEGMENTS: raw }).runEventMaxSegments).toBe(8);
+  });
+});
+
 describe("loadConfig RUN_EVENT_MAX_DEPTH (docs/adr/0052 §1)", () => {
   it("defaults to 12 and reads a positive integer", () => {
     expect(loadConfig({}).runEventMaxDepth).toBe(12);
