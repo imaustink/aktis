@@ -10,8 +10,8 @@
 # with `body.checks.state`:
 #
 #   passing / none   -> factory-phase (a phase that isn't the last), else factory-handoff
-#   failing          -> factory-fix (it fixes or re-runs failing checks), within the fix cap
-#   pending / closed -> factory-handoff, saying why
+#   failing          -> factory-fix (it pushes a fix for failing checks; a fix that pushes nothing is handed off), within the fix cap
+#   pending / unknown / closed, or no body.checks -> factory-handoff, saying why
 #
 # The phase and cap params are carried through unchanged. `origin` and
 # `headRepository` keep github-pr-review's fork rule: a fork PR's failing

@@ -66,6 +66,23 @@ func route(t *testing.T, triggers []*EventTriggerDescriptor, envelopeJSON string
 	return routed{trigger: m.Trigger.Name, params: m.StringParams}
 }
 
+// matchingTriggers is every trigger whose match accepts the event, not only
+// route()'s winner: complements must never overlap.
+func matchingTriggers(t *testing.T, triggers []*EventTriggerDescriptor, envelopeJSON string) []string {
+	t.Helper()
+	var e Envelope
+	require.NoError(t, json.Unmarshal([]byte(envelopeJSON), &e))
+	var names []string
+	for _, d := range triggers {
+		m, err := MatchEventTriggers([]*EventTriggerDescriptor{d}, e, "s")
+		require.NoError(t, err)
+		if m != nil {
+			names = append(names, d.Name)
+		}
+	}
+	return names
+}
+
 func runEvent(t *testing.T, trigger string, outcome map[string]any, status string, counts map[string]int, params map[string]string) string {
 	t.Helper()
 	if status == "" {
@@ -254,7 +271,8 @@ func TestFactoryChecksRouting(t *testing.T) {
 		"passing": "ready to merge and its checks pass",
 		"none":    "it has no checks",
 		"":        "its checks could not be read",
-		"pending": "still running after 60 minutes",
+		"unknown": "its checks could not be read",
+		"pending": "still running when the wait timed out",
 		"closed":  "closed while waiting for its checks",
 	} {
 		t.Run("checks "+state+" on an unphased PR hand off", func(t *testing.T) {
@@ -295,6 +313,25 @@ func TestFactoryChecksRouting(t *testing.T) {
 		got := afterChecks(t, triggers, "factory-review", nil, phase1, "pending")
 		require.Equal(t, "factory-handoff", got.trigger)
 		require.Contains(t, got.params["reason"], "still running")
+	})
+
+	for _, state := range []string{"", "unknown"} {
+		t.Run("a phase whose checks could not be read ("+state+") doesn't start the next phase", func(t *testing.T) {
+			got := afterChecks(t, triggers, "factory-review", nil, phase1, state)
+			require.Equal(t, "factory-handoff", got.trigger)
+			require.Contains(t, got.params["reason"], "its checks could not be read")
+			// route() picks one winner by name; factory-phase must not match at all.
+			held := route(t, triggers, runEvent(t, "factory-review", map[string]any{"verdict": "ready"}, "", nil, phase1))
+			ev := withChecks(t, runEvent(t, "factory-checks", map[string]any{}, "", map[string]int{"factory-checks": 1}, held.params), state)
+			require.Equal(t, []string{"factory-handoff"}, matchingTriggers(t, triggers, ev))
+		})
+	}
+
+	t.Run("the last phase whose checks could not be read is not reported done", func(t *testing.T) {
+		last := map[string]string{"repository": "acme/widgets", "number": "14", "issue": "7", "phase": "3", "phases": "3", "stack": "12,13"}
+		got := afterChecks(t, triggers, "factory-review", nil, last, "unknown")
+		require.Equal(t, "factory-handoff", got.trigger)
+		require.Contains(t, got.params["reason"], "its checks could not be read")
 	})
 
 	t.Run("ai-review: a same-repo PR's failing checks are fixed, a fork's are handed off", func(t *testing.T) {

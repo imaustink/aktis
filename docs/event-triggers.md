@@ -453,7 +453,7 @@ body: {
     origin: { login, accountId?, repository },
   },
   checks: {                                  # only with onComplete.waitForChecks, §10
-    state:   "passing" | "failing" | "pending" | "none" | "closed",
+    state:   "passing" | "failing" | "pending" | "none" | "closed" | "unknown",
     headSha: "<the PR head commit evaluated>",
     failing: ["test", ...],                  # check/status names, at most 20
     pending: ["e2e", ...],                   # check/status names still running, at most 20
@@ -611,6 +611,11 @@ workflow (docs/adr/0057), which publishes it once every hold is released:
     concluding either.
   - `pending`: the timeout passed with checks still running (listed in
     `pending`).
+  - `unknown`: the timeout passed without a single successful read of the
+    PR or its checks, so nothing is known about them (`headSha` is `""`).
+    The likeliest cause is a missing App permission (every read 403s); the
+    gateway logs a warning with the last error. Route it like a missing
+    `body.checks`: never as "still running", never as passing.
   - `none`: the head has no check runs or statuses at all. Right after a
     push CI may not have registered any yet, so zero checks are only
     concluded `none` once 3 minutes have passed since the hold started and
@@ -621,7 +626,8 @@ workflow (docs/adr/0057), which publishes it once every hold is released:
   A push while held moves the head: every poll re-reads the PR and evaluates
   its current head, and `headSha` is the commit evaluated. `failing` and
   `pending` hold check-run names and status contexts, each capped at 20.
-  A GitHub read that fails is retried and never concludes a state. Params
+  A GitHub read that fails is retried and never concludes a state (only
+  `unknown`, at the timeout, when no read ever succeeded). Params
   that aren't a repository and a positive number publish at once **without**
   `body.checks` (logged), so a trigger routes on `has(body.checks)` before
   reading it. It does not restart the chain's depth (no human acted). The

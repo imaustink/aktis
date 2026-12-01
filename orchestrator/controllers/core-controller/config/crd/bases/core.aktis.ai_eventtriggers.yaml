@@ -149,8 +149,9 @@ spec:
                       params have all finished (check runs and commit statuses), the pull
                       request is closed or merged, or timeoutMinutes pass. The event is then
                       published with body.checks: {state, headSha, failing, pending}, state
-                      being passing, failing, pending (timed out), none (no checks at all) or
-                      closed. Params that are not a repository and a positive number publish
+                      being passing, failing, pending (timed out), none (no checks at all),
+                      closed, or unknown (timed out without one successful read of the
+                      checks). Params that are not a repository and a positive number publish
                       at once without body.checks. With waitUntilClosed, the checks are
                       waited for after the close; with serialize, before the queue.
                     properties:

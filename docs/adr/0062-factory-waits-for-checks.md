@@ -18,7 +18,7 @@ and then the PR is handed off. Nothing ever looks at how CI finished.
 flaky tool install on the runner. The reviewer saw it and correctly called it
 "not this diff", so it didn't count as blocking. A red pull request still can't
 merge, though, and the fix runs are already told to make every failing check
-pass, whatever the cause, including by re-running it.
+pass, whatever the cause.
 
 A review can't wait for CI: it gets one turn. Whether CI has finished is a
 fact on GitHub, not a judgment. So, following 0052, the gate is deterministic
@@ -36,7 +36,10 @@ routing, not a prompt instruction.
      push whose CI hasn't registered yet isn't mistaken for "no CI".
    - The published event carries `body.checks = {state, headSha, failing,
      pending}`, where `state` is one of `passing`, `failing`, `pending`
-     (timed out), `none` or `closed`.
+     (timed out), `none`, `closed`, or `unknown` (timed out without one
+     successful read, e.g. the App lacks a permission: a failed read is
+     retried and never decides the result, and a hold that never read
+     anything must not report its checks as still running).
 2. **A new runless trigger, `factory-checks`**, takes every successful `ready`
    review: from `factory-review`, and from `github-pr-review`. It
    - acks on the PR ("waiting for checks");
@@ -46,12 +49,17 @@ routing, not a prompt instruction.
    - holds its completion with `waitForChecks`.
 3. **Routing on the result**, with the three routes partitioning it:
    - **`passing` or `none`:** `factory-phase` for a phase that isn't the last
-     (0061), otherwise `factory-handoff`.
+     (0061), otherwise `factory-handoff`. A completion without `body.checks`
+     (bad params, or an older gateway during a rollout) or with `unknown`
+     never starts the next phase.
    - **`failing`:** `factory-fix`, within the same fix cap as a
      changes-requested review, and only on a same-repository branch. Its
-     prompt now covers both reasons it runs.
-   - **`pending`, `closed`, failing with no fixes left, or failing on a fork:**
-     `factory-handoff`, with a reason that says which.
+     prompt now covers both reasons it runs. A fix run that pushes nothing
+     (say, it only re-ran a flaky job) is handed off like any commitless fix;
+     nothing waits on that re-run.
+   - **`pending`, `closed`, `unknown` or no `body.checks`, failing with no
+     fixes left, or failing on a fork:** `factory-handoff`, with a reason that
+     says which.
 
    A `ready` review no longer goes to `factory-handoff` or `factory-phase`
    directly. Changes-requested reviews don't wait, so the fix loop isn't
@@ -60,8 +68,8 @@ routing, not a prompt instruction.
 ## Consequences
 
 - A PR is handed over only after its checks finished green, or with a reason
-  that says they didn't: still running after the timeout, failing with the
-  fix rounds used up, or failing on a fork.
+  that says they didn't: still running after the timeout, unreadable,
+  failing with the fix rounds used up, or failing on a fork.
 - A phase (0061) builds on the previous phase only once that phase's checks
   pass.
 - Each ready verdict adds one runless hop and the wait for CI. That's usually

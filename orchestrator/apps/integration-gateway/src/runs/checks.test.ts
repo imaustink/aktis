@@ -102,10 +102,15 @@ describe("checksVerdict (onComplete.waitForChecks)", () => {
     expect(checksVerdict(undefined, undefined, at(30 * MIN))).toBeUndefined();
   });
 
-  it("at the timeout without a fresh read: the last read (none stays none), else pending with nothing known", () => {
+  it("at the timeout without a fresh read: the last read (none stays none)", () => {
     expect(checksVerdict(undefined, reading("pending", { pending: ["test"] }), at(60 * MIN))).toEqual(reading("pending", { pending: ["test"] }));
     expect(checksVerdict(undefined, reading("none"), at(60 * MIN))).toEqual(reading("none"));
-    expect(checksVerdict(undefined, undefined, at(60 * MIN))).toEqual({ state: "pending", headSha: "", failing: [], pending: [] });
+  });
+
+  it("at the timeout with no successful read at all: unknown, never pending", () => {
+    expect(checksVerdict(undefined, undefined, at(60 * MIN))).toEqual({ state: "unknown", headSha: "", failing: [], pending: [] });
+    expect(checksVerdict(undefined, undefined, at(90 * MIN))?.state).toBe("unknown");
+    expect(checksVerdict(undefined, undefined, at(60 * MIN - 1))).toBeUndefined();
   });
 
   it("caps each list at 20 names", () => {

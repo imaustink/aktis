@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApplicationFailure } from "@temporalio/common";
 import { parseBody, type Envelope, type EventSourceResource } from "@aktis/event-triggers";
 import type { ClaudeTokenStore } from "./claude-auth/store.js";
 import { StaticEventSourceRegistry, type EventSourceLookup, type SecretLookup } from "./event-sources.js";
@@ -2060,6 +2061,29 @@ describe("held run events and conflict events (docs/adr/0055)", () => {
       await waitFor(() => expect(runEvents(h)).toHaveLength(1));
       expect(h.getCommitChecks.mock.calls.length).toBeGreaterThanOrEqual(2);
       expect(checksOf(h)).toEqual({ state: "passing", headSha: SHA, failing: [], pending: [] });
+    });
+
+    it("times out to unknown, with a warning, when no read of the checks ever succeeds (e.g. a missing permission)", async () => {
+      const h = await start();
+      h.getPullRequest.mockResolvedValue(pr());
+      // Non-retryable, so each poll fails at once instead of after the
+      // activity's ~75s of retries: what is under test is the hold's timeout.
+      h.getCommitChecks.mockRejectedValue(
+        ApplicationFailure.nonRetryable("GitHub GET /repos/acme/widgets/commits/x/status failed: 403 Resource not accessible by integration"),
+      );
+      chain(h);
+      await h.temporal.runs.startHeld("checks-unreadable", {
+        completed: {
+          envelope: { source: "github", kind: "webhook", id: "d-2", time: "t", headers: {}, sender: {}, repository: "acme/widgets", body: {} },
+          sender: { login: "alice" },
+          trigger: CHECKS,
+          finished: { status: "succeeded" },
+        },
+        waitForChecks: { pr: { owner: "acme", repo: "widgets", number: 12 }, timeoutMs: 500 },
+      });
+      await waitFor(() => expect(runEvents(h)).toHaveLength(1));
+      expect(checksOf(h)).toEqual({ state: "unknown", headSha: "", failing: [], pending: [] });
+      expect(h.logs.some((l) => l.includes("WARNING no read of the checks on acme/widgets#12 succeeded") && l.includes("403"))).toBe(true);
     });
 
     it.each([

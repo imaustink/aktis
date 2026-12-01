@@ -43,7 +43,7 @@ spec:
     cel: >-
       source == "runs" && kind == "run" &&
       body.trigger == "factory-checks" &&
-      (!has(body.checks) || body.checks.state in ["passing", "none"]) &&
+      has(body.checks) && body.checks.state in ["passing", "none"] &&
       has(body.params.phase) && has(body.params.phases) && has(body.params.issue) && has(body.params.stack) &&
       body.params.phase.matches('^[1-5]$') && body.params.phases.matches('^[1-5]$') &&
       body.params.issue.matches('^[1-9][0-9]*$') &&

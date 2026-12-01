@@ -5,13 +5,17 @@
  * module (workflows.ts), so it must not touch Node, the network or the clock.
  */
 
-/** `body.checks.state` on a published completion. */
-export type ChecksState = "passing" | "failing" | "pending" | "none" | "closed";
+/**
+ * `body.checks.state` on a published completion. "unknown": the hold timed
+ * out without a single successful read of the PR's checks (e.g. the App
+ * lacks Checks: read or Commit statuses: read), so nothing is known about them.
+ */
+export type ChecksState = "passing" | "failing" | "pending" | "none" | "closed" | "unknown";
 
 /** What a completion held by `waitForChecks` is published with, as `body.checks`. */
 export interface ChecksBody {
   state: ChecksState;
-  /** The head commit evaluated ("" when the PR could not be read, or is gone). */
+  /** The head commit evaluated ("" when the PR could not be read -- state "unknown" -- or is gone). */
   headSha: string;
   /** Names of the failing check runs / statuses, at most {@link CHECKS_LIST_MAX}. */
   failing: string[];
@@ -39,7 +43,7 @@ export interface CommitStatusInfo {
 }
 
 /** One read of a PR's checks: its head commit's checks classified, or "closed" when the PR is closed, merged or gone. */
-export type ChecksReading = ChecksBody;
+export type ChecksReading = ChecksBody & { state: Exclude<ChecksState, "unknown"> };
 
 /** Each list in `body.checks` is capped at this many names. */
 export const CHECKS_LIST_MAX = 20;
@@ -135,8 +139,9 @@ export interface ChecksTiming {
  *  - none: done once the grace has passed since the hold started -- and since
  *    the current head was first seen, so a push mid-hold gets its own grace;
  *  - otherwise, at the timeout: "pending" with the checks still running (or
- *    "none" when the last read still found no checks at all; with no read at
- *    all, "pending" with nothing listed).
+ *    "none" when the last read still found no checks at all). With no
+ *    successful read at all, "unknown": a hold whose every read failed knows
+ *    nothing about the checks, and must not claim they are still running.
  */
 export function checksVerdict(reading: ChecksReading | undefined, last: ChecksReading | undefined, t: ChecksTiming): ChecksBody | undefined {
   if (reading) {
@@ -145,7 +150,7 @@ export function checksVerdict(reading: ChecksReading | undefined, last: ChecksRe
   }
   if (t.elapsedMs >= t.timeoutMs) {
     const seen = reading ?? last;
-    if (!seen) return { state: "pending", headSha: "", failing: [], pending: [] };
+    if (!seen) return { state: "unknown", headSha: "", failing: [], pending: [] };
     return checksBody({ ...seen, state: seen.state === "none" ? "none" : "pending" });
   }
   return undefined;

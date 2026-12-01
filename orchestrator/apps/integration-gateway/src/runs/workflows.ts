@@ -384,12 +384,14 @@ async function awaitChecks(input: HeldRunEventInput, name: string): Promise<Chec
   const pollMs = input.settings.checksPollMs ?? DEFAULT_RUN_SETTINGS.checksPollMs!;
   const graceMs = input.settings.checksGraceMs ?? DEFAULT_RUN_SETTINGS.checksGraceMs!;
   const progress: ChecksProgress = input.checksProgress ?? { startedAt: Date.now() };
+  let lastError: string | undefined;
   for (let i = 0; ; i++) {
     let reading: ChecksReading | undefined;
     try {
       reading = await checkReads.readChecks(pr);
     } catch (error) {
-      await effects.log(`held run event ${name}: could not read the checks on ${refKey(pr)} (${messageOf(error)}); trying again next poll`);
+      lastError = messageOf(error);
+      await effects.log(`held run event ${name}: could not read the checks on ${refKey(pr)} (${lastError}); trying again next poll`);
     }
     const now = Date.now();
     if (reading) {
@@ -406,6 +408,16 @@ async function awaitChecks(input: HeldRunEventInput, name: string): Promise<Chec
       timeoutMs,
       graceMs,
     });
+    if (verdict?.state === "unknown") {
+      // No read succeeded in the whole hold: say so plainly. A 403 on every
+      // read usually means the GitHub App lacks Checks: read or Commit
+      // statuses: read on this repository.
+      await effects.log(
+        `held run event ${name}: WARNING no read of the checks on ${refKey(pr)} succeeded in ${Math.round(timeoutMs / 60000)} minutes` +
+          `${lastError ? ` (last error: ${lastError})` : ""}; publishing checks state unknown. A 403 usually means the GitHub App lacks the Checks: read or Commit statuses: read permission`,
+      );
+      return verdict;
+    }
     if (verdict) {
       await effects.log(`held run event ${name}: checks on ${refKey(pr)} ${verdict.headSha ? `at ${verdict.headSha.slice(0, 12)} ` : ""}are ${verdict.state}`);
       return verdict;

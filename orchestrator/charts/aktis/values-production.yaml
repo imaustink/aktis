@@ -1282,7 +1282,7 @@ extraManifests:
         cel: >-
           source == "runs" && kind == "run" &&
           body.trigger == "factory-checks" &&
-          (!has(body.checks) || body.checks.state in ["passing", "none"]) &&
+          has(body.checks) && body.checks.state in ["passing", "none"] &&
           has(body.params.phase) && has(body.params.phases) && has(body.params.issue) && has(body.params.stack) &&
           body.params.phase.matches('^[1-5]$') && body.params.phases.matches('^[1-5]$') &&
           body.params.issue.matches('^[1-9][0-9]*$') &&
@@ -2072,7 +2072,7 @@ extraManifests:
             (!("factory-fix" in body.chain.counts) || body.chain.counts["factory-fix"] - (has(body.params.fixBase) && body.params.fixBase.matches('^[0-9]+$') ? int(body.params.fixBase) : 0) < 2) &&
             (!has(body.params.origin) || body.params.origin != "github-pr-review" ||
              (has(body.params.headRepository) && body.params.headRepository == body.params.repository))) &&
-            !((!has(body.checks) || body.checks.state in ["passing", "none"]) &&
+            !(has(body.checks) && body.checks.state in ["passing", "none"] &&
             has(body.params.phase) && has(body.params.phases) && has(body.params.issue) && has(body.params.stack) &&
             body.params.phase.matches('^[1-5]$') && body.params.phases.matches('^[1-5]$') &&
             body.params.issue.matches('^[1-9][0-9]*$') &&
@@ -2096,7 +2096,7 @@ extraManifests:
             "phase " + body.params.phase + " of " + body.params.phases + " did not open a pull request, so the rest of" +
             " the plan needs a human (the earlier phases' pull requests are still drafts)" :
           (body.trigger == "factory-checks" && has(body.checks) && body.checks.state == "pending") ?
-            "the reviewer judged it ready to merge, but its checks were still running after 60 minutes, so they" +
+            "the reviewer judged it ready to merge, but its checks were still running when the wait timed out, so they" +
             " need a look before it merges" :
           (body.trigger == "factory-checks" && has(body.checks) && body.checks.state == "closed") ?
             "the pull request was closed while waiting for its checks" :
@@ -2108,6 +2108,9 @@ extraManifests:
           (body.trigger == "factory-checks" && has(body.checks) && body.checks.state == "failing") ?
             "the reviewer judged it ready, but its checks are failing and the automated fix rounds are used up" +
             " (see the pull request's checks)" :
+          (body.trigger == "factory-checks" && (!has(body.checks) || body.checks.state == "unknown")) ?
+            "the reviewer judged it ready to merge, but its checks could not be read, so they need a look before it" +
+            " merges" :
           (body.trigger == "factory-checks" &&
            has(body.params.phase) && has(body.params.phases) && body.params.phases != "" && body.params.phases != "1" &&
            body.params.phase == body.params.phases) ?
@@ -2118,8 +2121,6 @@ extraManifests:
           (body.trigger == "factory-resync" && body.status != "succeeded") ? "the automated conflict resolution did not succeed" :
           body.trigger == "factory-resync" ? "the automated conflict resolution pushed no changes, so the conflicts need a human" :
           body.status != "succeeded" ? "the review run did not succeed" :
-          (body.trigger == "factory-checks" && !has(body.checks)) ?
-            "the reviewer judged it ready to merge (its checks could not be read)" :
           (body.trigger == "factory-checks" && body.checks.state == "none") ?
             "the reviewer judged it ready to merge (it has no checks)" :
           body.trigger == "factory-checks" ? "the reviewer judged it ready to merge and its checks pass" :
