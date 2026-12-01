@@ -10,6 +10,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/agentrun"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/authz"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/catalog"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/temporal/activities"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/temporal/workflows"
@@ -147,6 +148,36 @@ func TestBridgedAgentRunsToAFinalReply(t *testing.T) {
 
 	// No ToolRun: the agent's own tools are its image's business.
 	require.Empty(t, le.launches)
+}
+
+// issue #396: the Secrets the pre-flight created for this launch (the Claude
+// write-back grant) reach the AgentRun launch, which makes the run own them.
+// The run-credentials Secret is referenced, not owned: it is shared by every
+// launch of this agent for this caller.
+func TestBridgedAgentLaunchCarriesOwnedSecrets(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+	le.authorizeVerdict = func() authz.Verdict {
+		return authz.Verdict{
+			Kind: authz.KindAuthorized, SecretName: "run-creds-abc", EnvVarNames: []string{"CLAUDE_WRITEBACK_TOKEN"},
+			OwnedSecretNames: []string{"claude-writeback-grant-1"},
+		}
+	}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "add retry logic to the fetcher", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Final: true, Message: "done"}, 2*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+
+	require.Len(t, le.agentRunLaunches, 1)
+	require.Equal(t, []string{"claude-writeback-grant-1"}, le.agentRunLaunches[0].OwnedSecretNames)
+	require.Equal(t, "run-creds-abc", le.agentRunLaunches[0].CredentialSecretName)
 }
 
 // HITL has no dedicated message pair: a question IS a non-final reply, and the
