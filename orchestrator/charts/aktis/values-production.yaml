@@ -552,6 +552,25 @@ openwebui:
         requests: { cpu: 10m, memory: 32Mi }
         limits: { memory: 128Mi }
 
+  # The chart ships no probes: a hung Open WebUI was never restarted and
+  # stayed in the Service. /health answers 200 without auth once the server
+  # is up; startup (migrations, model list) gets up to 10 minutes.
+  startupProbe:
+    httpGet: { path: /health, port: http }
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 60
+  livenessProbe:
+    httpGet: { path: /health, port: http }
+    periodSeconds: 30
+    timeoutSeconds: 10
+    failureThreshold: 5
+  readinessProbe:
+    httpGet: { path: /health, port: http }
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+
   # Sourced from a Secret (chart PR #27) instead of plaintext here, so it
   # doesn't land in the Helm release's stored values. NOT a Pocket ID token --
   # Open WebUI has no refresh mechanism of its own (a static API-key field,
