@@ -152,9 +152,19 @@ agent-orchestrator:
   # Qdrant exists in this cluster, so this single-replica dev/demo instance
   # backs both the temporal-engine's catalog index and the orchestrator's
   # caller-tool index. See charts/agent-orchestrator's
-  # values.yaml for the production caveats (no backup/DR story).
+  # values.yaml for the production caveats. The homelab backs its volume up
+  # nightly to R2 (Longhorn recurring-job group r2-backup), selected by the
+  # labels below: Longhorn copies a PVC's recurring-job labels onto its volume.
+  # They're in the StatefulSet's volumeClaimTemplates, which Kubernetes won't
+  # change on an existing StatefulSet: changing them needs the StatefulSet
+  # deleted with --cascade=orphan (Argo CD recreates it; pod and PVC stay),
+  # and an existing PVC labelled once, since templates only apply at creation.
   qdrant:
     enabled: true
+    persistence:
+      additionalLabels:
+        recurring-job.longhorn.io/source: enabled
+        recurring-job-group.longhorn.io/r2-backup: enabled
 
   # Conversation sessions (docs/adr/0016) and integration-gateway's session
   # pages. Points at "agent-orchestrator-redis"
@@ -569,6 +579,11 @@ openwebui:
 
   persistence:
     size: 2Gi
+    # Nightly R2 backup in the homelab (Longhorn recurring-job group
+    # r2-backup): Longhorn copies the PVC's recurring-job labels onto its volume.
+    labels:
+      recurring-job.longhorn.io/source: enabled
+      recurring-job-group.longhorn.io/r2-backup: enabled
 
   service:
     type: ClusterIP
