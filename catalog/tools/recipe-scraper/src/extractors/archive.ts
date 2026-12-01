@@ -1,3 +1,4 @@
+import { config } from "../config.js";
 import { downloadBytes, guardedFetch } from "../util/download.js";
 import type { Extraction } from "../types.js";
 import { readableText } from "./readable.js";
@@ -78,16 +79,29 @@ export function snapshotDate(timestamp: string): string {
  * Text of the most recent archived copy of `url`, or null when the archive
  * has none or can't be reached. Never throws: the caller falls back to
  * reporting the original bot check.
+ *
+ * The whole fallback (index lookup and snapshot download, bodies included)
+ * shares one deadline, `timeoutMs`. Per-request timeouts stop once headers
+ * arrive, and web.archive.org can be slow to send a body; without this a
+ * stalled body would end the job with the engine's timeout instead of the
+ * site_blocked "paste the recipe" message.
  */
-export async function extractArchived(url: URL, blockedDetail: string): Promise<Extraction | null> {
+export async function extractArchived(
+  url: URL,
+  blockedDetail: string,
+  { timeoutMs = config.fetchTimeoutMs }: { timeoutMs?: number } = {},
+): Promise<Extraction | null> {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), timeoutMs);
+  const { signal } = deadline;
   try {
-    const res = await guardedFetch(cdxQueryUrl(url));
+    const res = await guardedFetch(cdxQueryUrl(url), { signal });
     if (!res.ok) return null;
     const snapshot = parseCdx(await res.json(), url);
     if (!snapshot) return null;
 
     const archiveUrl = snapshotUrl(snapshot);
-    const { bytes, contentType } = await downloadBytes(archiveUrl, MAX_ARCHIVED_HTML_BYTES);
+    const { bytes, contentType } = await downloadBytes(archiveUrl, MAX_ARCHIVED_HTML_BYTES, { signal });
     if (contentType && contentType !== "text/html") return null;
 
     const { text, title, readabilityUsed } = readableText(bytes.toString("utf8"), snapshot.original);
@@ -115,5 +129,9 @@ export async function extractArchived(url: URL, blockedDetail: string): Promise<
     };
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
+    // Release anything still reading (e.g. a body we stopped consuming).
+    deadline.abort();
   }
 }
