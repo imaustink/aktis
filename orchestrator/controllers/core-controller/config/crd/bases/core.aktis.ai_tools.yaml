@@ -165,6 +165,26 @@ spec:
                       type: string
                     type: object
                 type: object
+              runtimeClassName:
+                description: |-
+                  runtimeClassName selects the container runtime this Tool's Job pod runs
+                  under -- a sandboxed runtime such as gVisor (`runsc`) or Kata, named by
+                  a RuntimeClass the operator has installed. Passed through to the pod
+                  spec verbatim; the controller does not validate that the class exists
+                  (docs/adr/0063).
+
+                  Three states, following corev1.PodSpec.RuntimeClassName:
+                    - unset: inherit AGENT_DEFAULT_RUNTIME_CLASS, if the operator set one
+                    - "": the cluster's default runtime, opting out of that default
+                    - "<name>": that RuntimeClass
+
+                  On the Tool and not on ToolRun: isolation is the operator's choice, and
+                  a per-invocation override would let a caller pick a weaker runtime than
+                  the catalog entry asked for. Not allowed with agentRef: an agent-backed
+                  Tool runs as its Agent and takes the Agent's runtimeClassName.
+                maxLength: 253
+                pattern: ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                type: string
               secretEnv:
                 description: |-
                   secretEnv are environment variables for the Job container sourced from
@@ -234,6 +254,9 @@ spec:
             - message: defaultIdentity is set on the wrapped Agent, not on an agent-backed
                 Tool
               rule: '!has(self.defaultIdentity) || !has(self.agentRef)'
+            - message: runtimeClassName is set on the wrapped Agent, not on an agent-backed
+                Tool
+              rule: '!has(self.runtimeClassName) || !has(self.agentRef)'
             - message: exactly one of agentRef or (image and serviceAccountName) must
                 be set
               rule: (has(self.agentRef) && !has(self.image) && !has(self.serviceAccountName))

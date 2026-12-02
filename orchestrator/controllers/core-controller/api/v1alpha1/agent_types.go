@@ -152,6 +152,24 @@ type AgentSpec struct {
 	// +required
 	ServiceAccountName string `json:"serviceAccountName"`
 
+	// runtimeClassName selects the container runtime this Agent's Job pod
+	// runs under -- a sandboxed runtime such as gVisor (`runsc`) or Kata,
+	// named by a RuntimeClass the operator has installed. Passed through to
+	// the pod spec verbatim; the controller does not validate that the class
+	// exists (docs/adr/0063).
+	//
+	// Three states, following corev1.PodSpec.RuntimeClassName:
+	//   - unset: inherit AGENT_DEFAULT_RUNTIME_CLASS, if the operator set one
+	//   - "": the cluster's default runtime, opting out of that default
+	//   - "<name>": that RuntimeClass
+	//
+	// On the Agent and not on AgentRun, so a caller cannot pick a weaker
+	// runtime than the catalog entry asked for.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	RuntimeClassName *string `json:"runtimeClassName,omitempty"`
+
 	// env are static, non-secret environment variables for the Job container.
 	// +optional
 	Env []EnvVar `json:"env,omitempty"`

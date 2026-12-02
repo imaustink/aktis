@@ -231,6 +231,7 @@ func buildJob(run *toolv1alpha1.ToolRun, tool *toolv1alpha1.Tool) (*batchv1.Job,
 		},
 		image:              tool.Spec.Image,
 		serviceAccountName: tool.Spec.ServiceAccountName,
+		runtimeClassName:   tool.Spec.RuntimeClassName,
 		args:               args,
 		staticEnv:          slices.Concat(tool.Spec.Env, toolEventEnv(run.Spec)),
 		// mergeSecretEnv lets a caller inject a per-invocation credential

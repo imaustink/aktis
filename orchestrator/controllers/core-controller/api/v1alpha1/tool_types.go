@@ -73,6 +73,7 @@ type ResourceRequirements struct {
 // kind interchangeably without the orchestrator guessing which launch path
 // applies.
 // +kubebuilder:validation:XValidation:rule="!has(self.defaultIdentity) || !has(self.agentRef)",message="defaultIdentity is set on the wrapped Agent, not on an agent-backed Tool"
+// +kubebuilder:validation:XValidation:rule="!has(self.runtimeClassName) || !has(self.agentRef)",message="runtimeClassName is set on the wrapped Agent, not on an agent-backed Tool"
 // +kubebuilder:validation:XValidation:rule="(has(self.agentRef) && !has(self.image) && !has(self.serviceAccountName)) || (!has(self.agentRef) && has(self.image) && has(self.serviceAccountName))",message="exactly one of agentRef or (image and serviceAccountName) must be set"
 type ToolSpec struct {
 	// description is fed to the orchestrator's embedder for RAG tool retrieval.
@@ -136,6 +137,26 @@ type ToolSpec struct {
 	// unless agentRef is set.
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+
+	// runtimeClassName selects the container runtime this Tool's Job pod runs
+	// under -- a sandboxed runtime such as gVisor (`runsc`) or Kata, named by
+	// a RuntimeClass the operator has installed. Passed through to the pod
+	// spec verbatim; the controller does not validate that the class exists
+	// (docs/adr/0063).
+	//
+	// Three states, following corev1.PodSpec.RuntimeClassName:
+	//   - unset: inherit AGENT_DEFAULT_RUNTIME_CLASS, if the operator set one
+	//   - "": the cluster's default runtime, opting out of that default
+	//   - "<name>": that RuntimeClass
+	//
+	// On the Tool and not on ToolRun: isolation is the operator's choice, and
+	// a per-invocation override would let a caller pick a weaker runtime than
+	// the catalog entry asked for. Not allowed with agentRef: an agent-backed
+	// Tool runs as its Agent and takes the Agent's runtimeClassName.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	RuntimeClassName *string `json:"runtimeClassName,omitempty"`
 
 	// args are static extra container args appended after the caller-supplied input.
 	// +optional

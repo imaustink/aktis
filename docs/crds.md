@@ -112,10 +112,11 @@ former JS `manifest.json` ([ADR 0009](adr/0009-static-build-time-tool-manifests.
   - `tier` (string) — cost/trust class.
   - `agentRef` (string) — names an `Agent` this tool wraps.
   - `image` + `serviceAccountName` (string) — container launch target (the SA must pre-exist).
+  - `runtimeClassName` (*string) — RuntimeClass for the run pod (e.g. gVisor); unset inherits `AGENT_DEFAULT_RUNTIME_CLASS`, `""` opts out of it ([ADR 0063](adr/0063-runtimeclass-passthrough.md)).
   - `args` / `env` / `secretEnv` / `resources` / `timeoutSeconds` — Job container config; `secretEnv` sources from Secret keys, never literals.
   - `identityProviders` ([]string) — `IdentityProvider` CRs the caller must have linked.
   - `defaultIdentity` (enum `agent;delegated`, default `delegated`) — whose credential a call presents on its resource providers: the caller's link, or each provider's `agentCredential` ([ADR 0049](adr/0049-configurable-agent-identity-mode.md) step 5).
-  - **CEL:** exactly one of `agentRef` **or** (`image` **and** `serviceAccountName`); `defaultIdentity` not with `agentRef`.
+  - **CEL:** exactly one of `agentRef` **or** (`image` **and** `serviceAccountName`); `defaultIdentity` and `runtimeClassName` not with `agentRef`.
 - **Status:** `Ready` condition.
 - **Referenced by:** `Skill.toolRefs`, `Agent.toolRefs`, `EventTrigger.target.toolRef`, `ToolRun.toolRef`.
 - **Acted on by:** `tool_controller.go` (validates the launch target, and in `agent` identity that every resource provider has an `agentCredential`); orchestrator (retrieval + dispatch).
@@ -174,6 +175,7 @@ mirrors `Tool` so agents join the same RBAC-scoped retrieval
 - **Key spec fields:**
   - `description` / `input` / `output` / `allowedRoles` (≥1) / `allowedPrincipals` / `tier` — catalog fields.
   - `image` + `serviceAccountName` (**required**; SA must pre-exist).
+  - `runtimeClassName` (*string) — same as the Tool field ([ADR 0063](adr/0063-runtimeclass-passthrough.md)).
   - `orchestratorPrompt` — guidance for the **parent** planner about when to delegate here.
   - `agentPrompt` — the system prompt the **sub-agent's** own loop runs with.
   - `skillRefs` ([]string) — `Skill` CRs this agent may load.
