@@ -26,11 +26,15 @@ var secretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 // launcher references, and the kubelet reads. No workflow, prompt, log line, or
 // Temporal payload sees plaintext.
 //
-// The object carries no ownerReference of its own — the launcher adopts it once
-// the ToolRun/AgentRun exists and has a uid, which is what makes Kubernetes
-// reclaim it with the run instead of leaving one behind per launch. That
-// ordering (create, then adopt) is forced by the CR not existing yet at
-// resolution time.
+// The object carries no ownerReference, and nothing adopts it: no launcher
+// patches one on, and the core-controller does not adopt the Secrets a run's
+// spec.secretEnv references. It does not pile up per launch because its name
+// is stable per (agent, subject) (runIDFor), so a later launch overwrites it.
+// That sharing is also why no run may own it: the first run to be deleted
+// would take the credentials of every later run of that agent for that caller
+// with it. Objects created for exactly one launch (the Claude write-back
+// grant) travel in Verdict.OwnedSecretNames instead, and the AgentRun launcher
+// adopts those once the run exists and has a uid.
 type K8sSecretWriter struct {
 	client    dynamic.Interface
 	namespace string

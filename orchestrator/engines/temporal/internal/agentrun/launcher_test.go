@@ -2,14 +2,20 @@ package agentrun_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/agentrun"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/audit"
@@ -138,4 +144,139 @@ func TestLaunchCarriesTelemetryTargetAndContentCapture(t *testing.T) {
 			require.Equal(t, "metadata", capture)
 		}
 	}
+}
+
+// ownerFixture is a fake cluster holding the given Secrets. The dynamic fake
+// cannot apply a strategic merge patch to an unstructured object, so a
+// reactor applies it against corev1.Secret's patch metadata, as the API
+// server does (ownerReferences merge by uid).
+func ownerFixture(t *testing.T, secrets ...*unstructured.Unstructured) *dynamicfake.FakeDynamicClient {
+	t.Helper()
+	objs := make([]runtime.Object, len(secrets))
+	for i, s := range secrets {
+		objs[i] = s
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{agentrun.GVR: "AgentRunList"}, objs...)
+	client.PrependReactor("patch", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		patch := action.(k8stesting.PatchAction)
+		require.Equal(t, types.StrategicMergePatchType, patch.GetPatchType())
+		current, err := client.Tracker().Get(secretsGVR, patch.GetNamespace(), patch.GetName())
+		if err != nil {
+			return true, nil, err
+		}
+		original, err := json.Marshal(current)
+		require.NoError(t, err)
+		merged, err := strategicpatch.StrategicMergePatch(original, patch.GetPatch(), corev1.Secret{})
+		require.NoError(t, err)
+		updated := &unstructured.Unstructured{}
+		require.NoError(t, json.Unmarshal(merged, &updated.Object))
+		require.NoError(t, client.Tracker().Update(secretsGVR, updated, patch.GetNamespace()))
+		return true, updated, nil
+	})
+	return client
+}
+
+func grantSecret(name string, owners ...metav1.OwnerReference) *unstructured.Unstructured {
+	s := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata":   map[string]any{"name": name, "namespace": "ns"},
+		"stringData": map[string]any{"token": "t"},
+	}}
+	s.SetOwnerReferences(owners)
+	return s
+}
+
+var secretsGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+
+func ownersOf(t *testing.T, client *dynamicfake.FakeDynamicClient, name string) []metav1.OwnerReference {
+	t.Helper()
+	obj, err := client.Resource(secretsGVR).Namespace("ns").Get(context.Background(), name, metav1.GetOptions{})
+	require.NoError(t, err)
+	return obj.GetOwnerReferences()
+}
+
+// setUID gives every created AgentRun a uid, as the API server does; the fake
+// tracker leaves it empty.
+func setUID(client *dynamicfake.FakeDynamicClient, uid types.UID) {
+	client.PrependReactor("create", "agentruns", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		obj := action.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured)
+		obj.SetUID(uid)
+		return false, nil, nil
+	})
+}
+
+func ownedSpec(names ...string) agentrun.LaunchSpec {
+	return agentrun.LaunchSpec{
+		Name: "agentrun-swe-1", AgentRef: "swe", Goal: "g",
+		CallbackURL: "http://gw/callback/w/agentrun-swe-1", OwnedSecretNames: names,
+	}
+}
+
+// issue #396: the write-back grant is owned by its AgentRun (not as
+// controller), so Kubernetes collects it with the run. Other owners stay.
+func TestLaunchAdoptsOwnedSecrets(t *testing.T) {
+	other := metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "other-uid"}
+	client := ownerFixture(t, grantSecret("claude-writeback-grant-a"), grantSecret("claude-writeback-grant-b", other))
+	setUID(client, "run-uid")
+	launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+
+	require.NoError(t, launcher.Launch(context.Background(),
+		ownedSpec("claude-writeback-grant-a", "claude-writeback-grant-b", "claude-writeback-grant-a")))
+
+	want := metav1.OwnerReference{APIVersion: "core.aktis.ai/v1alpha1", Kind: "AgentRun", Name: "agentrun-swe-1", UID: "run-uid"}
+	require.Equal(t, []metav1.OwnerReference{want}, ownersOf(t, client, "claude-writeback-grant-a"))
+	require.ElementsMatch(t, []metav1.OwnerReference{other, want}, ownersOf(t, client, "claude-writeback-grant-b"))
+	owner := ownersOf(t, client, "claude-writeback-grant-a")[0]
+	require.Nil(t, owner.Controller, "the run owns the grant but does not control it")
+	require.Nil(t, owner.BlockOwnerDeletion)
+}
+
+// A retried activity finds the AgentRun already created; the earlier attempt
+// may have died before adopting, so the retry adopts, and adopting twice
+// leaves one reference.
+func TestLaunchRetryAdoptsOwnedSecrets(t *testing.T) {
+	client := ownerFixture(t, grantSecret("grant"))
+	setUID(client, "run-uid")
+	launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec()))
+	require.Empty(t, ownersOf(t, client, "grant"))
+
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec("grant")))
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec("grant")))
+	owners := ownersOf(t, client, "grant")
+	require.Len(t, owners, 1)
+	require.Equal(t, types.UID("run-uid"), owners[0].UID)
+}
+
+// Adoption is best effort: the AgentRun exists, so a grant that cannot be
+// adopted (already swept by the gateway, or the patch refused) never fails
+// the launch, and the rest are still adopted.
+func TestLaunchAdoptionFailureDoesNotFailLaunch(t *testing.T) {
+	client := ownerFixture(t, grantSecret("refused"), grantSecret("ok"))
+	setUID(client, "run-uid")
+	client.PrependReactor("patch", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.(k8stesting.PatchAction).GetName() == "refused" {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "refused", nil)
+		}
+		return false, nil, nil
+	})
+	launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec("missing", "refused", "ok")))
+	require.Empty(t, ownersOf(t, client, "refused"))
+	require.Len(t, ownersOf(t, client, "ok"), 1)
+	_, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
+	require.NoError(t, err)
+}
+
+// No uid, no reference: an ownerReference without one is rejected by the API
+// server, and one with a wrong uid would have the grant collected at once.
+func TestLaunchWithoutUIDAdoptsNothing(t *testing.T) {
+	client := ownerFixture(t, grantSecret("grant"))
+	launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec("grant")))
+	require.Empty(t, ownersOf(t, client, "grant"))
 }

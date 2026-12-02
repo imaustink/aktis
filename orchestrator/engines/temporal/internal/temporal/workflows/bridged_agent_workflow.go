@@ -136,6 +136,7 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 		TimeoutSeconds:       bridgedRunTimeoutSeconds,
 		CredentialSecretName: in.Credentials.SecretName,
 		CredentialEnvVars:    in.Credentials.EnvVars,
+		OwnedSecretNames:     in.Credentials.OwnedSecretNames,
 		ReadOnly:             in.ReadOnly,
 		Params:               in.Params,
 		Outcome:              in.Outcome,

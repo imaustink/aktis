@@ -2,6 +2,7 @@ package agentrun
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 
@@ -9,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/audit"
@@ -58,6 +60,10 @@ type LaunchSpec struct {
 	// OTLPEndpoint sets spec.telemetry.otlpEndpoint (docs/adr/0050 §3c): the
 	// collector the run exports to. Empty: the run exports nothing.
 	OTLPEndpoint string
+	// OwnedSecretNames are Secrets created for THIS launch (the Claude
+	// write-back grant) that the AgentRun should own, so Kubernetes collects
+	// them with it instead of keeping one per launch forever. Names only.
+	OwnedSecretNames []string
 }
 
 // Launcher creates AgentRun CRs. The core-controller reconciles each into a
@@ -79,6 +85,9 @@ type Launcher interface {
 // podGVR lists a run's pods (by the Job controller's job-name label) to tell
 // a pod still starting from an agent that started and stayed silent.
 var podGVR = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+
+// secretGVR is where the Secrets a launch hands to its AgentRun live.
+var secretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 
 type K8sLauncher struct {
 	client    dynamic.Interface
@@ -164,14 +173,76 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 		"spec": crSpec,
 	}}
 
-	_, err := l.client.Resource(GVR).Namespace(l.namespace).Create(ctx, run, metav1.CreateOptions{})
+	created, err := l.client.Resource(GVR).Namespace(l.namespace).Create(ctx, run, metav1.CreateOptions{})
 	if errors.IsAlreadyExists(err) {
-		return nil // activity retry after a successful create
+		// An activity retry after a successful create. The earlier attempt
+		// may have failed before adopting, so adopt again: it is idempotent.
+		if len(spec.OwnedSecretNames) > 0 {
+			existing, getErr := l.client.Resource(GVR).Namespace(l.namespace).Get(ctx, spec.Name, metav1.GetOptions{})
+			if getErr != nil {
+				log.Printf("[agentrun] read AgentRun %s to adopt its secrets: %v (not adopted)", spec.Name, getErr)
+				return nil
+			}
+			l.adoptSecrets(ctx, existing, spec.OwnedSecretNames)
+		}
+		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("create AgentRun %s (agent %s): %w", spec.Name, spec.AgentRef, err)
 	}
+	l.adoptSecrets(ctx, created, spec.OwnedSecretNames)
 	return nil
+}
+
+// adoptSecrets adds a (non-controller) ownerReference to the AgentRun on each
+// named Secret, so the garbage collector deletes them with the run.
+//
+// Best effort, and deliberately so: the AgentRun already exists, and failing
+// the launch here would fail the workflow while the run goes on without it.
+// A Secret that was not adopted is still bounded by the gateway, which deletes
+// expired grants. A Secret that is not there (already swept, or written to
+// another namespace) is skipped: an ownerReference can only name an owner in
+// the dependent's own namespace.
+//
+// A strategic merge patch keyed by uid: it adds this owner without reading the
+// Secret's data, keeps any other owners, and repeats harmlessly on a retry.
+func (l *K8sLauncher) adoptSecrets(ctx context.Context, run *unstructured.Unstructured, names []string) {
+	if len(names) == 0 || run == nil {
+		return
+	}
+	uid := run.GetUID()
+	if uid == "" {
+		log.Printf("[agentrun] AgentRun %s has no uid; %d secret(s) not adopted", run.GetName(), len(names))
+		return
+	}
+	patch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": catalog.Group + "/" + catalog.Version,
+				"kind":       "AgentRun",
+				"name":       run.GetName(),
+				"uid":        string(uid),
+			}},
+		},
+	})
+	if err != nil {
+		log.Printf("[agentrun] build owner patch for AgentRun %s: %v (secrets not adopted)", run.GetName(), err)
+		return
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		_, err := l.client.Resource(secretGVR).Namespace(l.namespace).Patch(ctx, name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
+		switch {
+		case errors.IsNotFound(err):
+			log.Printf("[agentrun] secret %s for AgentRun %s not found in %s; not adopted", name, run.GetName(), l.namespace)
+		case err != nil:
+			log.Printf("[agentrun] adopt secret %s for AgentRun %s: %v (not adopted)", name, run.GetName(), err)
+		}
+	}
 }
 
 func (l *K8sLauncher) GetStatus(ctx context.Context, name string) (toolrun.Status, error) {

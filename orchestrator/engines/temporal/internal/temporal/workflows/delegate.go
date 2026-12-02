@@ -138,9 +138,13 @@ func delegateToAgent(ctx workflow.Context, actx workflow.Context, state *Convers
 		Depth:            1,
 		// A reference, not credentials: the child attaches it to the Jobs it
 		// launches, and the kubelet is the only thing that reads a value.
-		Credentials: credentials{SecretName: verdict.SecretName, EnvVars: verdict.EnvVarNames},
-		ReadOnly:    in.ReadOnly,
-		Params:      in.Params,
+		Credentials: credentials{
+			SecretName:       verdict.SecretName,
+			EnvVars:          verdict.EnvVarNames,
+			OwnedSecretNames: verdict.OwnedSecretNames,
+		},
+		ReadOnly: in.ReadOnly,
+		Params:   in.Params,
 		// Only the agent the trigger forced reports the trigger's outcome;
 		// a planner-chosen delegation in the same turn keeps the default.
 		Outcome: launchOutcome(in, agent.ID, pending),

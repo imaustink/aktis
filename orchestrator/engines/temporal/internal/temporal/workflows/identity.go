@@ -15,6 +15,10 @@ import (
 type credentials struct {
 	SecretName string   `json:"secretName,omitempty"`
 	EnvVars    []string `json:"envVars,omitempty"`
+	// OwnedSecretNames are Secrets created for this launch that the run
+	// should own (authz.Verdict.OwnedSecretNames). Only an AgentRun launch
+	// adopts them.
+	OwnedSecretNames []string `json:"ownedSecretNames,omitempty"`
 }
 
 // toolCredentials gates a container Tool launch on the caller having linked

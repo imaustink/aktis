@@ -35,6 +35,9 @@ type LaunchAgentRunInput struct {
 	// name and key names only — see internal/authz on event history.
 	CredentialSecretName string   `json:"credentialSecretName,omitempty"`
 	CredentialEnvVars    []string `json:"credentialEnvVars,omitempty"`
+	// OwnedSecretNames are Secrets the pre-flight created for this launch
+	// (authz.Verdict.OwnedSecretNames) that the AgentRun takes ownership of.
+	OwnedSecretNames []string `json:"ownedSecretNames,omitempty"`
 
 	// ReadOnly / Params become AgentRun.spec.readOnly / spec.params (ADR
 	// 0048): turn properties set by the matched EventTrigger.
@@ -130,6 +133,8 @@ func (a *AgentRunActivities) LaunchAgentRun(ctx context.Context, in LaunchAgentR
 		Launch:         in.Launch,
 		ContentCapture: contentCapture(a.ContentCeiling, in.ContentEligible),
 		OTLPEndpoint:   a.OTLPEndpoint,
+
+		OwnedSecretNames: in.OwnedSecretNames,
 	})
 	if err != nil {
 		a.Bridge.Detach(in.RunID)
