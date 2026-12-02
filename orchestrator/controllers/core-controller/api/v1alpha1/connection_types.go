@@ -50,7 +50,7 @@ type ConnectionSite struct {
 	// is this tenant, and a credential issued for another org satisfies it
 	// exactly, pointing the whole Connection at someone else's content.
 	//
-	// Read it from `node orchestrator/apps/connection-broker/scripts/verify-confluence.mjs`.
+	// Read it from `BROKER_LIVE=1 go test -v -run TestLiveConfluenceAPIShapes ./internal/broker/drivers/confluence/` (in orchestrator/engines/temporal).
 	// +optional
 	CloudID string `json:"cloudId,omitempty"`
 }

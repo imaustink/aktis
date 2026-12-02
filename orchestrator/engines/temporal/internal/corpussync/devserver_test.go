@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,8 +30,10 @@ import (
 // replay test holds the workflow to.
 //
 // CAPTURE_CORPUS_SYNC_HISTORIES=1 rewrites testdata/histories from these
-// runs. Only for a NEW history covering a new path -- never to make the
-// replay test pass after a change; gate the change with GetVersion instead.
+// runs; a comma-separated list of names (CAPTURE_CORPUS_SYNC_HISTORIES=reindex)
+// rewrites only those. Only for a NEW history covering a new path -- never
+// to make the replay test pass after a change; gate the change with
+// GetVersion instead.
 
 var (
 	devServerOnce sync.Once
@@ -69,26 +72,59 @@ type liveSync struct {
 	synced   atomic.Bool
 	interval time.Duration
 	passes   atomic.Int32
+	reads    atomic.Int32
 	mu       sync.Mutex
 	inputs   []RunPassInput
+	// lastReconcileAt is the status's last full pass (ms), zero for none.
+	lastReconcileAt int64
+	// indexVersion is what the worker indexes under; indexed is what the
+	// status records, which a full pass sets to indexVersion.
+	indexVersion string
+	indexed      string
 }
 
 func (l *liveSync) syncTarget(context.Context, string) (*TargetInfo, error) {
+	l.reads.Add(1)
 	if !l.synced.Load() {
 		return nil, nil
 	}
-	return &TargetInfo{IntervalMs: l.interval.Milliseconds()}, nil
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return &TargetInfo{
+		IntervalMs:      l.interval.Milliseconds(),
+		LastReconcileAt: l.lastReconcileAt,
+		IndexVersion:    l.indexVersion,
+		IndexedVersion:  l.indexed,
+	}, nil
 }
 
 func (l *liveSync) runPass(_ context.Context, in RunPassInput) (*PassResult, error) {
 	if !l.synced.Load() {
 		return nil, nil
 	}
-	n := l.passes.Add(1)
 	l.mu.Lock()
 	l.inputs = append(l.inputs, in)
+	if in.Full {
+		l.indexed = l.indexVersion
+	}
 	l.mu.Unlock()
+	n := l.passes.Add(1)
 	return &PassResult{Indexed: int(n), Failed: []string{}, Full: in.Full}, nil
+}
+
+func (l *liveSync) setIndexVersion(v string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.indexVersion = v
+}
+
+// status is the Corpus as the ensure loop lists it.
+func (l *liveSync) status(name string) func(context.Context) ([]*Synced, error) {
+	return func(context.Context) ([]*Synced, error) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return []*Synced{{Name: name, IndexVersion: l.indexed}}, nil
+	}
 }
 
 func (l *liveSync) passInputs() []RunPassInput {
@@ -130,7 +166,7 @@ func TestLiveOneLoopPerCorpusHoweverManyAskAndTheBrokersSignalAndUpdate(t *testi
 
 	ensurer := &Ensurer{
 		Client: c, TaskQueue: queue,
-		Synced: func(context.Context) ([]string, error) { return []string{"eng"}, nil },
+		Synced: func(context.Context) ([]*Synced, error) { return []*Synced{{Name: "eng"}}, nil },
 		Logf:   t.Logf,
 	}
 	// Several replicas ensuring at once: still one loop.
@@ -188,7 +224,7 @@ func TestLiveTheLegacyDrainTerminatesLoopsOnTheOldQueue(t *testing.T) {
 	startLiveWorker(t, c, queue, l)
 	ensurer := &Ensurer{
 		Client: c, TaskQueue: queue, LegacyTaskQueue: legacy,
-		Synced: func(context.Context) ([]string, error) { return []string{"eng"}, nil },
+		Synced: func(context.Context) ([]*Synced, error) { return []*Synced{{Name: "eng"}}, nil },
 		All:    func(context.Context) ([]string, error) { return []string{"eng", "never-had-one"}, nil },
 		Logf:   t.Logf,
 	}
@@ -214,7 +250,7 @@ func TestLiveTheDrainReplacesATypeScriptLoopAtTheSameID(t *testing.T) {
 	startLiveWorker(t, c, queue, l)
 	ensurer := &Ensurer{
 		Client: c, TaskQueue: queue, LegacyTaskQueue: queue,
-		Synced: func(context.Context) ([]string, error) { return []string{"x"}, nil },
+		Synced: func(context.Context) ([]*Synced, error) { return []*Synced{{Name: "x"}}, nil },
 		All:    func(context.Context) ([]string, error) { return []string{"x"}, nil },
 		Logf:   t.Logf,
 	}
@@ -232,9 +268,89 @@ func TestLiveTheDrainReplacesATypeScriptLoopAtTheSameID(t *testing.T) {
 	require.Equal(t, info.Execution.RunId, desc.WorkflowExecutionInfo.Execution.RunId)
 }
 
+// A rollout that changes the index version: the ensure loop asks each stale
+// Corpus's loop to re-read it, which re-indexes it within a minute rather
+// than at the loop's next recheck -- once, however often it is asked.
+func TestLiveEnsureReindexesAStaleCorpusOnRollout(t *testing.T) {
+	c := devServerClient(t)
+	queue := uniqueQueue(t)
+	ctx := context.Background()
+	l := &liveSync{interval: time.Hour, lastReconcileAt: time.Now().UnixMilli(), indexed: "indexer/1@m"}
+	l.synced.Store(true)
+	startLiveWorker(t, c, queue, l)
+
+	// The old release: a loop, waiting out its interval.
+	old := &Ensurer{Client: c, TaskQueue: queue, Synced: l.status("eng"), Logf: t.Logf}
+	old.Tick(ctx)
+	require.Eventually(t, func() bool { return l.reads.Load() >= 1 }, 10*time.Second, 50*time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
+	require.Zero(t, l.passes.Load())
+
+	// The new release's workers index under a new version.
+	l.setIndexVersion("indexer/2@m")
+	ensurer := &Ensurer{Client: c, TaskQueue: queue, Synced: l.status("eng"), IndexVersion: "indexer/2@m", Logf: t.Logf}
+	ensurer.Tick(ctx)
+	require.Eventually(t, func() bool { return l.passes.Load() == 1 }, 10*time.Second, 50*time.Millisecond)
+	require.True(t, l.passInputs()[0].Full)
+
+	// Every tick after, from this replica or another, starts nothing more.
+	require.Eventually(t, func() bool { return l.reads.Load() >= 3 }, 10*time.Second, 50*time.Millisecond)
+	reads := l.reads.Load()
+	ensurer.Tick(ctx)
+	(&Ensurer{Client: c, TaskQueue: queue, Synced: l.status("eng"), IndexVersion: "indexer/2@m", Logf: t.Logf}).Tick(ctx)
+	time.Sleep(500 * time.Millisecond)
+	require.EqualValues(t, 1, l.passes.Load())
+	require.Equal(t, reads, l.reads.Load(), "a current Corpus is not even re-read")
+}
+
+// captures reports whether CAPTURE_CORPUS_SYNC_HISTORIES asks for a history.
+func captures(name string) bool {
+	want := os.Getenv("CAPTURE_CORPUS_SYNC_HISTORIES")
+	if want == "1" {
+		return true
+	}
+	for _, n := range strings.Split(want, ",") {
+		if strings.TrimSpace(n) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// TestLiveCaptureReindexHistory records reindex.json: a waiting loop asked
+// to re-read its Corpus, first while current (nothing to do), then after a
+// rollout changed the index version (a full pass), then once it is gone.
+func TestLiveCaptureReindexHistory(t *testing.T) {
+	if !captures("reindex") {
+		t.Skip("set CAPTURE_CORPUS_SYNC_HISTORIES=reindex to re-record testdata/histories/reindex.json")
+	}
+	c := devServerClient(t)
+	ctx := context.Background()
+	queue := uniqueQueue(t)
+	l := &liveSync{interval: time.Hour, lastReconcileAt: time.Now().UnixMilli(), indexVersion: "indexer/1@m", indexed: "indexer/1@m"}
+	l.synced.Store(true)
+	startLiveWorker(t, c, queue, l)
+
+	id := WorkflowID(queue, "reindex")
+	run, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: id, TaskQueue: queue}, WorkflowName, Input{Corpus: "reindex"})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return l.reads.Load() >= 1 }, 20*time.Second, 50*time.Millisecond)
+	require.NoError(t, c.SignalWorkflow(ctx, id, "", RecheckSignal, nil))
+	require.Eventually(t, func() bool { return l.reads.Load() >= 2 }, 20*time.Second, 50*time.Millisecond)
+	l.setIndexVersion("indexer/2@m")
+	require.NoError(t, c.SignalWorkflow(ctx, id, "", RecheckSignal, nil))
+	require.Eventually(t, func() bool { return l.passes.Load() >= 1 }, 20*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { return l.reads.Load() >= 4 }, 20*time.Second, 50*time.Millisecond)
+	l.synced.Store(false)
+	require.NoError(t, c.SignalWorkflow(ctx, id, "", RecheckSignal, nil))
+	require.NoError(t, run.Get(ctx, nil))
+	require.EqualValues(t, 1, l.passes.Load())
+	writeHistory(t, c, id, run.GetRunID(), "reindex.json")
+}
+
 // TestLiveCaptureHistories records the histories replay_test.go replays.
 func TestLiveCaptureHistories(t *testing.T) {
-	if os.Getenv("CAPTURE_CORPUS_SYNC_HISTORIES") != "1" {
+	if !captures("lifecycle") && !captures("waiting") {
 		t.Skip("set CAPTURE_CORPUS_SYNC_HISTORIES=1 to re-record testdata/histories")
 	}
 	c := devServerClient(t)
@@ -264,7 +380,9 @@ func TestLiveCaptureHistories(t *testing.T) {
 	l.synced.Store(false)
 	require.NoError(t, c.SignalWorkflow(ctx, id, "", SourcesChangedSignal, []string{}))
 	require.NoError(t, run.Get(ctx, nil))
-	writeHistory(t, c, id, run.GetRunID(), "lifecycle.json")
+	if captures("lifecycle") {
+		writeHistory(t, c, id, run.GetRunID(), "lifecycle.json")
+	}
 
 	// A loop still waiting, as a new pod would find one mid-interval.
 	l.synced.Store(true)
@@ -274,7 +392,9 @@ func TestLiveCaptureHistories(t *testing.T) {
 	n = l.passes.Load()
 	require.Eventually(t, func() bool { return l.passes.Load() > n }, 20*time.Second, 50*time.Millisecond)
 	time.Sleep(time.Second)
-	writeHistory(t, c, id, run.GetRunID(), "waiting.json")
+	if captures("waiting") {
+		writeHistory(t, c, id, run.GetRunID(), "waiting.json")
+	}
 	require.NoError(t, c.TerminateWorkflow(ctx, id, run.GetRunID(), "captured"))
 }
 

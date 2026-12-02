@@ -19,7 +19,7 @@ is designed to run with **`Tool.spec.identityProviders: [github]`** set (see
 `orchestrator/charts/community-components/templates/tool-github.yaml`). When a Skill
 routes a call to this tool, the Temporal engine's tool dispatch
 checks the calling user's own linked GitHub identity via
-`orchestrator/apps/integration-gateway`'s identity-link API (the same OAuth Device Flow
+integration-gateway's identity-link API (the same OAuth Device Flow
 broker `opencode-swe-agent` uses, ADR 0022) and injects the resulting token
 as a per-invocation `GITHUB_TOKEN` through `ToolRunSpec.secretEnv` (ADR
 0032) -- never embedding it in the `ToolRun` CR itself, and never sharing

@@ -68,7 +68,7 @@ what that person can do in Glyph — the same posture as the `github` tool
 (ADR 0022/0027).
 
 > **Note:** wiring the calling user's Glyph token end-to-end additionally
-> requires a `glyph` identity provider in `orchestrator/apps/integration-gateway` (the
+> requires a `glyph` identity provider in integration-gateway (the
 > OAuth authorization-code broker that fronts Glyph's `/oauth/authorize` +
 > `/oauth/token`). That gateway provider is separate infrastructure and not
 > part of this tool. Until it exists, deploy with the shared-credential

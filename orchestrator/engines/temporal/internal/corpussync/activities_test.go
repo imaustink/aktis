@@ -117,6 +117,39 @@ func TestSyncTargetFailsRetryablyWhenTheAPIServerCannotAnswer(t *testing.T) {
 	require.ErrorContains(t, err, "connection refused")
 }
 
+func TestActivitiesCarryTheIndexVersion(t *testing.T) {
+	reader := &fakeCorpusReader{synced: map[string]*Synced{
+		"eng": {Name: "eng", Collection: "c-eng", Token: "tok-eng", IntervalMs: 1, IndexVersion: "indexer/1@old"},
+	}}
+	sources := map[string]*fakeSource{"tok-eng": {pages: [][]string{{"e1"}}, docs: map[string]string{"e1": "eng doc"}}}
+	writers := map[string]*fakeWriter{"eng": newFakeWriter()}
+	acts := activitiesOver(reader, sources, writers)
+	acts.IndexVersion = "indexer/1@new"
+
+	info, err := acts.SyncTarget(context.Background(), "eng")
+	require.NoError(t, err)
+	require.Equal(t, "indexer/1@new", info.IndexVersion)
+	require.Equal(t, "indexer/1@old", info.IndexedVersion)
+	require.True(t, info.Stale())
+
+	_, err = acts.RunPass(context.Background(), RunPassInput{Corpus: "eng", Full: true})
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"e1": "indexer/1@new"}, writers["eng"].versions())
+	require.Equal(t, "indexer/1@new", reader.recorded["eng"][0].IndexVersion, "recorded on the status")
+
+	_, err = acts.RunPass(context.Background(), RunPassInput{Corpus: "eng", SourceIDs: []string{"e1"}})
+	require.NoError(t, err)
+	require.Empty(t, reader.recorded["eng"][1].IndexVersion)
+}
+
+func TestTargetInfoStale(t *testing.T) {
+	require.False(t, (*TargetInfo)(nil).Stale())
+	require.False(t, (&TargetInfo{IndexedVersion: "x"}).Stale(), "a worker that predates versions asks for nothing")
+	require.False(t, (&TargetInfo{IndexVersion: "x", IndexedVersion: "x"}).Stale())
+	require.True(t, (&TargetInfo{IndexVersion: "x"}).Stale(), "never recorded: stale")
+	require.True(t, (&TargetInfo{IndexVersion: "x", IndexedVersion: "w"}).Stale())
+}
+
 func TestSyncTargetReadsTheCorpusFresh(t *testing.T) {
 	reader := &fakeCorpusReader{synced: map[string]*Synced{"eng": {Name: "eng", IntervalMs: 60_000, LastReconcileAt: 42}}}
 	acts := activitiesOver(reader, nil, nil)

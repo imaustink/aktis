@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -12,11 +13,15 @@ import (
 
 // fakeSource serves pages of refs and documents by id.
 type fakeSource struct {
-	mu       sync.Mutex
-	pages    [][]string
-	docs     map[string]string // id -> markdown
-	failing  map[string]bool
-	endless  bool
+	mu      sync.Mutex
+	pages   [][]string
+	docs    map[string]string // id -> markdown
+	failing map[string]bool
+	// extraction is the broker extractor each id reports, if any.
+	extraction map[string]string
+	endless    bool
+	// stuck returns the same cursor every time.
+	stuck    bool
 	fetched  []string
 	listings int
 }
@@ -26,7 +31,11 @@ func (s *fakeSource) List(_ context.Context, _ string, cursor string) ([]Resourc
 	defer s.mu.Unlock()
 	s.listings++
 	if s.endless {
-		return nil, "more", nil
+		// A cursor that keeps advancing but never ends.
+		return nil, "more-" + strconv.Itoa(s.listings), nil
+	}
+	if s.stuck {
+		return nil, "same", nil
 	}
 	page := 0
 	if cursor != "" {
@@ -54,7 +63,7 @@ func (s *fakeSource) Fetch(_ context.Context, _ string, id string) (Document, er
 	if !ok {
 		return Document{}, &SourceError{Kind: SourceDenied, Message: "403"}
 	}
-	return Document{ID: id, Title: id, URL: "https://x/" + id, Markdown: md}, nil
+	return Document{ID: id, Title: id, URL: "https://x/" + id, Markdown: md, Extraction: s.extraction[id]}, nil
 }
 
 // fakeWriter keeps points in memory, keyed by content hash.
@@ -86,7 +95,7 @@ func (w *fakeWriter) Upsert(_ context.Context, _ string, chunks []Chunk, onBatch
 	defer w.mu.Unlock()
 	w.upserts = append(w.upserts, chunks)
 	for _, c := range chunks {
-		w.points[c.ContentHash] = IndexedChunk{ContentHash: c.ContentHash, SourceID: c.SourceID}
+		w.points[c.ContentHash] = IndexedChunk{ContentHash: c.ContentHash, SourceID: c.SourceID, IndexVersion: c.IndexVersion}
 	}
 	if onBatch != nil {
 		onBatch(len(chunks))
@@ -191,6 +200,63 @@ func TestRunPassDowngradesAFullPassThatCouldNotReadEverything(t *testing.T) {
 	require.Equal(t, []string{"p1", "p2"}, writer.sources())
 }
 
+func (w *fakeWriter) versions() map[string]string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := map[string]string{}
+	for _, p := range w.points {
+		out[p.SourceID] = p.IndexVersion
+	}
+	return out
+}
+
+func TestRunPassReindexesWhenTheIndexVersionMoves(t *testing.T) {
+	source := &fakeSource{
+		pages:      [][]string{{"md", "pdf"}},
+		docs:       map[string]string{"md": "one", "pdf": "scanned"},
+		extraction: map[string]string{"pdf": "pdftotext/1"},
+	}
+	writer := newFakeWriter()
+	v1, v2 := passTarget, passTarget
+	v1.IndexVersion, v2.IndexVersion = "indexer/1@m", "indexer/2@m"
+
+	report, err := RunPass(context.Background(), source, writer, v1, PassOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 2, report.Indexed)
+	require.Equal(t, "indexer/1@m", report.IndexVersion, "a full pass reports the version for the status")
+	require.Equal(t, map[string]string{"md": "indexer/1@m", "pdf": "indexer/1@m+pdftotext/1"}, writer.versions())
+
+	report, err = RunPass(context.Background(), source, writer, v1, PassOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 0, report.Indexed, "same version, same text: nothing re-embedded")
+	require.Equal(t, 2, report.Unchanged)
+
+	// A new indexer re-embeds identical text, under the same ids.
+	report, err = RunPass(context.Background(), source, writer, v2, PassOptions{})
+	require.NoError(t, err)
+	require.Equal(t, Report{Indexed: 2, Full: true, IndexVersion: "indexer/2@m"}, report)
+	require.Equal(t, map[string]string{"md": "indexer/2@m", "pdf": "indexer/2@m+pdftotext/1"}, writer.versions())
+
+	// A new extractor re-embeds only what it extracts.
+	source.extraction["pdf"] = "pdftotext/2"
+	report, err = RunPass(context.Background(), source, writer, v2, PassOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Indexed)
+	require.Equal(t, 1, report.Unchanged)
+	require.Equal(t, "indexer/2@m+pdftotext/2", writer.versions()["pdf"])
+
+	// Neither a partial pass nor a downgraded full one can say the whole
+	// Corpus is current.
+	report, err = RunPass(context.Background(), source, writer, v2, PassOptions{OnlySourceIDs: []string{"md"}})
+	require.NoError(t, err)
+	require.Empty(t, report.IndexVersion)
+	source.failing = map[string]bool{"md": true}
+	report, err = RunPass(context.Background(), source, writer, v2, PassOptions{})
+	require.NoError(t, err)
+	require.False(t, report.Full)
+	require.Empty(t, report.IndexVersion)
+}
+
 func TestRunPassReportsAnUnreadableResource(t *testing.T) {
 	source := &fakeSource{pages: [][]string{{"p1", "secret"}}, docs: map[string]string{"p1": "one"}}
 	report, err := RunPass(context.Background(), source, newFakeWriter(), passTarget, PassOptions{})
@@ -201,6 +267,13 @@ func TestRunPassReportsAnUnreadableResource(t *testing.T) {
 func TestRunPassRefusesToWalkForever(t *testing.T) {
 	_, err := RunPass(context.Background(), &fakeSource{endless: true}, newFakeWriter(), passTarget, PassOptions{MaxPages: 3})
 	require.ErrorContains(t, err, "did not finish listing within 3 pages")
+}
+
+func TestRunPassFailsAtOnceWhenTheCursorDoesNotAdvance(t *testing.T) {
+	source := &fakeSource{stuck: true}
+	_, err := RunPass(context.Background(), source, newFakeWriter(), passTarget, PassOptions{MaxPages: 50})
+	require.ErrorContains(t, err, "listing did not advance")
+	require.Equal(t, 2, source.listings)
 }
 
 func TestRunPassWritesNothingWhenThereIsNothingToDo(t *testing.T) {

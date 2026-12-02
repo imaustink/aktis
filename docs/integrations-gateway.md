@@ -361,7 +361,7 @@ convention (see [docs/adr/](adr/)).
 
 ## Implementation status
 
-**Implemented:** [orchestrator/apps/integration-gateway](../orchestrator/apps/integration-gateway) as a
+**Implemented:** integration-gateway ([cmd/integration-gateway](../orchestrator/engines/temporal/cmd/integration-gateway), Go since [ADR 0063](adr/0063-rest-of-orchestrator-in-go.md)) as a
 **generic event ingress** driven by two CRDs
 ([ADR 0048](adr/0048-generic-event-triggers.md); the authoritative contract is
 [docs/event-triggers.md](event-triggers.md); field reference in

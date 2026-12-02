@@ -29,6 +29,9 @@ type Synced struct {
 	AllowedRoles []string
 	// LastReconcileAt is the status's lastReconcileTime in ms, zero if none.
 	LastReconcileAt int64
+	// IndexVersion is the status's indexVersion: what the last full pass
+	// indexed under, empty if none recorded one.
+	IndexVersion string
 	// Token is the Corpus's own sync token: the broker scopes each to one Corpus.
 	Token string
 }
@@ -69,18 +72,31 @@ func (c *Corpora) Get(ctx context.Context, name string) (*Synced, error) {
 
 // List is the names of every Corpus synced here, sorted.
 func (c *Corpora) List(ctx context.Context) ([]string, error) {
+	synced, err := c.ListSynced(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, s := range synced {
+		names = append(names, s.Name)
+	}
+	return names, nil
+}
+
+// ListSynced is every Corpus synced here, sorted by name.
+func (c *Corpora) ListSynced(ctx context.Context) ([]*Synced, error) {
 	list, err := c.resource().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("list corpora in %s: %w", c.Namespace, err)
 	}
-	var names []string
+	var out []*Synced
 	for i := range list.Items {
 		if s := c.synced(&list.Items[i]); s != nil {
-			names = append(names, s.Name)
+			out = append(out, s)
 		}
 	}
-	sort.Strings(names)
-	return names, nil
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
 }
 
 // ListAll is the name of every Corpus in the namespace, synced or not.
@@ -120,7 +136,8 @@ func (c *Corpora) synced(obj *unstructured.Unstructured) *Synced {
 		return nil
 	}
 	roles, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "allowedRoles")
-	s := &Synced{Name: name, Collection: collection, IntervalMs: intervalMs, AllowedRoles: roles, Token: token}
+	indexVersion, _, _ := unstructured.NestedString(obj.Object, "status", "indexVersion")
+	s := &Synced{Name: name, Collection: collection, IntervalMs: intervalMs, AllowedRoles: roles, Token: token, IndexVersion: indexVersion}
 	if at, _, _ := unstructured.NestedString(obj.Object, "status", "lastReconcileTime"); at != "" {
 		if t, err := time.Parse(time.RFC3339Nano, at); err == nil {
 			s.LastReconcileAt = t.UnixMilli()
@@ -148,7 +165,9 @@ func (c *Corpora) warnMissingToken(name string) {
 // RecordPass publishes a pass onto the Corpus's status. lastSyncTime moves on
 // any pass (material did arrive); lastReconcileTime only on a full one, the
 // kind that could have noticed a deletion -- it is what the KnowledgeBase
-// controller measures staleness by (ADR 0038 §4).
+// controller measures staleness by (ADR 0038 §4). indexVersion, too, only
+// on a full pass: a partial one cannot say the whole Corpus is re-indexed
+// (docs/adr/0063 §3).
 func (c *Corpora) RecordPass(ctx context.Context, name string, report Report) error {
 	now := time.Now
 	if c.Now != nil {
@@ -161,6 +180,9 @@ func (c *Corpora) RecordPass(ctx context.Context, name string, report Report) er
 	}
 	if report.Full {
 		status["lastReconcileTime"] = at
+		if report.IndexVersion != "" {
+			status["indexVersion"] = report.IndexVersion
+		}
 	}
 	patch, err := json.Marshal(map[string]any{"status": status})
 	if err != nil {

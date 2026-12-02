@@ -55,7 +55,7 @@ type QueryCorpusOutput struct {
 
 // SourceQuery is the provider-neutral filter the broker translates into each
 // source's own query language (Slack search modifiers, Confluence CQL, Drive
-// `q`). PARITY: SourceQuery in orchestrator/apps/connection-broker/src/drivers/types.ts.
+// `q`). PARITY: driver.SourceQuery in internal/broker/driver/types.go.
 type SourceQuery struct {
 	Text   string `json:"text,omitempty"`
 	Title  string `json:"title,omitempty"`

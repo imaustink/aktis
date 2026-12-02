@@ -57,16 +57,18 @@ func (s *Qdrant) Exists(ctx context.Context) (bool, error) {
 	return exists, nil
 }
 
-// PointRef is what a scroll reads back from one point: the record id and its
-// descriptor JSON, both from the payload. ID is empty when the payload has
-// none.
+// PointRef is what a scroll reads back from one point: the record id, its
+// descriptor JSON and its index version, all from the payload. ID is empty
+// when the payload has none; IndexVersion is empty for a point written
+// without one.
 type PointRef struct {
-	ID         string
-	Descriptor string
+	ID           string
+	Descriptor   string
+	IndexVersion string
 }
 
 // Scroll walks every point in the collection, `pageSize` at a time, reading
-// only the `id` and `descriptor` payload fields (vectors are the bulk of a
+// only the `id`, `descriptor` and `indexVersion` payload fields (vectors are the bulk of a
 // point and are not wanted). `page` is called once per page read, including
 // an empty last one.
 func (s *Qdrant) Scroll(ctx context.Context, pageSize uint32, page func([]PointRef) error) error {
@@ -76,7 +78,7 @@ func (s *Qdrant) Scroll(ctx context.Context, pageSize uint32, page func([]PointR
 			CollectionName: s.collection,
 			Limit:          &pageSize,
 			Offset:         offset,
-			WithPayload:    qdrant.NewWithPayloadInclude("id", "descriptor"),
+			WithPayload:    qdrant.NewWithPayloadInclude("id", "descriptor", "indexVersion"),
 			WithVectors:    qdrant.NewWithVectors(false),
 		})
 		if err != nil {
@@ -86,8 +88,9 @@ func (s *Qdrant) Scroll(ctx context.Context, pageSize uint32, page func([]PointR
 		for _, p := range points {
 			payload := p.GetPayload()
 			refs = append(refs, PointRef{
-				ID:         payload["id"].GetStringValue(),
-				Descriptor: payload["descriptor"].GetStringValue(),
+				ID:           payload["id"].GetStringValue(),
+				Descriptor:   payload["descriptor"].GetStringValue(),
+				IndexVersion: payload["indexVersion"].GetStringValue(),
 			})
 		}
 		if err := page(refs); err != nil {
@@ -127,15 +130,7 @@ func (s *Qdrant) Upsert(ctx context.Context, records []Record) error {
 		points[i] = &qdrant.PointStruct{
 			Id:      qdrant.NewIDUUID(s.pointID(r.ID)),
 			Vectors: qdrant.NewVectors(vectors[i]...),
-			Payload: qdrant.NewValueMap(map[string]any{
-				"id":           r.ID,
-				"roles":        anyList(r.Roles),
-				"unrestricted": r.Unrestricted,
-				"private":      r.Private,
-				"principals":   anyList(r.Principals),
-				"hidden":       r.Hidden,
-				"descriptor":   string(r.Descriptor),
-			}),
+			Payload: qdrant.NewValueMap(payloadOf(r)),
 		}
 	}
 
@@ -169,6 +164,24 @@ func (s *Qdrant) Delete(ctx context.Context, ids []string) error {
 		return fmt.Errorf("delete %d points from %s: %w", len(ids), s.collection, err)
 	}
 	return nil
+}
+
+// payloadOf is a record's point payload. An upsert replaces the whole
+// payload, so a field left out here is gone from the point.
+func payloadOf(r Record) map[string]any {
+	payload := map[string]any{
+		"id":           r.ID,
+		"roles":        anyList(r.Roles),
+		"unrestricted": r.Unrestricted,
+		"private":      r.Private,
+		"principals":   anyList(r.Principals),
+		"hidden":       r.Hidden,
+		"descriptor":   string(r.Descriptor),
+	}
+	if r.IndexVersion != "" {
+		payload["indexVersion"] = r.IndexVersion
+	}
+	return payload
 }
 
 func anyList(xs []string) []any {

@@ -270,7 +270,7 @@ Copilot-CLI-based `copilot-swe`/`copilot-swe-agent` (see
   `secretEnv`, referencing a short-lived k8s `Secret` created and owned by
   that one `AgentRun`, garbage-collected with it). The link itself is
   established once per person via GitHub OAuth Device Flow, brokered by
-  `orchestrator/apps/integration-gateway` (a new subject-keyed, encrypted-at-rest store,
+  integration-gateway (a new subject-keyed, encrypted-at-rest store,
   `IDENTITY_LINK_ENCRYPTION_KEY` — needs the same rotation/no-plaintext-
   logging discipline as `opencode-swe-secrets`) and transparently refreshed
   thereafter — no re-prompting on subsequent requests. This narrows blast

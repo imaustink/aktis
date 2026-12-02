@@ -56,7 +56,7 @@ func fakeCorpora(objs ...*unstructured.Unstructured) (*Corpora, *dynamicfake.Fak
 func TestCorporaAppliesTheBrokersSyncedRule(t *testing.T) {
 	var warned []string
 	corpora, _ := fakeCorpora(
-		corpusCR("eng", syncedSpec("6h"), map[string]any{"collection": "corpus-eng", "lastReconcileTime": "2026-11-25T10:00:00.500Z"}),
+		corpusCR("eng", syncedSpec("6h"), map[string]any{"collection": "corpus-eng", "lastReconcileTime": "2026-11-25T10:00:00.500Z", "indexVersion": "indexer/1@m"}),
 		corpusCR("fresh", syncedSpec("30m"), nil), // no collection yet
 		corpusCR("none", map[string]any{"sync": map[string]any{"mode": "none", "reconcileInterval": "1h"}}, map[string]any{"collection": "c"}),
 		corpusCR("nosync", map[string]any{}, map[string]any{"collection": "c"}),
@@ -82,7 +82,15 @@ func TestCorporaAppliesTheBrokersSyncedRule(t *testing.T) {
 	require.Equal(t, &Synced{
 		Name: "eng", Collection: "corpus-eng", IntervalMs: 6 * 3600_000, AllowedRoles: []string{"eng"},
 		LastReconcileAt: time.Date(2026, 11, 25, 10, 0, 0, 500e6, time.UTC).UnixMilli(), Token: "tok-eng",
+		IndexVersion: "indexer/1@m",
 	}, eng)
+
+	synced, err := corpora.ListSynced(context.Background())
+	require.NoError(t, err)
+	require.Len(t, synced, 2)
+	require.Equal(t, eng, synced[0], "the ensure loop sees the status's index version")
+	require.Equal(t, "sales", synced[1].Name)
+	require.Empty(t, synced[1].IndexVersion)
 
 	gone, err := corpora.Get(context.Background(), "missing")
 	require.NoError(t, err)
@@ -98,6 +106,8 @@ func TestRecordPassPatchesTheStatusSubresource(t *testing.T) {
 
 	require.NoError(t, corpora.RecordPass(context.Background(), "eng", Report{Indexed: 2, Unchanged: 3, Full: false}))
 	require.NoError(t, corpora.RecordPass(context.Background(), "eng", Report{Indexed: 1, Unchanged: 1, Full: true}))
+	require.NoError(t, corpora.RecordPass(context.Background(), "eng", Report{Indexed: 1, Full: true, IndexVersion: "indexer/1@m"}))
+	require.NoError(t, corpora.RecordPass(context.Background(), "eng", Report{Indexed: 1, IndexVersion: "indexer/1@m"}))
 
 	var patches []map[string]map[string]any
 	for _, a := range client.Actions() {
@@ -110,12 +120,18 @@ func TestRecordPassPatchesTheStatusSubresource(t *testing.T) {
 		require.NoError(t, json.Unmarshal(p.GetPatch(), &body))
 		patches = append(patches, body)
 	}
-	require.Len(t, patches, 2)
+	require.Len(t, patches, 4)
 	// A partial pass moves lastSyncTime only; a full one moves lastReconcileTime too.
 	require.Equal(t, map[string]any{"resources": float64(5), "lastSyncTime": "2026-11-26T06:08:09.010Z"}, patches[0]["status"])
 	require.Equal(t, map[string]any{
 		"resources": float64(2), "lastSyncTime": "2026-11-26T06:08:09.010Z", "lastReconcileTime": "2026-11-26T06:08:09.010Z",
 	}, patches[1]["status"])
+	// A full pass records the index version it ran under; a partial one never does.
+	require.Equal(t, map[string]any{
+		"resources": float64(1), "lastSyncTime": "2026-11-26T06:08:09.010Z", "lastReconcileTime": "2026-11-26T06:08:09.010Z",
+		"indexVersion": "indexer/1@m",
+	}, patches[2]["status"])
+	require.NotContains(t, patches[3]["status"], "indexVersion")
 }
 
 func TestParseDurationMsAcceptsOnlyWhatTheBrokerDid(t *testing.T) {

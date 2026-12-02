@@ -1,0 +1,40 @@
+# integration-gateway: relays EventSource webhooks and cron ticks to
+# agent-orchestrator, runs each accepted event's run as a Temporal workflow,
+# and serves the identity-link, Claude credential and Connections flows
+# (cmd/integration-gateway, package internal/integrationgw). Built from this
+# module, like agent-orchestrator.
+#
+#   docker build -f Dockerfile.integration-gateway -t integration-gateway:latest orchestrator/engines/temporal
+#
+# Long-lived, low-privilege service (docs/security.md).
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -o /out/integration-gateway ./cmd/integration-gateway
+
+# The runtime is Node ONLY to host the Claude Code CLI that the per-user
+# setup-token flow drives (docs/adr/0027): @anthropic-ai/claude-code requires
+# Node >=22. The gateway itself is the static Go binary; there is no
+# node_modules and no node-pty (the Go flow allocates its own PTY).
+FROM node:22-bookworm-slim AS runtime
+
+ARG CLAUDE_CODE_VERSION=2.1.218
+
+# Claude Code CLI, pinned -- only needed when GATEWAY_CLAUDE_AUTH_ENABLED=true
+# (docs/adr/0027); harmless (a few MB, unused) otherwise. Same pin/version
+# caveat as claude-code-swe-agent's Dockerfile -- `claude setup-token`'s TUI
+# output isn't a stable API across versions.
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cache clean --force
+
+COPY --from=build /out/integration-gateway /usr/local/bin/integration-gateway
+
+# Matches the hardened run contract in docs/security.md: non-root, read-only
+# rootfs -- the claude-auth flow's own state (its PTY child's HOME) must
+# therefore go under /tmp; this app otherwise holds nothing else on disk. The
+# chart pins runAsUser 10001; node is the default for anything that doesn't.
+USER node
+ENV HOME=/tmp
+EXPOSE 8090
+ENTRYPOINT ["/usr/local/bin/integration-gateway"]

@@ -225,10 +225,9 @@ Kubernetes. Either half can be adopted without the other.
 │   ├── tools/                  # on-demand tool containers (recipe-scraper, github, web-search, …)
 │   └── tools-local/            # in-pod LocalTool examples (Go, Node, Python, shell)
 ├── orchestrator/               # runs agents at scale; depends only on the framework
-│   ├── apps/                   # agent-orchestrator (facade), integration-gateway, connection-broker, mcp-broker (Go)
-│   ├── engines/temporal/       # the Temporal execution engine (Go)
+│   ├── apps/                   # mcp-broker (Go module), fake-mcp-server (e2e fixture)
+│   ├── engines/temporal/       # Go module: the Temporal engine and every orchestrator service (agent-orchestrator, integration-gateway, connection-broker, corpus-sync, …)
 │   ├── controllers/core-controller/  # Go controller — CRDs + reconcilers, launches Jobs
-│   ├── packages/event-triggers/      # EventSource/EventTrigger contract: envelope, CEL, matching (ADR 0048)
 │   ├── sidecars/localtool-executor/  # in-pod LocalTool executor
 │   └── charts/                 # Helm: aktis (system) + community-components (catalog CRs)
 ├── examples/event-triggers/     # bare EventSource/EventTrigger manifests (webhooks, cron), not in any chart
@@ -358,7 +357,8 @@ paths (as `values-production.yaml` does).
 | `ghcr.io/imaustink/agent-controller/agent-orchestrator` | [orchestrator/engines/temporal/Dockerfile.agent-orchestrator](orchestrator/engines/temporal/Dockerfile.agent-orchestrator) |
 | `ghcr.io/imaustink/agent-controller/opencode-swe-agent` | [catalog/agents/opencode-swe-agent/Dockerfile](catalog/agents/opencode-swe-agent/Dockerfile) |
 | `ghcr.io/imaustink/agent-controller/claude-code-swe-agent` | [catalog/agents/claude-code-swe-agent/Dockerfile](catalog/agents/claude-code-swe-agent/Dockerfile) |
-| `ghcr.io/imaustink/agent-controller/integration-gateway` | [orchestrator/apps/integration-gateway/Dockerfile](orchestrator/apps/integration-gateway/Dockerfile) |
+| `ghcr.io/imaustink/agent-controller/integration-gateway` | [orchestrator/engines/temporal/Dockerfile.integration-gateway](orchestrator/engines/temporal/Dockerfile.integration-gateway) |
+| `ghcr.io/imaustink/agent-controller/connection-broker` | [orchestrator/engines/temporal/Dockerfile.connection-broker](orchestrator/engines/temporal/Dockerfile.connection-broker) |
 | `ghcr.io/imaustink/agent-controller/recipe-scraper` | [catalog/tools/recipe-scraper/Dockerfile](catalog/tools/recipe-scraper/Dockerfile) |
 | `ghcr.io/imaustink/agent-controller/recipe-publisher` | [catalog/tools/recipe-publisher/Dockerfile](catalog/tools/recipe-publisher/Dockerfile) |
 | `ghcr.io/imaustink/agent-controller/web-search` | [catalog/tools/web-search/Dockerfile](catalog/tools/web-search/Dockerfile) |

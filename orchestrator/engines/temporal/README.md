@@ -19,7 +19,7 @@ design and milestone plan.
 | `cmd/gateway` | Stateless HTTP front door: OpenAI Chat Completions-compatible facade and the `/invoke` accept/poll pair, both → per-session conversation workflow via update-with-start. Also hosts the HMAC callback→signal bridge for tool Jobs, and watches `EventTrigger` CRs to match event envelopes posted by direct callers (ADR 0048). |
 | `cmd/worker` | Temporal worker hosting workflows and activities. |
 | `cmd/catalog-sync` | Watches Aktis's Tool/Skill/Agent CRs (dynamic informers) and mirrors them into Qdrant with derived skill access roles. |
-| `cmd/corpus-sync` | Indexes each Corpus from one long-lived `CorpusSync` workflow (`internal/corpussync`, docs/adr/0059): lists and fetches through connection-broker with the Corpus's sync token, chunks, embeds, reconciles against Qdrant and records the Corpus's status. Deployed by the connection-broker subchart. |
+| `cmd/corpus-sync` | Indexes each Corpus from one long-lived `CorpusSync` workflow (`internal/corpussync`, docs/adr/0059): lists and fetches through connection-broker with the Corpus's sync token, chunks, embeds, reconciles against Qdrant and records the Corpus's status. Every point carries an index version (`corpussync.IndexerVersion`, the `EMBEDDING_MODEL`, and the broker's extraction version); bump `IndexerVersion` when a chunker or payload change must replace what is indexed, and each Corpus re-indexes on rollout (docs/adr/0063 §3). Deployed by the connection-broker subchart. |
 | `internal/catalog` | CR decoding, skill-access derivation (ADR 0011 port), indexer. |
 | `internal/vectorstore` | Store port + Qdrant adapter; RBAC filters baked into every read. |
 | `internal/messaging` | The tool event stream, HMAC callback signing and turn lifecycle envelope. Validity is decided by the canonical wire contract (`framework/protocol`, ADR 0047) via `CheckContract`; the structs here carry messages that passed it. |
@@ -161,6 +161,42 @@ workflow id `conversation-demo`, query `conversation-state`.
 make build test vet   # checks
 make docker           # build both images
 ```
+
+### Live provider tests (connection-broker)
+
+The broker's drivers are unit-tested against mocks; the `TestLive...` tests
+drive them against **real** Slack, Confluence and Google Drive tenants (the Go
+port of the TypeScript broker's `scripts/` harnesses). They skip unless
+`BROKER_LIVE=1` is set **and** their credentials are present, so a plain
+`go test ./...` and CI never call a real API.
+
+Credentials come from the process environment or a `.env` file, searched for
+in this checkout and then the main checkout at
+`orchestrator/engines/temporal/internal/broker/livetest/.env`, then the old
+`orchestrator/apps/connection-broker/.env` (or set `BROKER_LIVE_ENV=<path>`).
+The keys and the provider-side setup (scopes, the
+`http://localhost:9099/callback` redirect) are in
+[`internal/broker/livetest/env.example`](internal/broker/livetest/env.example).
+Atlassian and Google user tokens come from a browser OAuth approval on the
+first run; the refresh token is cached in `.oauth-cache.json` beside the
+`.env` (gitignored, same format as the TypeScript harnesses' cache, which is
+still read).
+
+| Test | Package | Needs |
+| ---- | ------- | ----- |
+| `TestLiveSlack` | `internal/broker/drivers/slack` | `SLACK_BOT_TOKEN`, `SLACK_USER_TOKEN`, `SLACK_CHANNEL_ID`, `SLACK_WORKSPACE_URL` |
+| `TestLiveReadSurface` (HTTP routes → live Slack) | `internal/broker/server` | same as Slack |
+| `TestLiveGDrive`, `TestLiveGDriveShortcuts` | `internal/broker/drivers/gdrive` | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GDRIVE_FOLDER_ID`; `pdftotext` on PATH |
+| `TestLiveConfluenceSearch`, `...StorageConversion`, `...APIShapes`, `...SearchEndpoints`, `...PageStorage`, `TestLiveAtlassianDiscover` | `internal/broker/drivers/confluence` | `ATLASSIAN_CLIENT_ID`, `ATLASSIAN_CLIENT_SECRET` (`CONFLUENCE_SPACE`, default `BITOVI`) |
+| `TestLiveCorpusRetrieval` | `internal/vectorstore` | `OPENAI_API_KEY`, `RETRIEVAL_COLLECTION`, a Qdrant at `QDRANT_URL` |
+
+```bash
+BROKER_LIVE=1 go test -v -count=1 -timeout 20m -run TestLive ./internal/broker/...
+BROKER_LIVE=1 go test -v -count=1 -run TestLiveAtlassianDiscover ./internal/broker/drivers/confluence
+```
+
+`-v` shows what each step found (the inspection tests only log); `-timeout`
+leaves room for a browser approval.
 
 ## Deploying
 

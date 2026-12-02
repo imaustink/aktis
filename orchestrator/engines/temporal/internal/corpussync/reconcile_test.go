@@ -86,3 +86,43 @@ func TestReconcileDoesNothingForAPartialPassThatTouchedNothing(t *testing.T) {
 	require.Empty(t, plan.Upsert)
 	require.Empty(t, plan.Remove)
 }
+
+func TestReconcileReindexesAPointUnderAnotherVersion(t *testing.T) {
+	const v2 = "indexer/2@model"
+	versioned := func(source, hash, version string) Chunk {
+		c := chunk(source, hash)
+		c.IndexVersion = version
+		return c
+	}
+	plan := Reconcile(
+		[]Chunk{
+			versioned("p1", "current", v2),
+			versioned("p1", "stale", v2),
+			versioned("p1", "unversioned", v2),
+			versioned("p2", "pdf", ChunkIndexVersion(v2, "pdftotext/2")),
+		},
+		[]IndexedChunk{
+			{SourceID: "p1", ContentHash: "current", IndexVersion: v2},
+			{SourceID: "p1", ContentHash: "stale", IndexVersion: "indexer/1@model"},
+			// Written before versions existed: re-indexed once.
+			{SourceID: "p1", ContentHash: "unversioned"},
+			// Same indexer, but the broker's extractor moved on.
+			{SourceID: "p2", ContentHash: "pdf", IndexVersion: ChunkIndexVersion(v2, "pdftotext/1")},
+		},
+		Scope{Full: true},
+	)
+	// Re-embedded under the same ids, so nothing is removed.
+	require.Equal(t, []string{"stale", "unversioned", "pdf"}, hashes(plan.Upsert))
+	require.Empty(t, plan.Remove)
+	require.Equal(t, 1, plan.Unchanged)
+	for _, c := range plan.Upsert {
+		require.NotEmpty(t, c.IndexVersion, "an upsert carries the version it is written under")
+	}
+}
+
+func TestIndexVersionFormat(t *testing.T) {
+	require.Equal(t, IndexerVersion+"@text-embedding-3-small", IndexVersion("text-embedding-3-small"))
+	require.Equal(t, "i@m", ChunkIndexVersion("i@m", ""))
+	require.Equal(t, "i@m+pdftotext/1", ChunkIndexVersion("i@m", "pdftotext/1"))
+	require.Equal(t, "", ChunkIndexVersion("", "pdftotext/1"))
+}

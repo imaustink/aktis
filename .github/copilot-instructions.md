@@ -18,12 +18,14 @@ for the full layout and [docs/orchestrator.md](../docs/orchestrator.md) +
   `catalog/agents/*` (**sub-agent containers** on the agent SDK, e.g.
   `opencode-swe-agent`, an opencode-CLI coding agent that communicates
   bidirectionally with the orchestrator over NATS) and `catalog/tools-local/*`.
-- `orchestrator/*` — what runs them at scale: `orchestrator/apps/*`
-  (**long-lived services**: `agent-orchestrator`, the parent agent that
-  RAG-selects a skill/sub-agent, launches it and awaits its result; the
-  gateways and brokers), `orchestrator/engines/temporal`,
-  `orchestrator/controllers/core-controller`, `orchestrator/sidecars/*` and
-  `orchestrator/charts/*`.
+- `orchestrator/*` — what runs them at scale, all Go (ADR 0063):
+  `orchestrator/engines/temporal` (one module holding the Temporal engine and
+  every **long-lived service**: `agent-orchestrator`, the parent agent that
+  RAG-selects a skill/sub-agent, launches it and awaits its result;
+  `integration-gateway`; `connection-broker`; `corpus-sync`; each a
+  `cmd/<name>` with its own `Dockerfile.<name>`), `orchestrator/apps/mcp-broker`
+  (its own Go module), `orchestrator/controllers/core-controller`,
+  `orchestrator/sidecars/*` and `orchestrator/charts/*`.
 
 Every tool/agent/app is self-contained (own deps, own image, own hardened run
 contract) and never imports from a sibling directly — only from `framework/*`.
@@ -35,7 +37,7 @@ contract) and never imports from a sibling directly — only from `framework/*`.
   workspace packages).
 - `npm run build` / `npm run typecheck` / `npm test` — run across all
   workspaces. Scope to one with `--workspace=<name>` (e.g.
-  `--workspace=agent-orchestrator`).
+  `--workspace=recipe-scraper`).
 - Build the shared package before typechecking/testing a dependent workspace
   if you've changed it: `npm run build --workspace=@aktis/messaging`.
 - Image builds use the **repo root** as build context (not the tool/app
@@ -43,7 +45,7 @@ contract) and never imports from a sibling directly — only from `framework/*`.
   into the local cluster, build it through the provider wrapper rather than
   bare `docker build` (on ferry there is no Docker daemon involved):
   `./scripts/cluster/build-image.sh -t recipe-scraper:latest -f catalog/tools/recipe-scraper/Dockerfile .`
-  (agent-orchestrator is Go: `orchestrator/engines/temporal/Dockerfile.agent-orchestrator`, built from that module).
+  (orchestrator services are Go: `orchestrator/engines/temporal/Dockerfile.<name>`, built with that module as the context).
 - After moving a workspace package, reinstall; if `package-lock.json` still
   references the old path afterward, do a full clean reinstall
   (`rm -rf node_modules package-lock.json */*/node_modules && npm install`).

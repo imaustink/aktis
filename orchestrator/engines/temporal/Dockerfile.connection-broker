@@ -1,0 +1,36 @@
+# connection-broker: holds the third-party credentials a Connection CR names
+# and serves listing, fetch, probes and live reads over them
+# (cmd/connection-broker, packages internal/broker/...; docs/adr/0038 §3).
+# Built from this module so it shares corpus-sync's contract
+# (internal/corpussync) instead of mirroring it.
+#
+# A SEPARATE image from agent-orchestrator on purpose (ADR 0038 §3): the
+# broker holds every client's third-party credentials and makes outbound calls
+# on their behalf; the orchestrator holds cluster RBAC.
+#
+#   docker build -f Dockerfile.connection-broker -t connection-broker:latest orchestrator/engines/temporal
+#   ./scripts/cluster/build-image.sh -t connection-broker:latest -f orchestrator/engines/temporal/Dockerfile.connection-broker orchestrator/engines/temporal
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -o /out/connection-broker ./cmd/connection-broker
+
+# Not distroless, unlike the other images from this module: PDF text comes
+# from poppler's pdftotext (internal/broker/extract), a subprocess, so the
+# runtime needs poppler-utils. Alpine keeps that to poppler and its libraries.
+#
+# Read-only-rootfs friendly: on Linux the PDF is staged in an in-memory file
+# (memfd), so nothing is written to disk; with no memfd it falls back to
+# TMPDIR (/tmp), which then needs an emptyDir.
+FROM alpine:3.22
+RUN apk add --no-cache poppler-utils ca-certificates \
+    && command -v pdftotext >/dev/null
+COPY --from=build /out/connection-broker /connection-broker
+ENV TMPDIR=/tmp
+# The chart pins runAsUser 10001 (the TypeScript image's user); the same
+# numeric user here for anything that doesn't.
+USER 10001:10001
+EXPOSE 8080
+ENTRYPOINT ["/connection-broker"]

@@ -35,6 +35,13 @@ const (
 	WebhookSettle = 5 * time.Second
 	// cyclesPerRun bounds a long-lived Corpus's history.
 	cyclesPerRun = 200
+
+	// versionIndexVersion gates the re-index on an index version change
+	// (docs/adr/0063 §3): a stale Corpus moves its next full pass forward,
+	// and RecheckSignal wakes a waiting loop to re-read its Corpus. Called
+	// only on those paths, which no history from before the change takes, so
+	// a loop already running picks the change up on its first such path.
+	versionIndexVersion = "corpus-sync-index-version"
 )
 
 // settingsOptions: reading a Corpus is cheap, and retried for a few minutes
@@ -96,6 +103,15 @@ func CorpusSyncWorkflow(ctx workflow.Context, in Input) error {
 	var finished *passOutcome
 	// Why the loop ended, once the Corpus is no longer synced.
 	ended := ""
+	// The index version a re-index was last asked for. Carried across
+	// continue-as-new, so each version forces one full pass per loop however
+	// often the Corpus reads stale: a forced pass that fails, or cannot read
+	// every resource, leaves the status stale, and asking again at once would
+	// hammer a source that is down. The interval's full passes, and each
+	// resource's next fetch, finish the job.
+	reindexRequestedFor := in.ReindexRequestedFor
+	// A RecheckSignal not yet acted on.
+	recheck := false
 
 	onSourcesChanged := func(ids []string) {
 		// Empty means "something changed, we do not know what": a full pass,
@@ -112,6 +128,14 @@ func CorpusSyncWorkflow(ctx workflow.Context, in Input) error {
 			var ids []string
 			signals.Receive(ctx, &ids)
 			onSourcesChanged(ids)
+		}
+	})
+
+	rechecks := workflow.GetSignalChannel(ctx, RecheckSignal)
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		for {
+			rechecks.Receive(ctx, nil)
+			recheck = true
 		}
 	})
 
@@ -138,9 +162,28 @@ func CorpusSyncWorkflow(ctx workflow.Context, in Input) error {
 
 	settingsCtx := workflow.WithActivityOptions(ctx, settingsOptions)
 	passCtx := workflow.WithActivityOptions(ctx, passOptions)
+	// requestReindex moves the next full pass forward when the Corpus was
+	// last fully indexed under another version than the worker that answered
+	// indexes under -- once per version (see reindexRequestedFor).
+	requestReindex := func(target *TargetInfo) {
+		if !target.Stale() || reindexRequestedFor == target.IndexVersion {
+			return
+		}
+		if workflow.GetVersion(ctx, versionIndexVersion, workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+			return
+		}
+		reindexRequestedFor = target.IndexVersion
+		fullRequested = true
+		logger.Info(fmt.Sprintf("sync %s: indexed under %q, now %q: re-indexing", corpus, target.IndexedVersion, target.IndexVersion))
+	}
 	readTarget := func() (*TargetInfo, error) {
 		var target *TargetInfo
 		err := workflow.ExecuteActivity(settingsCtx, SyncTargetActivityName, corpus).Get(ctx, &target)
+		if err == nil {
+			// Whatever asked for a re-read has had it.
+			recheck = false
+			requestReindex(target)
+		}
 		return target, err
 	}
 	now := func() int64 { return workflow.Now(ctx).UnixMilli() }
@@ -167,10 +210,11 @@ func CorpusSyncWorkflow(ctx workflow.Context, in Input) error {
 				onSourcesChanged(ids)
 			}
 			return workflow.NewContinueAsNewError(ctx, WorkflowName, Input{
-				Corpus:           corpus,
-				LastFullPassAt:   lastFullPassAt,
-				PendingSourceIDs: pending,
-				FullRequested:    fullRequested,
+				Corpus:              corpus,
+				LastFullPassAt:      lastFullPassAt,
+				PendingSourceIDs:    pending,
+				FullRequested:       fullRequested,
+				ReindexRequestedFor: reindexRequestedFor,
 			})
 		}
 
@@ -181,13 +225,20 @@ func CorpusSyncWorkflow(ctx workflow.Context, in Input) error {
 		due := now() >= dueAt
 		if !due && !fullRequested && len(pending) == 0 {
 			wait := min(time.Duration(dueAt-now())*time.Millisecond, RecheckInterval)
-			signalled, err := workflow.AwaitWithTimeout(ctx, wait, func() bool { return fullRequested || len(pending) > 0 })
+			signalled, err := workflow.AwaitWithTimeout(ctx, wait, func() bool { return fullRequested || len(pending) > 0 || recheck })
 			if err != nil {
 				return err
 			}
+			// Asked to re-read the Corpus (a rollout changed the index
+			// version): the re-read requests the re-index.
+			rechecked := false
+			if recheck {
+				recheck = false
+				rechecked = workflow.GetVersion(ctx, versionIndexVersion, workflow.DefaultVersion, 1) != workflow.DefaultVersion
+			}
 			// Woken by the clock before the pass is due: re-read the Corpus,
 			// so an edited interval applies and a deleted one ends its loop.
-			if !signalled && now() < dueAt {
+			if rechecked || (!signalled && now() < dueAt) {
 				if target, err = readTarget(); err != nil {
 					return err
 				}

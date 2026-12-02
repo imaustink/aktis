@@ -327,12 +327,16 @@ jobs:
         with:
           version: v3.18.4
 
-      # broker-contract drives the Go corpus-sync client (docs/adr/0059)
-      # against the TypeScript broker through `go test`.
+      # broker-contract and the fidelity specs drive the Go broker and its
+      # drivers (docs/adr/0063) through `go test`.
       - uses: actions/setup-go@v6
         with:
           go-version-file: orchestrator/engines/temporal/go.mod
           cache-dependency-path: orchestrator/engines/temporal/go.sum
+
+      # The broker's PDF extractor is poppler's pdftotext (docs/adr/0063 §2);
+      # fake-gdrive-fidelity's PDF case fails without it rather than skipping.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
 
       - run: npm ci
 

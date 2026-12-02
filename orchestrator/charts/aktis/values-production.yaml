@@ -495,8 +495,8 @@ integration-gateway:
   # (orchestrator/charts/community-components/values-production.yaml). Reuses
   # identityLink's encryption-key/bearer-token config and requires
   # sessionPage.publicBaseUrl above; requires this integration-gateway image
-  # to actually have the `claude` CLI + node-pty compiled in (both stages of
-  # orchestrator/apps/integration-gateway/Dockerfile changed for this).
+  # to have the pinned `claude` CLI installed (orchestrator/engines/temporal/
+  # Dockerfile.integration-gateway does).
   claudeAuth:
     enabled: true
 

@@ -61,7 +61,7 @@ dependencies:
     version: "0.2.1"
     repository: "file://charts/temporal-engine"
     condition: temporal-engine.enabled
-  # GitHub Issues adapter (orchestrator/apps/integration-gateway) -- phase 1 of
+  # GitHub Issues adapter (orchestrator/engines/temporal/cmd/integration-gateway) -- phase 1 of
   # docs/integrations-gateway.md's conversational path. Off by default;
   # calls the agent-orchestrator subchart's invoke Service, so enable that
   # too if you enable this.

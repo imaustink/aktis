@@ -133,6 +133,26 @@ func TestQdrantStoreIntegration(t *testing.T) {
 		require.JSONEq(t, `{"id":"scraper"}`, string(hits[0].Descriptor))
 	})
 
+	t.Run("scroll reads back the index version (ADR 0063 §3)", func(t *testing.T) {
+		require.NoError(t, store.Upsert(ctx, []vectorstore.Record{
+			{ID: "versioned", Text: "a versioned chunk", Roles: []string{"cook"}, Descriptor: descriptor("versioned"), IndexVersion: "indexer/1@m+pdftotext/1"},
+		}))
+		got := map[string]vectorstore.PointRef{}
+		require.NoError(t, store.Scroll(ctx, 2, func(refs []vectorstore.PointRef) error {
+			for _, ref := range refs {
+				got[ref.ID] = ref
+			}
+			return nil
+		}))
+		require.Equal(t, "indexer/1@m+pdftotext/1", got["versioned"].IndexVersion)
+		require.JSONEq(t, `{"id":"versioned"}`, got["versioned"].Descriptor)
+		require.Empty(t, got["deployer"].IndexVersion, "a record written without a version reads back none")
+
+		hits, err := store.GetByIDs(ctx, []string{"versioned"}, roles("cook"))
+		require.NoError(t, err)
+		require.Equal(t, []string{"versioned"}, hitIDs(hits), "retrieval ignores the field")
+	})
+
 	t.Run("delete removes the record", func(t *testing.T) {
 		require.NoError(t, store.Delete(ctx, []string{"scraper"}))
 		hits, err := store.GetByIDs(ctx, []string{"scraper"}, roles("cook", "admin"))

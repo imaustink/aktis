@@ -9,10 +9,8 @@ package corpussync
 import "fmt"
 
 // What connection-broker and this worker agree on (docs/adr/0059 §4). The
-// broker starts, signals and updates these workflows from TypeScript.
-//
-// PARITY: orchestrator/apps/connection-broker/src/sync/contract.ts. Every
-// name and JSON shape in this file is mirrored there; change both together.
+// broker (internal/broker/syncs) starts, signals and updates these workflows
+// using these declarations directly (docs/adr/0063 §2).
 const (
 	// WorkflowName is the workflow type the broker starts by name.
 	WorkflowName = "CorpusSync"
@@ -22,6 +20,13 @@ const (
 	// SourcesChangedSignal carries a webhook's resource ids ([]string). Empty
 	// means "something changed; we do not know what" -- a full pass.
 	SourcesChangedSignal = "sourcesChanged"
+	// RecheckSignal (no payload) asks a loop to re-read its Corpus now
+	// rather than at its next recheck. corpus-sync's ensure loop sends it
+	// when a Corpus's status.indexVersion is not the running indexer's, so a
+	// rollout that changes the version re-indexes within a minute
+	// (docs/adr/0063 §3); the loop decides, from what it reads, whether a
+	// full pass is due.
+	RecheckSignal = "recheck"
 	// SyncNowUpdate runs a full pass that starts after the request and
 	// answers its PassResult (POST /corpora/:name/sync).
 	SyncNowUpdate = "syncNow"
@@ -50,6 +55,9 @@ type Input struct {
 	// FullRequested is a full pass asked for (an empty webhook, a run-now)
 	// that has not started.
 	FullRequested bool `json:"fullRequested,omitempty"`
+	// ReindexRequestedFor is the index version a re-index was last forced
+	// for, so a version forces one full pass per loop (docs/adr/0063 §3).
+	ReindexRequestedFor string `json:"reindexRequestedFor,omitempty"`
 }
 
 // PassResult is a pass's outcome as the workflow keeps it, and the run-now's answer.
@@ -75,4 +83,17 @@ type TargetInfo struct {
 	// LastReconcileAt is the status's lastReconcileTime (ms since the epoch),
 	// zero when it has none. A loop started afresh schedules from it.
 	LastReconcileAt int64 `json:"lastReconcileAt,omitempty"`
+	// IndexVersion is what the worker that answered indexes under; empty
+	// from a worker that predates versions (docs/adr/0063 §3).
+	IndexVersion string `json:"indexVersion,omitempty"`
+	// IndexedVersion is the Corpus's status.indexVersion: what its last full
+	// pass indexed under. Differing from IndexVersion means the Corpus is
+	// due a re-index.
+	IndexedVersion string `json:"indexedVersion,omitempty"`
+}
+
+// Stale reports whether the Corpus was last fully indexed under another
+// version than the answering worker's.
+func (t *TargetInfo) Stale() bool {
+	return t != nil && t.IndexVersion != "" && t.IndexVersion != t.IndexedVersion
 }
