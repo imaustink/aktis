@@ -5,19 +5,8 @@ and its run-completion extension, [ADR 0052](adr/0052-run-events-and-software-fa
 Every component that produces, matches or acts on an event follows this
 document; where code and this document disagree, one of them is a bug.
 
-```
-                ┌──────────────────────── integration-gateway ────────────────────────┐
- HTTP webhook ─►│ POST /webhooks/:source  verify ─► parse ─► sender ─► envelope ──┐    │
- CronJob tick ─►│ POST /events/:source/tick  bearer ─► envelope (body = payload) ─┤    │
- run finished ─►│ onComplete.emitTo ─► run envelope (§9), sender re-verified ─────┤    │
-                │                                                                  ▼    │
-                │                       POST /invoke { event: <envelope> } ──► orchestrator
-                │                                                                  │    │
-                │  ◄── 200 ignored | 202 { id, trigger: { sessionId, reply } } ◄───┘    │
-                │  reply adapters: ack ─► poll ─► result ─► onComplete                 │
-                └──────────────────────────────────────────────────────────────────────┘
- orchestrator ─► Temporal engine: match EventTriggers (CEL) ─► params ─► target
-```
+![Webhooks, CronJob ticks and run-completion events enter integration-gateway, become one envelope, and go to agent-orchestrator by POST /invoke; the Temporal engine matches EventTriggers with CEL and starts the target; the 200 or 202 reply drives the reply adapters, whose onComplete can emit the next run event](diagrams/event-triggers-light.svg#gh-light-mode-only)
+![Webhooks, CronJob ticks and run-completion events enter integration-gateway, become one envelope, and go to agent-orchestrator by POST /invoke; the Temporal engine matches EventTriggers with CEL and starts the target; the 200 or 202 reply drives the reply adapters, whose onComplete can emit the next run event](diagrams/event-triggers-dark.svg#gh-dark-mode-only)
 
 All CEL runs in Go, in one evaluator (`orchestrator/engines/temporal/internal/catalog`):
 agent-orchestrator matches triggers with it, core-controller compiles against

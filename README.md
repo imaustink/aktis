@@ -83,54 +83,10 @@ watches the custom resources continuously and embeds them into Qdrant
 every turn, inside the agent loop, and chooses which skill, tool or sub-agent
 (if any) handles the request.
 
-```mermaid
-graph TD
-    User([User / Chat client])
-    Orchestrator[agent-orchestrator\nfacade · identity · event triggers]
-    Gateway[Temporal engine gateway\nHMAC callback → signal bridge]
-    Worker[Temporal worker\nConversationWorkflow = per-turn agent loop]
-    CatalogSync[catalog-sync\nwatches CRs live]
-    Controller[core-controller\nDeployment]
+![Aktis architecture: a client calls agent-orchestrator, which hands the turn to the Temporal worker; the worker searches Qdrant for skills, tools and agents filtered to the caller's roles, creates a ToolRun or AgentRun, core-controller launches it as a Job, and the Job's HMAC callback signals the worker. catalog-sync watches the Tool, Skill and Agent resources and keeps Qdrant up to date](docs/diagrams/architecture-light.svg#gh-light-mode-only)
+![Aktis architecture: a client calls agent-orchestrator, which hands the turn to the Temporal worker; the worker searches Qdrant for skills, tools and agents filtered to the caller's roles, creates a ToolRun or AgentRun, core-controller launches it as a Job, and the Job's HMAC callback signals the worker. catalog-sync watches the Tool, Skill and Agent resources and keeps Qdrant up to date](docs/diagrams/architecture-dark.svg#gh-dark-mode-only)
 
-    subgraph CRDs["Custom Resources (core.aktis.ai/v1alpha1)"]
-        ToolCR[Tool CR\nimage · SA · secretEnv · allowedRoles]
-        SkillCR[Skill CR\nmarkdown · toolRefs]
-        AgentCR[Agent CR\nimage · SA · skillRefs · toolRefs]
-        ToolRunCR[ToolRun CR\ntoolRef · args · callback]
-        AgentRunCR[AgentRun CR\nagentRef · goal · callback]
-    end
-
-    subgraph Qdrant["Qdrant (vector store)"]
-        SkillsCol[(skills collection\n+ derived audience roles)]
-        ToolsCol[(tools + agents collections\nallowedRoles per record)]
-    end
-
-    subgraph Jobs["Kubernetes Jobs (one-shot)"]
-        ToolJob[Tool Job pod]
-        AgentJob[Agent Job pod]
-    end
-
-    %% Indexing: continuous, not per turn
-    ToolCR & SkillCR & AgentCR -.->|watch, ADR 0020| CatalogSync
-    CatalogSync -.->|embed skills; audience = ∩ of tools' allowedRoles, ADR 0011| SkillsCol
-    CatalogSync -.->|upsert tools / agents| ToolsCol
-
-    %% Per turn
-    User -->|POST /v1/chat/completions · /invoke| Orchestrator
-    Orchestrator -->|signed caller identity + turn| Gateway
-    Gateway -->|update-with-start| Worker
-    Worker -->|RAG over skills, filtered to caller's roles| SkillsCol
-    Worker -->|RAG over agents + tools, ADR 0037;\ngetByIds on the chosen skill's toolIds, RBAC re-check| ToolsCol
-    Worker -->|create, only if the plan calls one| ToolRunCR & AgentRunCR
-    Controller -->|watches + reconciles| ToolRunCR & AgentRunCR & ToolCR & SkillCR & AgentCR
-    Controller -->|creates Job with secret injection| ToolJob & AgentJob
-    ToolJob & AgentJob -->|HMAC POST /callback/:id| Gateway
-    Gateway -->|signal| Worker
-    Worker -->|reply| Orchestrator
-    Orchestrator -->|final SSE chunk| User
-```
-
-Dotted edges are indexing, which runs all the time. Solid edges are one turn.
+Dashed cables are indexing, which runs all the time. Numbered cables are one turn, in order.
 
 ### How a turn finds its skill, tool or agent
 
@@ -140,43 +96,8 @@ Qdrant and Kubernetes call in it is an activity. The steps match the agent
 core in [docs/orchestrator.md](docs/orchestrator.md#1-agent-core), which also
 has a step-by-step [sequence diagram](docs/orchestrator.md#high-level-flow).
 
-```mermaid
-flowchart TD
-    Start([Turn arrives]) --> Identity[resolve identity → subject + roles\nfail closed]
-    Identity --> Active{Conversation has an\nactive skill? ADR 0012}
-    Active -->|yes| Fit[re-fetch skill under the caller's current roles\n+ cheap fit check]
-    Fit -->|fits| Load
-    Fit -->|miss, not an error| Gate
-    Active -->|no| Gate{Capability gate:\nconversational turn?}
-    Gate -->|yes| Done
-    Gate -->|needs capabilities| Retrieve[retrieve, each filtered to the caller's roles:\nskills · agents · bare tools\ntools fit-gated, ADR 0008 / 0011 / 0037]
-    Retrieve -->|nothing matched| Fallback([noMatchFallback])
-    Retrieve -->|only skills matched| SelectSkill[select-skill]
-    Retrieve -->|agents or tools matched| Delegate{SelectDelegate\nskill · agent · tool}
-    Delegate -->|skill| Load
-    Delegate -->|agent| DelegateAgent([delegateToAgent\nwhole turn goes to the agent])
-    Delegate -->|tool| RunTool([runSelectedTool\nplan the call, run that one tool])
-    Delegate -->|no choice| Fallback
-    SelectSkill -->|skill| Load
-    SelectSkill -->|none| Fallback
-    Load[load-skill-tools\nresolve skill.toolIds + agentRefs directly with getByIds,\nno second semantic search; RBAC re-checked]
-    Load --> Plan{plan-action\nskill markdown as system prompt}
-    Plan -->|respond| Done([Reply: no Job launched])
-    Plan -->|call a tool| Kind{What does the chosen\ncandidate point at?}
-    Kind -->|container tool| ToolRun[ToolRun CR → Tool Job]
-    Kind -->|agent-backed tool or skill agentRef| Child[child agent workflow:\ndeclarative loop, step Jobs,\nor AgentRun CR → Agent Job]
-    Kind -->|LocalTool, ADR 0014| Local[executor sidecar activity\nno Job]
-    Kind -->|knowledge-base tool, ADR 0039| KB[in-worker search / lookup / read\nno Job]
-    Kind -->|MCP tool, ADR 0045| MCP[mcp-broker activity\nno Job]
-    Kind -->|caller tool, ADR 0035| CallerTool([turn ends: client runs the tool\nno Job])
-    ToolRun --> Await[await result\nHMAC callback → workflow signal]
-    Child --> Await
-    Await --> Fold[fold result into state]
-    Local --> Fold
-    KB --> Fold
-    MCP --> Fold
-    Fold -->|up to 8 plan steps| Plan
-```
+![How a turn is decided: resolve identity, re-check an active skill, gate conversational turns, retrieve skills, agents and tools filtered to the caller's roles, select one, load the skill's tools, then plan: reply, or run a container tool, child agent, LocalTool, knowledge-base, MCP or caller tool, and fold the result back into the plan](docs/diagrams/turn-light.svg#gh-light-mode-only)
+![How a turn is decided: resolve identity, re-check an active skill, gate conversational turns, retrieve skills, agents and tools filtered to the caller's roles, select one, load the skill's tools, then plan: reply, or run a container tool, child agent, LocalTool, knowledge-base, MCP or caller tool, and fold the result back into the plan](docs/diagrams/turn-dark.svg#gh-dark-mode-only)
 
 Things that are easy to miss:
 
