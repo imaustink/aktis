@@ -160,48 +160,8 @@ since they may echo untrusted extracted content.
 
 ## Sequence
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant P as Parent orchestrator
-    participant C as recipe-scraper container
-    participant G as URL guard
-    participant X as Extractor
-    participant L as OpenAI (format)
-
-    P->>C: docker run (URL, RECIPE_JOB_ID, RECIPE_TRANSPORT, callback cfg)
-    C-->>P: accepted { url }
-    C->>G: assertUrlAllowed(url)
-    alt blocked (SSRF / bad scheme)
-        G-->>C: UrlGuardError
-        C-->>P: failed { code: blocked_url }
-        C-->>P: exit 3
-    else allowed
-        G-->>C: safe URL
-        C-->>P: progress { stage: classify }
-        C-->>P: progress { stage: extract }
-        C->>X: extract (web / image / video)
-        alt extraction fails
-            X-->>C: error
-            C-->>P: failed { code: extraction }
-            C-->>P: exit 4
-        else extracted
-            X-->>C: text + provenance + warnings
-            C-->>P: warning { message } (0..n)
-            C-->>P: progress { stage: format }
-            C->>L: formatRecipe(text) (schema-constrained)
-            alt formatting fails
-                L-->>C: error
-                C-->>P: failed { code: formatting }
-                C-->>P: exit 5
-            else formatted
-                L-->>C: recipe (structured output)
-                C-->>P: succeeded { result, artifacts? }
-                C-->>P: exit 0
-            end
-        end
-    end
-```
+![The parent launches recipe-scraper; url guard, classify, extract and format each emit events (accepted, progress, warnings, succeeded) to the parent, and a blocked URL, failed extraction or failed formatting ends with failed and exit 3, 4 or 5](diagrams/tool-run-light.svg#gh-light-mode-only)
+![The parent launches recipe-scraper; url guard, classify, extract and format each emit events (accepted, progress, warnings, succeeded) to the parent, and a blocked URL, failed extraction or failed formatting ends with failed and exit 3, 4 or 5](diagrams/tool-run-dark.svg#gh-dark-mode-only)
 
 ## Roadmap
 

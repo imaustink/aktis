@@ -48,48 +48,8 @@ usually operator-authored but is also **derived** from each `KnowledgeBase`.
 
 ## How they relate
 
-```mermaid
-graph TD
-    subgraph exec["Tools & agents"]
-        Tool; LocalTool; Agent; Skill
-        ToolRun; AgentRun
-    end
-    subgraph kb["Knowledge base"]
-        Connection; Corpus; KnowledgeBase
-    end
-    subgraph mcp["MCP"]
-        MCPServer; MCPTool
-    end
-    subgraph events["Events"]
-        EventSource; EventTrigger
-    end
-    IdentityProvider
-
-    Skill -->|toolRefs| Tool
-    Skill -->|agentRefs| Agent
-    Agent -->|skillRefs| Skill
-    Agent -->|toolRefs| Tool
-    Tool -->|agentRef| Agent
-    ToolRun -->|toolRef| Tool
-    AgentRun -->|agentRef| Agent
-
-    Corpus -->|connectionRef| Connection
-    KnowledgeBase -->|corpusRefs| Corpus
-    KnowledgeBase -.->|derives a| Skill
-
-    MCPServer -->|discovers & owns| MCPTool
-    MCPTool -.->|joins the catalog, referenced by| Skill
-
-    EventTrigger -->|sourceRef| EventSource
-    EventTrigger -->|skillRef| Skill
-    EventTrigger -->|agentRef| Agent
-    EventTrigger -->|toolRef| Tool
-
-    Tool -->|identityProviders| IdentityProvider
-    Agent -->|identityProviders| IdentityProvider
-    Connection -->|identityProviders| IdentityProvider
-    MCPServer -->|identityProviders| IdentityProvider
-```
+![The custom resources by group (tools and agents, knowledge base, MCP, events) and the references between them; Tool, Agent, Connection and MCPServer all reference IdentityProvider](diagrams/crds-light.svg#gh-light-mode-only)
+![The custom resources by group (tools and agents, knowledge base, MCP, events) and the references between them; Tool, Agent, Connection and MCPServer all reference IdentityProvider](diagrams/crds-dark.svg#gh-dark-mode-only)
 
 ---
 

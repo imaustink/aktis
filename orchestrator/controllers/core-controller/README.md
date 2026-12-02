@@ -51,60 +51,8 @@ drift between declaration and reality invisible.
 
 ## System architecture
 
-```mermaid
-graph TD
-    User(["User / Chat client"])
-    OrchestratorDeploy["agent-orchestrator
-Deployment"]
-    Controller["core-controller
-Deployment"]
-
-    subgraph CRDs["Custom Resources (core.aktis.ai/v1alpha1)"]
-        ToolCR["Tool CR
-image · SA · env · secretEnv
-allowedRoles · description"]
-        SkillCR["Skill CR
-markdown · toolRefs"]
-        AgentCR["Agent CR
-image · SA · skillRefs · toolRefs"]
-        ToolRunCR["ToolRun CR
-toolRef · args · callback"]
-        AgentRunCR["AgentRun CR
-agentRef · goal · callback"]
-    end
-
-    subgraph Jobs["Kubernetes Jobs (one-shot)"]
-        ToolJob["Tool Job pod"]
-        AgentJob["Agent Job pod"]
-    end
-
-    CallbackSrv["CallbackReceiver
-port 8080"]
-    Qdrant[("Qdrant
-vector store")]
-
-    User -->|"POST /v1/chat/completions"| OrchestratorDeploy
-    OrchestratorDeploy -->|"RAG skill selection"| Qdrant
-    OrchestratorDeploy -->|"reads Tool + Skill CRs
-at startup"| ToolCR
-    OrchestratorDeploy -->|"reads Tool + Skill CRs
-at startup"| SkillCR
-    OrchestratorDeploy -->|"kubectl create"| ToolRunCR
-    OrchestratorDeploy -->|"kubectl create"| AgentRunCR
-    Controller -->|"watches + reconciles"| ToolRunCR
-    Controller -->|"watches + reconciles"| AgentRunCR
-    Controller -->|"watches + reconciles"| ToolCR
-    Controller -->|"watches + reconciles"| SkillCR
-    Controller -->|"watches + reconciles"| AgentCR
-    Controller -->|"creates Job
-with secret injection"| ToolJob
-    Controller -->|"creates Job
-with secret injection"| AgentJob
-    ToolJob -->|"HMAC POST /callback/:id"| CallbackSrv
-    AgentJob -->|"HMAC POST /callback/:id"| CallbackSrv
-    CallbackSrv -->|"resolves pending promise"| OrchestratorDeploy
-    OrchestratorDeploy -->|"final SSE chunk"| User
-```
+![core-controller: agent-orchestrator selects skills from Qdrant, reads Tool and Skill CRs, creates ToolRun and AgentRun CRs; core-controller reconciles all five kinds and creates Tool and Agent Jobs with secret injection; Jobs POST HMAC callbacks to the CallbackReceiver, which resolves the pending turn](../../../docs/diagrams/core-controller-light.svg#gh-light-mode-only)
+![core-controller: agent-orchestrator selects skills from Qdrant, reads Tool and Skill CRs, creates ToolRun and AgentRun CRs; core-controller reconciles all five kinds and creates Tool and Agent Jobs with secret injection; Jobs POST HMAC callbacks to the CallbackReceiver, which resolves the pending turn](../../../docs/diagrams/core-controller-dark.svg#gh-dark-mode-only)
 
 ## Custom resource kinds
 

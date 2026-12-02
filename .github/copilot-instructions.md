@@ -110,4 +110,10 @@ explicitly selected one with `AKTIS_CLUSTER`. See
   [docs/software-factory.md](../docs/software-factory.md) and its skill
   `.claude/skills/configure-software-factory/SKILL.md`. Render the triggers
   with that skill's `render-factory.sh`; don't hand-write them.
+- Architecture diagrams are generated isometric SVGs, not Mermaid or ASCII
+  art. Edit or add a scene in `docs/diagrams/src/` (Python, standard library
+  only; positions are isometric grid units, see `iso.py`), register it in
+  `render.py`, run `./scripts/render-diagrams`, and commit the scene and both
+  SVGs. Embed the pair with `#gh-light-mode-only` / `#gh-dark-mode-only`, and
+  check both renders for overlapping labels.
 - New tool/app checklist lives in [README.md § Adding a new tool](../README.md#adding-a-new-tool).

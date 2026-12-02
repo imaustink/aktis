@@ -105,21 +105,8 @@ docker run --rm --env-file .env \
 
 ## Architecture
 
-```mermaid
-flowchart TD
-    A["CLI arg: URL"] --> G{"url-guard\nscheme + resolved IP"}
-    G -- blocked --> X3["exit 3\nfailed: blocked_url"]
-    G -- allowed --> C["classify"]
-    C -->|video| V["extractors/video.ts\nyt-dlp + subtitles/whisper"]
-    C -->|image| I["extractors/image.ts\nvision OCR"]
-    C -->|web| W["extractors/web.ts\nPlaywright stealth + Readability"]
-    V --> T["raw untrusted text"]
-    I --> T
-    W --> T
-    T --> F["llm/format.ts\nStructured Outputs → RecipeSchema"]
-    F --> E["EnvelopeSchema (zod)"]
-    E --> S["messaging sink\nstdout / events / file / callback"]
-```
+![recipe-scraper pipeline: URL through url-guard (blocked: exit 3), classify, the video, image or web extractor, raw untrusted text, llm/format, EnvelopeSchema and the messaging sink](../../../docs/diagrams/recipe-scraper-light.svg#gh-light-mode-only)
+![recipe-scraper pipeline: URL through url-guard (blocked: exit 3), classify, the video, image or web extractor, raw untrusted text, llm/format, EnvelopeSchema and the messaging sink](../../../docs/diagrams/recipe-scraper-dark.svg#gh-dark-mode-only)
 
 **Pipeline stages** (see [src/index.ts](src/index.ts)): `classify` → `extract`
 → `format`. Each stage emits a `progress` event. (`transcribe` is a reserved

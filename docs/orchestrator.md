@@ -40,30 +40,8 @@ tool containers running idle.
 
 ## High-level flow
 
-```mermaid
-sequenceDiagram
-    participant U as User / caller
-    participant O as Orchestrator (agent container)
-    participant R as RAG tool index (Qdrant)
-    participant K as Kubernetes API
-    participant T as Tool Job (e.g. recipe-scraper)
-
-    U->>O: POST /invoke { request } + Authorization: Bearer <token>
-    O-->>U: 202 { id, status: "pending" }
-    O->>O: resolve identity -> roles/permissions
-    O->>O: conversation has an active skill? fit-check it (ADR 0012) — on fit, skip the two retrieval steps below
-    O->>R: similarity search(query embedding, filter: role ∈ allowed_roles) [skills collection]
-    R-->>O: ranked candidate skills (only ones caller may use)
-    O->>O: agent loop picks a skill, resolves its declared tool ids
-    O->>O: action-planner (skill markdown as system prompt) decides: respond, or call one of the skill's tools
-    O->>K: create Job (tool image, args, callback URL, resource limits) — only if a tool was chosen
-    K-->>T: schedule + start container
-    T->>O: progress/result events (@aktis/messaging callback sink)
-    O->>K: watch Job status (completion/failure, logs fallback)
-    O->>O: fold result into agent state
-    U->>O: GET /invoke/:id (poll)
-    O-->>U: { status: "succeeded" | "failed", result?, error? }
-```
+![A turn that calls a tool: the caller POSTs /invoke and gets 202; the orchestrator resolves identity, fit-checks the active skill or runs a role-filtered similarity search in Qdrant, plans, creates a Job through the Kubernetes API, receives progress/result events from the Tool Job, watches the Job, folds the result, and answers the caller's poll](diagrams/invoke-light.svg#gh-light-mode-only)
+![A turn that calls a tool: the caller POSTs /invoke and gets 202; the orchestrator resolves identity, fit-checks the active skill or runs a role-filtered similarity search in Qdrant, plans, creates a Job through the Kubernetes API, receives progress/result events from the Tool Job, watches the Job, folds the result, and answers the caller's poll](diagrams/invoke-dark.svg#gh-dark-mode-only)
 
 Note: `POST /invoke` and `GET /invoke/:id` are answered by a **separate HTTP
 listener** from the Job→orchestrator callback in step 7 above — see
