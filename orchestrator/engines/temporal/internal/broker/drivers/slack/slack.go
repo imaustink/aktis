@@ -15,7 +15,7 @@
 // citations are built from; optional), AutoJoin, ServiceToken (also the
 // directory token for user-name lookups), and Getenv("SLACK_API_ORIGIN").
 //
-// PARITY: orchestrator/apps/connection-broker/src/drivers/slack.ts.
+// Ported from 9eebd6a3:orchestrator/apps/connection-broker/src/drivers/slack.ts.
 package slack
 
 import (

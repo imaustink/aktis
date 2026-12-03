@@ -2,7 +2,7 @@
 // scope and which service credential act for one Corpus (ADR 0043), built
 // from the Corpus custom resource and the Connection it draws from.
 //
-// PARITY: orchestrator/apps/connection-broker/src/{registry,corpus-resource,
+// Ported from 9eebd6a3:orchestrator/apps/connection-broker/src/{registry,corpus-resource,
 // crd-corpus-registry}.ts and src/k8s/crd-watcher.ts.
 package corpus
 

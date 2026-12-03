@@ -23,7 +23,7 @@
 // path is the portable interim, and the driver boundary stays the same so
 // swapping to federation later is contained to this package.
 //
-// PARITY: orchestrator/apps/connection-broker/src/drivers/google-auth.ts.
+// Ported from 9eebd6a3:orchestrator/apps/connection-broker/src/drivers/google-auth.ts.
 package googleauth
 
 import (

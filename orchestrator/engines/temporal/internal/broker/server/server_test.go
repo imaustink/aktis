@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -774,4 +776,20 @@ func TestWebhookReachesWildcardCorpora(t *testing.T) {
 	assert.Equal(t, []string{"1.1"}, seen.calls["eng"])
 	assert.Equal(t, []string{"C_ENG/1.1"}, seen.calls["everything"])
 	assert.Equal(t, []string{"C_ENG/1.1"}, seen.calls["capped-in"])
+}
+
+func TestMalformedPathIsTheCallersFault(t *testing.T) {
+	// A segment that will not percent-decode is a bad request, not a broker
+	// failure. Sent over a raw connection: Go's HTTP client refuses to build
+	// such a URL at all.
+	h := start(t, &fakeDriver{})
+	c, err := net.Dial("tcp", strings.TrimPrefix(h.base, "http://"))
+	require.NoError(t, err)
+	defer c.Close()
+	_, err = c.Write([]byte("GET /corpora/%zz/resources HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer sync\r\n\r\n"))
+	require.NoError(t, err)
+	res, err := http.ReadResponse(bufio.NewReader(c), nil)
+	require.NoError(t, err)
+	defer res.Body.Close()
+	assert.Equal(t, http.StatusBadRequest, res.StatusCode)
 }

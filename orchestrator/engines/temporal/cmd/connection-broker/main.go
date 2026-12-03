@@ -15,8 +15,9 @@
 // behalf; the orchestrator holds cluster RBAC. Keeping them in one pod would
 // mean a compromise of either reached both.
 //
-// Replaces the TypeScript orchestrator/apps/connection-broker as a drop-in:
-// the same routes, JSON, status codes and environment.
+// Replaces the TypeScript orchestrator/apps/connection-broker (removed after
+// 9eebd6a3) as a drop-in: the same routes, JSON, status codes and
+// environment.
 package main
 
 import (

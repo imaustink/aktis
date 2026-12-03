@@ -41,7 +41,8 @@ type SecretKeySelector struct {
 }
 
 // WebhookVerify is an EventSource's webhook.verify block (the Go mirror of
-// @aktis/event-triggers' WebhookVerify; same JSON field names).
+// WebhookVerify in 9eebd6a3:orchestrator/packages/event-triggers/src/types.ts;
+// same JSON field names).
 type WebhookVerify struct {
 	Scheme WebhookVerifyScheme `json:"scheme"`
 	// Header carries the credential. Required for hmacSha256; defaults to

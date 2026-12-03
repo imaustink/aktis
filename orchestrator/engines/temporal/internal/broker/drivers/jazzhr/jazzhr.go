@@ -1,7 +1,7 @@
 // Package jazzhr is the JazzHR (Resumator) driver — candidates as a
 // knowledge-base corpus (docs/adr/0038, docs/adr/0043).
 //
-// PARITY: orchestrator/apps/connection-broker/src/drivers/jazzhr.ts.
+// Ported from 9eebd6a3:orchestrator/apps/connection-broker/src/drivers/jazzhr.ts.
 //
 // A Corpus is scoped to ONE JazzHR job (Scope.JobID, the candidates attached
 // to one opening) or to EVERY job the Connection permits (Scope.All, the

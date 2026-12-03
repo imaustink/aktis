@@ -20,7 +20,7 @@
 // Only the query route checks its method; the others answer any method, as
 // the TypeScript broker did.
 //
-// PARITY: orchestrator/apps/connection-broker/src/{server,auth}.ts.
+// Ported from 9eebd6a3:orchestrator/apps/connection-broker/src/{server,auth}.ts.
 package server
 
 import (
@@ -175,6 +175,11 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	rt, err := parseRoute(r.URL.EscapedPath())
+	if errors.Is(err, errBadPath) {
+		// The caller's mistake, not ours: no 500 and no error log line.
+		send(w, http.StatusBadRequest, errorBody("malformed path"))
+		return nil
+	}
 	if err != nil {
 		return err
 	}

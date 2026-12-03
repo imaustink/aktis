@@ -1,6 +1,6 @@
 // Package confluence is the Confluence driver (docs/adr/0038).
 //
-// PARITY: orchestrator/apps/connection-broker/src/drivers/confluence.ts.
+// Ported from 9eebd6a3:orchestrator/apps/connection-broker/src/drivers/confluence.ts.
 //
 // It speaks the v2 REST API. Not a preference: the v1 content endpoints now
 // return `410 Gone — This deprecated endpoint has been removed`, so the

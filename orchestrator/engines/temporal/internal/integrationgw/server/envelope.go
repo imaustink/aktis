@@ -14,7 +14,8 @@ import (
 )
 
 // Envelope construction (docs/event-triggers.md §2): the Go port of
-// @aktis/event-triggers' envelope.ts, whose only user was this gateway.
+// 9eebd6a3:orchestrator/packages/event-triggers/src/envelope.ts, whose only
+// user was this gateway (the package is gone).
 
 // alwaysDroppedHeaders are removed from envelope headers in addition to the
 // verify header.

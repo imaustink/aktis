@@ -111,7 +111,11 @@ through `e2e/support/go-test.ts`, as 0056 did.
   that is down; the interval's passes finish the job.
 
 Bumping a version constant is the whole procedure for "this change needs a
-re-index".
+re-index". For the indexer version and the embedding model, that re-index
+starts within a minute of rollout. An extractor version lives only on the
+points, not in `status.indexVersion`, so bumping one re-embeds the affected
+documents at each Corpus's next scheduled full pass (`reconcileInterval`),
+not promptly.
 
 ## Consequences
 

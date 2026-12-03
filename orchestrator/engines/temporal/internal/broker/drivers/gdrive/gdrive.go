@@ -10,7 +10,7 @@
 // ingestion credential arrives per call as Credentials.Service: an SA key JSON
 // (minted and refreshed through googleauth) or a raw access token.
 //
-// PARITY: orchestrator/apps/connection-broker/src/drivers/gdrive.ts. The
+// Ported from 9eebd6a3:orchestrator/apps/connection-broker/src/drivers/gdrive.ts. The
 // TypeScript driver had no webhook parser, and neither does this one.
 package gdrive
 

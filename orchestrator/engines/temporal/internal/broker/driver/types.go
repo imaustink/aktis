@@ -9,7 +9,7 @@
 // written once around this interface. Adding Jira or Notion later is an
 // implementation of it, not a new service.
 //
-// PARITY: orchestrator/apps/connection-broker/src/drivers/types.ts (the
+// Ported from 9eebd6a3:orchestrator/apps/connection-broker/src/drivers/types.ts (the
 // TypeScript broker this package replaces). JSON field names are the wire
 // contract with corpus-sync and agent-orchestrator; keep them.
 package driver

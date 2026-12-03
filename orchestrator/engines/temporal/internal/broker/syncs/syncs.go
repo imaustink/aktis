@@ -6,7 +6,7 @@
 // The names and payloads are corpus-sync's own (internal/corpussync/
 // contract.go), imported rather than mirrored now that both sides are Go.
 //
-// PARITY: orchestrator/apps/connection-broker/src/sync/corpus-syncs.ts.
+// Ported from 9eebd6a3:orchestrator/apps/connection-broker/src/sync/corpus-syncs.ts.
 package syncs
 
 import (

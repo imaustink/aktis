@@ -19,9 +19,11 @@ import (
 // its loop within a minute.
 //
 // It also notices a Corpus last fully indexed under another index version
-// than IndexVersion -- a rollout changed the indexer, the embedding model or
-// an extractor's consumer (docs/adr/0063 §3) -- and asks its loop to re-read
-// it (RecheckSignal), which re-indexes it. The loop, not the Ensurer, decides
+// than IndexVersion -- a rollout changed the indexer or the embedding model
+// (docs/adr/0063 §3) -- and asks its loop to re-read it (RecheckSignal),
+// which re-indexes it. An extractor version is not part of IndexVersion: a
+// broker extractor bump re-embeds the affected documents at the Corpus's
+// next scheduled full pass, not promptly. The loop, not the Ensurer, decides
 // whether a pass is due: only it knows whether one is already running, and it
 // forces one full pass per version however many replicas ask.
 type Ensurer struct {
