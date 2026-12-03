@@ -75,42 +75,8 @@ extensible without touching the orchestrator's reasoning graph.
 
 ## Proposed architecture
 
-```mermaid
-graph TD
-    Email[Inbound email\ne.g. SES/SNS, IMAP idle]
-    Slack[Slack Events API\nmessage / mention / slash command]
-    Job[CI / job webhook\ne.g. GitHub Actions, Argo]
-    FAAS[Direct FAAS call\nPOST /fn/:toolOrAgentId]
-
-    subgraph GW["orchestrator/engines/temporal/cmd/integration-gateway (new, long-lived)"]
-        Verify[Per-adapter signature/\nauth verification]
-        Normalize[Adapters normalize to\nInboundEvent]
-        Router[Router: conversational vs. one-off,\nresolve identity, resolve session id]
-        Reply[Per-adapter reply formatter\n+ delivery]
-    end
-
-    Orchestrator[agent-orchestrator\n/invoke or /v1/chat/completions]
-    ToolRunCR[ToolRun CR]
-    AgentRunCR[AgentRun CR]
-    SessionStore[(SessionStore\nRedis/in-memory)]
-
-    Email --> Verify --> Normalize --> Router
-    Slack --> Verify
-    Job --> Verify
-    FAAS --> Verify
-
-    Router -->|conversational| Orchestrator
-    Router -->|one-off, tool id known| ToolRunCR
-    Router -->|one-off, agent id known| AgentRunCR
-    Orchestrator -.->|session_id| SessionStore
-    Orchestrator -->|result| Reply
-    ToolRunCR -->|callback result| Reply
-    AgentRunCR -->|callback result| Reply
-    Reply --> Email
-    Reply --> Slack
-    Reply --> Job
-    Reply --> FAAS
-```
+![Email, Slack, CI webhooks and FAAS calls go through integration-gateway's verify, normalize and router stages to agent-orchestrator, a ToolRun or an AgentRun; results come back through per-adapter reply delivery](diagrams/integrations-gateway-light.svg#gh-light-mode-only)
+![Email, Slack, CI webhooks and FAAS calls go through integration-gateway's verify, normalize and router stages to agent-orchestrator, a ToolRun or an AgentRun; results come back through per-adapter reply delivery](diagrams/integrations-gateway-dark.svg#gh-dark-mode-only)
 
 ### 1. `orchestrator/engines/temporal/cmd/integration-gateway` — a new long-lived service
 

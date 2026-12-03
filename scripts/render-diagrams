@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Render the isometric architecture diagrams (docs/diagrams/src/*.py) to
+# docs/diagrams/<name>-dark.svg and <name>-light.svg. Python 3.12+, standard
+# library only. Edit a scene file (positions are isometric grid units), run
+# this, and commit the source and both SVGs.
+#   ./scripts/render-diagrams                 # all
+#   ./scripts/render-diagrams architecture    # one
+set -euo pipefail
+exec python3 "$(cd "$(dirname "$0")/.." && pwd)/docs/diagrams/src/render.py" "$@"

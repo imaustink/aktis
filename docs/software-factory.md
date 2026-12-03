@@ -32,30 +32,8 @@ The manifests themselves are in [`examples/event-triggers/`](../examples/event-t
 
 ## 1. What it does
 
-```
- (nothing else in flight: factory-plan ─► factory-triage directly, no coordinator run)
- human: ai-triage on issue ─► factory-intake ─► factory-plan (read-only, aktis-plan K)
-                                                   │ (queued per repo)
-                                                   ▼
-                                                factory-coordinate (read-only)
-                                                                    │ aktis-coordinate …
-                         ┌──────────────────────────────────────────┼─────────────────────────┐
-                         ▼ proceed / none / failed                  ▼ stack <N>               ▼ wait <N>
-                   factory-triage                         factory-triage-stacked        factory-park
-                         │ opens PR                                 │ PR on #N's branch     │ held until #N closes,
-                         └─────────────────┬────────────────────────┘                      │ then back to coordinate
-                                           ▼
- human: ai-triage on PR ─► github-pr-triage ─►  factory-review (read-only) ◄──────────────┐
- human: ai-review on PR ─► github-pr-review ─┐        │ aktis-verdict …                     │
-                                             └────────┤                                     │
-                                                      ├─ changes-requested (≤ 2 fixes per phase) ─► factory-fix ─┘ (pushed commits)
-                                                      ├─ ready ─► factory-checks (held until the PR's checks finish)
-                                                      │             ├─ failing (≤ 2 fixes per phase) ─► factory-fix ─► factory-review …
-                                                      │             ├─ passing, phase k < K ─► factory-phase: phase k+1 stacked on it ─► factory-review …
-                                                      │             └─ passing / none / pending / unknown / closed / out of fixes ─► factory-handoff
-                                                      └─ none / cap / failed ──► factory-handoff: assign PR to the human
- gateway conflict sweep: factory PR now conflicts ─► factory-resync ─► factory-review …
-```
+![The factory chain: ai-triage on an issue runs intake, plan and (when other work is in flight) coordinate, which routes to triage, triage-stacked or park; PRs from triage, PR triage, ai-review and the conflict sweep's resync go to review, whose verdict leads to fix, checks, the next phase or handoff to the human](diagrams/software-factory-light.svg#gh-light-mode-only)
+![The factory chain: ai-triage on an issue runs intake, plan and (when other work is in flight) coordinate, which routes to triage, triage-stacked or park; PRs from triage, PR triage, ai-review and the conflict sweep's resync go to review, whose verdict leads to fix, checks, the next phase or handoff to the human](diagrams/software-factory-dark.svg#gh-dark-mode-only)
 
 Entry points (all run to the end):
 

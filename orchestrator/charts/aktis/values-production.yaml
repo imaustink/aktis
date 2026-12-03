@@ -165,6 +165,9 @@ agent-orchestrator:
       additionalLabels:
         recurring-job.longhorn.io/source: enabled
         recurring-job-group.longhorn.io/r2-backup: enabled
+    # Requests from measured usage on homelab (7-day p95, 2026-12-02). Uses ~730Mi, ~5m.
+    resources:
+      requests: { cpu: 25m, memory: 896Mi }
 
   # Conversation sessions (docs/adr/0016) and integration-gateway's session
   # pages. Points at "agent-orchestrator-redis"
@@ -182,6 +185,13 @@ agent-orchestrator:
   # Do not move durable state back into it without giving it persistence first.
   redis:
     enabled: true
+    # Requests from measured usage on homelab (7-day p95, 2026-12-02). Uses ~12Mi, ~20m.
+    resources:
+      requests: { cpu: 25m, memory: 32Mi }
+
+  # Requests from measured usage on homelab (7-day p95, 2026-12-02). Uses ~55Mi, ~3m.
+  resources:
+    requests: { cpu: 25m, memory: 96Mi }
 
 # The Temporal agent engine (docs/adr/0036): worker, gateway and catalog-sync.
 # The Temporal server itself is not part of this release -- it is the
@@ -216,11 +226,17 @@ temporal-engine:
       repository: ghcr.io/imaustink/agent-controller/temporal-engine-worker
       tag: latest
       pullPolicy: Always
+    # Requests from measured usage on homelab (7-day p95, 2026-12-02). Uses ~64Mi, ~10m.
+    resources:
+      requests: { cpu: 25m, memory: 80Mi }
   catalogSync:
     image:
       repository: ghcr.io/imaustink/agent-controller/temporal-engine-catalog-sync
       tag: latest
       pullPolicy: Always
+    # Requests from measured usage on homelab (7-day p95, 2026-12-02). Uses ~50Mi.
+    resources:
+      requests: { cpu: 25m, memory: 80Mi }
 
   # agent-orchestrator sets fullnameOverride, so its Secret is not the
   # release-derived name the subchart defaults to. Same OPENAI_API_KEY and
@@ -258,6 +274,9 @@ temporal-engine:
       repository: ghcr.io/imaustink/agent-controller/temporal-engine-gateway
       tag: latest
       pullPolicy: Always
+    # Requests from measured usage on homelab (7-day p95, 2026-12-02). Uses ~76Mi.
+    resources:
+      requests: { cpu: 25m, memory: 96Mi }
     # Verifies what the orchestrator signs for this hop: the GitHub sender of a
     # webhook turn, the Open WebUI user of a chat turn, and a matched trigger's
     # dispatch. Without it every ai-triage / ai-review turn is refused, and
@@ -287,6 +306,9 @@ temporal-engine:
 core-controller:
   enabled: true
   fullnameOverride: core-controller
+  # Requests from measured usage on homelab (7-day p95, 2026-12-02). Uses ~65Mi, ~7m.
+  resources:
+    requests: { cpu: 25m, memory: 80Mi }
 
   image:
     repository: ghcr.io/imaustink/agent-controller/core-controller
@@ -331,6 +353,9 @@ integration-gateway:
     address: temporal-frontend.temporal.svc:7233
     namespace: default
   enabled: true
+  # Requests from measured usage on homelab (7-day p95, 2026-12-02). Uses ~265Mi, 20-65m.
+  resources:
+    requests: { cpu: 50m, memory: 320Mi }
 
   image:
     repository: ghcr.io/imaustink/agent-controller/integration-gateway
@@ -615,10 +640,12 @@ openwebui:
   service:
     type: ClusterIP
 
+  # Requests from measured usage on homelab (7-day p95, 2026-12-02). Uses ~1.05Gi (peak
+  # 1.1Gi), ~5m with bursts to ~125m.
   resources:
     requests:
-      cpu: 250m
-      memory: 2Gi
+      cpu: 50m
+      memory: 1280Mi
     limits:
       cpu: "1"
       memory: 3Gi
@@ -800,6 +827,9 @@ nats:
 #     --from-literal=secret-key="$(openssl rand -hex 32)"
 searxng:
   enabled: true
+  # Requests from measured usage on homelab (7-day p95, 2026-12-02). Uses ~100Mi, ~5m.
+  resources:
+    requests: { cpu: 25m, memory: 128Mi }
 
 # Production's GitHub event wiring (docs/adr/0048): the GitHub App's webhook
 # source and the four ai-triage / ai-review triggers. They are copies of
