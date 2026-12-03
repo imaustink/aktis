@@ -127,6 +127,14 @@ func (e *Ensurer) recheckIfStale(ctx context.Context, s *Synced) {
 		e.logf("sync %s: could not ask its loop to re-index: %v", s.Name, err)
 		return
 	}
+	// No recorded version is not proof of an older index: a new Corpus has
+	// had no full pass yet, and a Corpus with a resource that always fails
+	// never completes a clean one (status.indexVersion is written only when
+	// every resource was read, since a failed one keeps its old chunks).
+	if s.IndexVersion == "" {
+		e.logf("sync %s: no clean full pass recorded under %q yet: asked its loop for one", s.Name, e.IndexVersion)
+		return
+	}
 	e.logf("sync %s: indexed under %q, this worker indexes under %q: asked its loop to re-index", s.Name, s.IndexVersion, e.IndexVersion)
 }
 

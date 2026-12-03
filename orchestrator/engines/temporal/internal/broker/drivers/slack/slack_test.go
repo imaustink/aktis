@@ -257,7 +257,7 @@ func TestList(t *testing.T) {
 		})
 		page, err := f.driver(Options{}).List(ctx, driver.Scope{All: true}, service, "")
 		require.NoError(t, err)
-		assert.ElementsMatch(t, []string{"C1.1", "C2.1"}, ids(page.Resources))
+		assert.ElementsMatch(t, []string{"C1/C1.1", "C2/C2.1"}, ids(page.Resources))
 		assert.Empty(t, page.Cursor)
 	})
 
@@ -273,7 +273,7 @@ func TestList(t *testing.T) {
 		})
 		page, err := f.driver(Options{}).List(ctx, driver.Scope{All: true}, service, "")
 		require.NoError(t, err)
-		assert.ElementsMatch(t, []string{"C1.1", "C2.1"}, ids(page.Resources))
+		assert.ElementsMatch(t, []string{"C1/C1.1", "C2/C2.1"}, ids(page.Resources))
 	})
 
 	t.Run("wildcard: a cap is listed as given, without enumerating", func(t *testing.T) {
@@ -316,6 +316,37 @@ func TestFetch(t *testing.T) {
 		assert.Equal(t, "Bearer user", f.calls()[0].auth)
 	})
 
+	t.Run("follows conversations.replies past its first page", func(t *testing.T) {
+		f := newFake(t, func(r request) (int, any) {
+			if r.query.Get("cursor") == "" {
+				return 200, obj{"ok": true, "messages": []obj{msg("1.1")}, "has_more": true, "response_metadata": obj{"next_cursor": "p2"}}
+			}
+			return 200, obj{"ok": true, "messages": []obj{msg("1.2", obj{"user": "U2", "text": "the answer, at the end"})}, "has_more": false}
+		})
+		doc, err := f.driver(Options{}).Fetch(ctx, scope, service, "1.1")
+		require.NoError(t, err)
+		assert.Contains(t, doc.Markdown, "the answer, at the end")
+		assert.Len(t, f.called("conversations.replies"), 2)
+	})
+
+	t.Run("wildcard: reads the channel the id names, and keeps the id qualified", func(t *testing.T) {
+		f := always(t, messages(msg("1.1")))
+		doc, err := f.driver(Options{}).Fetch(ctx, driver.Scope{All: true}, service, "C9/1.1")
+		require.NoError(t, err)
+		assert.Equal(t, "C9/1.1", doc.ID)
+		q := f.called("conversations.replies")[0].query
+		assert.Equal(t, "C9", q.Get("channel"))
+		assert.Equal(t, "1.1", q.Get("ts"))
+	})
+
+	t.Run("wildcard: refuses a bare ts and a channel outside the cap", func(t *testing.T) {
+		d, _ := unreachable(t)
+		_, err := d.Fetch(ctx, driver.Scope{All: true}, service, "1.1")
+		assert.True(t, driver.IsDenied(err), "%v", err)
+		_, err = d.Fetch(ctx, driver.Scope{All: true, AllowedUnits: []string{"C1"}}, service, "C9/1.1")
+		assert.True(t, driver.IsDenied(err), "%v", err)
+	})
+
 	t.Run("refuses an empty thread", func(t *testing.T) {
 		f := always(t, messages())
 		_, err := f.driver(Options{}).Fetch(ctx, scope, service, "1.1")
@@ -351,6 +382,20 @@ func TestProbe(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, driver.ProbeResult{Allowed: true, Title: "#globex-eng", URL: "https://bitovi.slack.com/archives/C123ABC"}, result)
 		assert.Equal(t, "Bearer xoxp", f.calls()[0].auth)
+	})
+
+	t.Run("wildcard: asks about the channel the id names", func(t *testing.T) {
+		f := always(t, obj{"ok": true, "channel": obj{"name": "eng"}})
+		result, err := f.driver(Options{}).Probe(ctx, driver.Scope{All: true}, driver.Credentials{Delegated: "xoxp"}, "C9/1.1")
+		require.NoError(t, err)
+		assert.Equal(t, "C9", f.calls()[0].query.Get("channel"))
+		assert.Equal(t, "#eng", result.Title)
+	})
+
+	t.Run("wildcard: refuses a probe with no channel to ask about", func(t *testing.T) {
+		d, _ := unreachable(t)
+		_, err := d.Probe(ctx, driver.Scope{All: true}, driver.Credentials{Delegated: "xoxp"}, "")
+		assert.True(t, driver.IsDenied(err), "%v", err)
 	})
 
 	t.Run("falls back to the channel id for a title", func(t *testing.T) {

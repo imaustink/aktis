@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"math"
 	"sync"
@@ -217,9 +218,14 @@ func (s *K8sSecretStore) Delete(ctx context.Context, subject string, kind Kind) 
 
 // Rekey implements Store.
 //
-// Ordering here is load-bearing and carried over verbatim from the Redis
-// implementation: read the source, refuse to clobber the destination, write,
-// READ BACK, and only then delete the source.
+// Ordering here is load-bearing: refuse to clobber the destination, read the
+// source, write, READ BACK, and only then delete the source.
+//
+// The destination check reads the raw record rather than going through Get,
+// which turns any failure into a miss. A transient API error must not read as
+// "not occupied", or the destination's live credential would be replaced by
+// the source's; it is an error instead, and nothing is written. (A record
+// that exists but won't decrypt counts as occupied for the same reason.)
 //
 // Set swallows its own errors by design, so an unverified delete could drop
 // the human's only credential on a transient write failure -- the one outcome
@@ -228,12 +234,16 @@ func (s *K8sSecretStore) Rekey(ctx context.Context, fromSubject, toSubject strin
 	if fromSubject == toSubject {
 		return RekeyOccupied, nil
 	}
+	existing, err := s.storeFor(kind).Get(ctx, toSubject)
+	if err != nil {
+		return "", fmt.Errorf("rekey: reading destination %q: %w", toSubject, err)
+	}
+	if existing != nil {
+		return RekeyOccupied, nil
+	}
 	record, _ := s.Get(ctx, fromSubject, kind)
 	if record == nil {
 		return RekeyNotFound, nil
-	}
-	if existing, _ := s.Get(ctx, toSubject, kind); existing != nil {
-		return RekeyOccupied, nil
 	}
 	_ = s.Set(ctx, toSubject, *record)
 	if landed, _ := s.Get(ctx, toSubject, kind); landed == nil {

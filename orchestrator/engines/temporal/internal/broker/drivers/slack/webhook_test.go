@@ -40,14 +40,14 @@ func TestParseWebhook(t *testing.T) {
 		body := jsonBody(t, obj{"event": obj{"channel": "C123ABC", "ts": "2.2", "thread_ts": "1.1"}})
 		event, err := d.ParseWebhook(signed(body, now), signingSecret)
 		require.NoError(t, err)
-		assert.Equal(t, &driver.WebhookEvent{ScopeKey: "C123ABC", SourceIDs: []string{"1.1"}}, event)
+		assert.Equal(t, &driver.WebhookEvent{ScopeKey: "C123ABC", SourceIDs: []string{"1.1"}, WildcardSourceIDs: []string{"C123ABC/1.1"}}, event)
 	})
 
 	t.Run("uses the message ts when it starts a thread", func(t *testing.T) {
 		body := jsonBody(t, obj{"event": obj{"channel": "C123ABC", "ts": "1.1"}})
 		event, err := d.ParseWebhook(signed(body, now), signingSecret)
 		require.NoError(t, err)
-		assert.Equal(t, &driver.WebhookEvent{ScopeKey: "C123ABC", SourceIDs: []string{"1.1"}}, event)
+		assert.Equal(t, &driver.WebhookEvent{ScopeKey: "C123ABC", SourceIDs: []string{"1.1"}, WildcardSourceIDs: []string{"C123ABC/1.1"}}, event)
 	})
 
 	t.Run("reports an event with no ts as an empty list, not as nothing", func(t *testing.T) {
@@ -55,7 +55,7 @@ func TestParseWebhook(t *testing.T) {
 		body := jsonBody(t, obj{"event": obj{"channel": "C123ABC"}})
 		event, err := d.ParseWebhook(signed(body, now), signingSecret)
 		require.NoError(t, err)
-		assert.Equal(t, &driver.WebhookEvent{ScopeKey: "C123ABC", SourceIDs: []string{}}, event)
+		assert.Equal(t, &driver.WebhookEvent{ScopeKey: "C123ABC", SourceIDs: []string{}, WildcardSourceIDs: []string{}}, event)
 	})
 
 	t.Run("REPORTS another channel rather than filtering it out", func(t *testing.T) {

@@ -867,6 +867,12 @@ func TestSessionPromptEdgeCases(t *testing.T) {
 	res = h.do(http.MethodPost, "/sessions/nope/prompts", formHeaders, form("go"))
 	require.Equal(t, http.StatusNotFound, res.StatusCode)
 	require.Equal(t, "Not found", readAll(t, res))
+	// An oversized prompt is a 413, as an oversized webhook is, not a crash.
+	res = h.do(http.MethodPost, "/sessions/"+entry.Token+"/prompts", formHeaders, form(strings.Repeat("a", MaxWebhookBodyBytes+1)))
+	require.Equal(t, http.StatusRequestEntityTooLarge, res.StatusCode)
+	require.True(t, res.Close || strings.EqualFold(res.Header.Get("Connection"), "close"))
+	h.settle()
+	require.Empty(t, h.orch.invokes)
 }
 
 func TestSessionPageRendersForAValidTokenAnd404sAnUnknownOne(t *testing.T) {

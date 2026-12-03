@@ -742,3 +742,36 @@ func TestWebhookFanOut(t *testing.T) {
 		assert.Empty(t, seen.corpora())
 	})
 }
+
+// A wildcard Corpus covers every unit of its Connection (held to the
+// Connection's cap), and is told about the change in its own id form.
+func TestWebhookReachesWildcardCorpora(t *testing.T) {
+	d := &webhookDriver{fakeDriver: &fakeDriver{provider: "slack"}, parse: func(driver.WebhookRequest, string) (*driver.WebhookEvent, error) {
+		return &driver.WebhookEvent{ScopeKey: "C_ENG", SourceIDs: []string{"1.1"}, WildcardSourceIDs: []string{"C_ENG/1.1"}}, nil
+	}}
+	seen := &changes{}
+	reg, err := corpus.NewStatic(
+		&corpus.Binding{Name: "eng", Connection: "bitovi-slack", Driver: d, Scope: driver.Scope{Channel: "C_ENG"}, ServiceToken: "s"},
+		&corpus.Binding{Name: "everything", Connection: "bitovi-slack", Driver: d, Scope: driver.Scope{All: true}, ServiceToken: "s"},
+		&corpus.Binding{Name: "capped-in", Connection: "bitovi-slack", Driver: d, Scope: driver.Scope{All: true, AllowedUnits: []string{"C_ENG"}}, ServiceToken: "s"},
+		&corpus.Binding{Name: "capped-out", Connection: "bitovi-slack", Driver: d, Scope: driver.Scope{All: true, AllowedUnits: []string{"C_GEN"}}, ServiceToken: "s"},
+		&corpus.Binding{Name: "capped-empty", Connection: "bitovi-slack", Driver: d, Scope: driver.Scope{All: true, AllowedUnits: []string{}}, ServiceToken: "s"},
+	)
+	require.NoError(t, err)
+	srv := httptest.NewServer(New(Options{
+		Auth:     AuthConfig{OrchestratorToken: "orch"},
+		Registry: reg,
+		Webhooks: &Webhooks{SecretFor: func(string) string { return "signing-secret" }, OnChange: seen.record},
+		Logf:     t.Logf,
+	}))
+	t.Cleanup(srv.Close)
+
+	res := harness{base: srv.URL, t: t}.do("POST", "/connections/bitovi-slack/webhook", nil, "{}")
+	assert.Equal(t, 202, res.status)
+	assert.Equal(t, []string{"capped-in", "eng", "everything"}, seen.corpora())
+	seen.mu.Lock()
+	defer seen.mu.Unlock()
+	assert.Equal(t, []string{"1.1"}, seen.calls["eng"])
+	assert.Equal(t, []string{"C_ENG/1.1"}, seen.calls["everything"])
+	assert.Equal(t, []string{"C_ENG/1.1"}, seen.calls["capped-in"])
+}

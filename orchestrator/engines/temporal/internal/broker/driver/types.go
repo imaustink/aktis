@@ -170,6 +170,11 @@ type WebhookEvent struct {
 	// we do not know what", which callers turn into a full pass rather than
 	// into nothing.
 	SourceIDs []string
+	// WildcardSourceIDs are the same resources as a WILDCARD Corpus (Scope.All)
+	// over this Connection names them, for a provider whose wildcard ids are
+	// qualified by their unit (Slack: `<channel>/<ts>`, where a named-channel
+	// Corpus uses the bare ts). nil means a wildcard uses SourceIDs as they are.
+	WildcardSourceIDs []string
 }
 
 // WebhookRequest is the raw request a provider delivered, before any interpretation.

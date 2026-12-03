@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -197,9 +198,18 @@ func (d *Driver) List(ctx context.Context, scope driver.Scope, creds driver.Cred
 		return driver.ListPage{}, err
 	}
 	if scope.All {
+		// A wildcard's ids carry their channel (`<channel>/<ts>`): a ts means
+		// nothing on its own, and a wildcard corpus has no one channel to
+		// read it against. Fetch, Probe and webhook routing all rely on it.
 		return driver.ListWildcard(ctx, scope, creds, d.enumerateChannels,
 			func(channel string) driver.Scope { return driver.Scope{Channel: channel} },
-			d.listChannel)
+			func(ctx context.Context, unit driver.Scope, creds driver.Credentials, since string) (driver.ListPage, error) {
+				page, err := d.listChannel(ctx, unit, creds, since)
+				for i := range page.Resources {
+					page.Resources[i].ID = unit.Channel + "/" + page.Resources[i].ID
+				}
+				return page, err
+			})
 	}
 	return d.listChannel(ctx, scope, creds, since)
 }
@@ -342,15 +352,90 @@ func (d *Driver) Fetch(ctx context.Context, scope driver.Scope, creds driver.Cre
 	if err != nil {
 		return driver.Document{}, err
 	}
-
-	var body struct {
-		Messages []message `json:"messages"`
-	}
-	params := url.Values{"channel": {scope.Channel}, "ts": {id}, "limit": {fmt.Sprint(d.pageSize)}}
-	if err := d.callJoining(ctx, "conversations.replies", token, scope, params, &body); err != nil {
+	unit, ts, joinable, err := resolveUnit(scope, id)
+	if err != nil {
 		return driver.Document{}, err
 	}
-	return d.threadDocument(ctx, token, scope.Channel, id, body.Messages)
+	call := d.call
+	if joinable {
+		call = func(ctx context.Context, method, token string, params url.Values, out any) error {
+			return d.callJoining(ctx, method, token, unit, params, out)
+		}
+	}
+	messages, err := d.replies(ctx, call, token, unit.Channel, ts)
+	if err != nil {
+		return driver.Document{}, err
+	}
+	doc, err := d.threadDocument(ctx, token, unit.Channel, id, messages)
+	if err == nil && scope.All {
+		doc.ID = unit.Channel + "/" + doc.ID
+	}
+	return doc, err
+}
+
+// resolveUnit is the single channel a read on scope is about, and the ts
+// within it.
+//
+// A named-channel corpus reads its own channel and takes a bare ts. A
+// wildcard reads the channel its `<channel>/<ts>` id names, held to the
+// Connection's cap when it sets one: the cap is the security boundary, and an
+// id is not trusted to step outside it. joinable says whether the read may
+// join the channel first: only a channel an operator named (the corpus's own,
+// or one in the cap), never one that came from an id alone.
+func resolveUnit(scope driver.Scope, id string) (unit driver.Scope, ts string, joinable bool, err error) {
+	if !scope.All {
+		return scope, id, true, nil
+	}
+	channel, ts, err := splitThreadID(id)
+	if err != nil {
+		return driver.Scope{}, "", false, err
+	}
+	if !isChannelID(channel) {
+		return driver.Scope{}, "", false, driver.Denied("illegal slack channel id: %s", channel)
+	}
+	if scope.AllowedUnits != nil {
+		if !slices.Contains(scope.AllowedUnits, channel) {
+			return driver.Scope{}, "", false, driver.Denied("slack channel %s is outside this connection's allowed scopes", channel)
+		}
+		return driver.Scope{Channel: channel}, ts, true, nil
+	}
+	return driver.Scope{Channel: channel}, ts, false, nil
+}
+
+// maxReplyPages bounds a thread's paging, as maxEnumeratePages bounds
+// enumeration: a provider that never stops paging is refused, not followed.
+const maxReplyPages = 100
+
+// replies is a whole thread from `conversations.replies`, following its
+// cursor. One page (pageSize messages) would cut a long thread short, and
+// the answer is usually near its end.
+func (d *Driver) replies(ctx context.Context, call func(context.Context, string, string, url.Values, any) error, token, channel, ts string) ([]message, error) {
+	var all []message
+	cursor := ""
+	for page := 0; ; page++ {
+		if page >= maxReplyPages {
+			return nil, driver.Permanent("slack conversations.replies did not stop paging after %d pages", maxReplyPages)
+		}
+		params := url.Values{"channel": {channel}, "ts": {ts}, "limit": {fmt.Sprint(d.pageSize)}}
+		if cursor != "" {
+			params.Set("cursor", cursor)
+		}
+		var body struct {
+			Messages         []message `json:"messages"`
+			HasMore          bool      `json:"has_more"`
+			ResponseMetadata struct {
+				NextCursor string `json:"next_cursor"`
+			} `json:"response_metadata"`
+		}
+		if err := call(ctx, "conversations.replies", token, params, &body); err != nil {
+			return nil, err
+		}
+		all = append(all, body.Messages...)
+		cursor = body.ResponseMetadata.NextCursor
+		if !body.HasMore || cursor == "" {
+			return all, nil
+		}
+	}
 }
 
 // threadDocument renders a conversations.replies answer as one document.
@@ -636,14 +721,11 @@ func (d *Driver) ReadAsUser(ctx context.Context, creds driver.Credentials, id st
 	if err != nil {
 		return driver.Document{}, err
 	}
-	var body struct {
-		Messages []message `json:"messages"`
-	}
-	params := url.Values{"channel": {channel}, "ts": {ts}, "limit": {fmt.Sprint(d.pageSize)}}
-	if err := d.call(ctx, "conversations.replies", token, params, &body); err != nil {
+	messages, err := d.replies(ctx, d.call, token, channel, ts)
+	if err != nil {
 		return driver.Document{}, err
 	}
-	return d.threadDocument(ctx, token, channel, id, body.Messages)
+	return d.threadDocument(ctx, token, channel, id, messages)
 }
 
 // Probe implements driver.Driver. The channel IS the access unit: if this
@@ -654,9 +736,19 @@ func (d *Driver) ReadAsUser(ctx context.Context, creds driver.Credentials, id st
 // something; joining on their behalf would change the answer instead of
 // reporting it, add them to a channel they never asked to join, and announce
 // it to everyone in that channel.
-func (d *Driver) Probe(ctx context.Context, scope driver.Scope, creds driver.Credentials, _ string) (driver.ProbeResult, error) {
+//
+// A wildcard corpus has no one channel, so its probe takes the channel from
+// the `<channel>/<ts>` id it is asked about (and refuses without one).
+func (d *Driver) Probe(ctx context.Context, scope driver.Scope, creds driver.Credentials, id string) (driver.ProbeResult, error) {
 	if err := d.ValidateScope(scope); err != nil {
 		return driver.ProbeResult{}, err
+	}
+	if scope.All {
+		unit, _, _, err := resolveUnit(scope, id)
+		if err != nil {
+			return driver.ProbeResult{}, err
+		}
+		scope = unit
 	}
 	if creds.Delegated == "" {
 		return driver.ProbeResult{}, driver.Denied("a slack probe requires the calling user's delegated token")
@@ -751,11 +843,12 @@ func (d *Driver) ParseWebhook(req driver.WebhookRequest, secret string) (*driver
 	if !hasThread {
 		sourceID, _ = event["ts"].(string)
 	}
-	ids := []string{}
+	ids, wildcardIDs := []string{}, []string{}
 	if sourceID != "" {
 		ids = append(ids, sourceID)
+		wildcardIDs = append(wildcardIDs, channel+"/"+sourceID)
 	}
-	return &driver.WebhookEvent{ScopeKey: channel, SourceIDs: ids}, nil
+	return &driver.WebhookEvent{ScopeKey: channel, SourceIDs: ids, WildcardSourceIDs: wildcardIDs}, nil
 }
 
 func (d *Driver) toRef(channel string, m message, names map[string]string) driver.ResourceRef {

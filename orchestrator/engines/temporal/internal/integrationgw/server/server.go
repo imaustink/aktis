@@ -875,13 +875,22 @@ func (s *Server) tickAuthorized(r *http.Request, rawName string) bool {
 // --- session pages ---------------------------------------------------------
 
 // readPrompt reads a bounded urlencoded body and returns its trimmed `prompt`.
-func readPrompt(w http.ResponseWriter, r *http.Request) string {
+// ok is false when it has already answered: an oversized body gets a 413
+// with `Connection: close`, as handleWebhook answers one, rather than reading
+// as a crash.
+func readPrompt(w http.ResponseWriter, r *http.Request) (prompt string, ok bool) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxWebhookBodyBytes))
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			w.Header().Set("Connection", "close")
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return "", false
+		}
 		panic(err)
 	}
-	prompt, _ := searchParam(string(raw), "prompt")
-	return strings.TrimSpace(prompt)
+	prompt, _ = searchParam(string(raw), "prompt")
+	return strings.TrimSpace(prompt), true
 }
 
 func (s *Server) handleSessionPage(w http.ResponseWriter, r *http.Request, token string) {
@@ -960,7 +969,11 @@ func (s *Server) handleSessionLivePrompt(w http.ResponseWriter, r *http.Request,
 		writeText(w, http.StatusNotFound, "Not found")
 		return
 	}
-	if prompt := readPrompt(w, r); prompt != "" {
+	prompt, ok := readPrompt(w, r)
+	if !ok {
+		return
+	}
+	if prompt != "" {
 		live := *entry.Live
 		s.goBackground(r.Context(), func(ctx context.Context) error {
 			return s.submitLivePrompt(ctx, entry.SessionID, live.AgentRunID, live.OpencodeSessionID, prompt)
@@ -1005,7 +1018,11 @@ func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request, tok
 		writeText(w, http.StatusNotFound, "Not found")
 		return
 	}
-	if prompt := readPrompt(w, r); prompt != "" {
+	prompt, ok := readPrompt(w, r)
+	if !ok {
+		return
+	}
+	if prompt != "" {
 		s.goBackground(r.Context(), func(ctx context.Context) error {
 			return s.runSessionTurn(ctx, entry.Owner, entry.Repo, entry.IssueNumber, entry.SessionID, prompt)
 		})

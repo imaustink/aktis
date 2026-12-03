@@ -34,6 +34,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -498,11 +499,21 @@ func (s *server) handleWebhook(w http.ResponseWriter, r *http.Request, connectio
 	}
 	for _, t := range targets {
 		if webhooks.OnChange != nil {
-			webhooks.OnChange(t.Name, ids)
+			webhooks.OnChange(t.Name, idsFor(t.Scope, event, ids))
 		}
 	}
 	send(w, http.StatusAccepted, acted{OK: true, Acted: true, Corpora: len(targets), Resources: len(ids)})
 	return nil
+}
+
+// idsFor is the delivery's resource ids as a Corpus with this scope names
+// them: a wildcard's own form when the driver gives one (Slack qualifies a
+// wildcard's ids with their channel), the plain ids otherwise.
+func idsFor(scope driver.Scope, event *driver.WebhookEvent, ids []string) []string {
+	if scope.All && event.WildcardSourceIDs != nil {
+		return event.WildcardSourceIDs
+	}
+	return ids
 }
 
 // coversScope reports whether a Corpus's scope is the subset a delivery named.
@@ -511,9 +522,16 @@ func (s *server) handleWebhook(w http.ResponseWriter, r *http.Request, connectio
 // saying where — every Corpus over the Connection is a candidate, and each
 // escalates to a full pass rather than nothing, because a deletion whose event
 // never arrived would otherwise never be noticed.
+//
+// A wildcard covers every unit of its Connection, held to the Connection's
+// cap when it sets one (a non-nil empty cap covers nothing, as in
+// driver.ListWildcard).
 func coversScope(scope driver.Scope, scopeKey string) bool {
 	if scopeKey == "" {
 		return true
+	}
+	if scope.All {
+		return scope.AllowedUnits == nil || slices.Contains(scope.AllowedUnits, scopeKey)
 	}
 	return scope.Space == scopeKey || scope.Channel == scopeKey || scope.FolderID == scopeKey
 }

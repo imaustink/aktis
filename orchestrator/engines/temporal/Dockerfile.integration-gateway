@@ -5,6 +5,7 @@
 # module, like agent-orchestrator.
 #
 #   docker build -f Dockerfile.integration-gateway -t integration-gateway:latest orchestrator/engines/temporal
+#   ./scripts/cluster/build-image.sh -t integration-gateway:latest -f orchestrator/engines/temporal/Dockerfile.integration-gateway orchestrator/engines/temporal
 #
 # Long-lived, low-privilege service (docs/security.md).
 FROM golang:1.26-alpine AS build

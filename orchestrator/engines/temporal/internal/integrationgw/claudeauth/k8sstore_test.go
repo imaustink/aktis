@@ -165,6 +165,21 @@ func TestK8sStoreRekey(t *testing.T) {
 		assert.Equal(t, &setupRec, got, "the source is left alone too")
 	})
 
+	t.Run("a failed destination read is an error, not a free slot", func(t *testing.T) {
+		f := credstoretest.New()
+		s := makeStore(t, f)
+		current := Record{Kind: KindSetupToken, Token: "sk-ant-oat01-current", CreatedAt: "2026-07-23T00:00:00.000Z"}
+		require.NoError(t, s.Set(ctx, "openwebui:42", setupRec))
+		require.NoError(t, s.Set(ctx, "github:alice", current))
+		f.FailNext("get", apierrors.NewTimeoutError("slow", 1))
+		_, err := s.Rekey(ctx, "openwebui:42", "github:alice", KindSetupToken)
+		require.Error(t, err)
+		got, _ := s.Get(ctx, "github:alice", KindSetupToken)
+		assert.Equal(t, &current, got, "the destination's credential is untouched")
+		got, _ = s.Get(ctx, "openwebui:42", KindSetupToken)
+		assert.Equal(t, &setupRec, got, "the source is left alone too")
+	})
+
 	t.Run("not-found rather than creating an empty record", func(t *testing.T) {
 		f := credstoretest.New()
 		s := makeStore(t, f)
