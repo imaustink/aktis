@@ -56,7 +56,7 @@ const (
 
 	// TickTokenAudience is the audience of a tick's projected ServiceAccount
 	// token; integration-gateway reviews tokens for exactly this audience
-	// (orchestrator/apps/integration-gateway/src/tick-auth.ts).
+	// (orchestrator/engines/temporal/internal/integrationgw/eventsources, tick auth).
 	TickTokenAudience = "integration-gateway.events"
 
 	// tickTokenExpirySeconds is the projected token's lifetime: the API

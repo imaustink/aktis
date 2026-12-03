@@ -45,6 +45,10 @@ type Target struct {
 	Label      string
 	Collection string
 	Chunking   ChunkOptions
+	// IndexVersion is what this pass indexes under (IndexVersion(model));
+	// each chunk adds its document's extraction (ChunkIndexVersion). Empty
+	// versions nothing.
+	IndexVersion string
 }
 
 // Report is what a pass did.
@@ -55,6 +59,10 @@ type Report struct {
 	// Failed are resources that could not be fetched: reported, never silently skipped.
 	Failed []string
 	Full   bool
+	// IndexVersion is the version a full pass re-indexed the Corpus under,
+	// for its status; empty for a partial pass, which examined too little to
+	// say the whole Corpus is current.
+	IndexVersion string
 }
 
 // DefaultMaxPages guards against a driver whose cursor never terminates.
@@ -117,7 +125,12 @@ func RunPass(ctx context.Context, source Source, writer Writer, target Target, o
 			continue
 		}
 		fetched = append(fetched, ref.ID)
-		chunks = append(chunks, ChunkDocument(target.Corpus, target.Label, doc, target.Chunking)...)
+		docChunks := ChunkDocument(target.Corpus, target.Label, doc, target.Chunking)
+		version := ChunkIndexVersion(target.IndexVersion, doc.Extraction)
+		for i := range docChunks {
+			docChunks[i].IndexVersion = version
+		}
+		chunks = append(chunks, docChunks...)
 	}
 
 	scope := Scope{Full: full && len(failed) == 0}
@@ -148,13 +161,17 @@ func RunPass(ctx context.Context, source Source, writer Writer, target Target, o
 		}
 	}
 
-	return Report{
+	report := Report{
 		Indexed:   len(plan.Upsert),
 		Removed:   len(plan.Remove),
 		Unchanged: plan.Unchanged,
 		Failed:    failed,
 		Full:      scope.Full,
-	}, nil
+	}
+	if scope.Full {
+		report.IndexVersion = target.IndexVersion
+	}
+	return report, nil
 }
 
 // walk follows the listing to its end. maxPages is a guard, not a tuning
@@ -172,6 +189,11 @@ func walk(ctx context.Context, source Source, corpus string, maxPages int, progr
 		progress(Progress{Phase: "list", Done: page + 1})
 		if next == "" {
 			return refs, nil
+		}
+		// A cursor that doesn't move would re-list the same page until
+		// maxPages, fetching every resource on it each time. Fail now.
+		if next == cursor {
+			return nil, fmt.Errorf("%s: listing did not advance (cursor %q repeated)", corpus, next)
 		}
 		cursor = next
 	}

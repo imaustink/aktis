@@ -1,7 +1,7 @@
 apiVersion: v2
 name: integration-gateway
 description: >-
-  Helm chart for orchestrator/apps/integration-gateway: serves every EventSource
+  Helm chart for integration-gateway (orchestrator/engines/temporal/cmd/integration-gateway): serves every EventSource
   (docs/adr/0048) -- verified webhooks at /webhooks/<name> and cron ticks at
   /events/<name>/tick -- relays the normalized event to agent-orchestrator's
   /invoke, and runs the matched EventTrigger's reply side effects. Also hosts

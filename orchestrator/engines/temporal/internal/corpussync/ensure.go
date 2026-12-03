@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
@@ -16,6 +17,15 @@ import (
 // every minute; the workflow id makes that one loop however many ask. A loop
 // whose Corpus stopped being synced ends on its own, and a new Corpus gets
 // its loop within a minute.
+//
+// It also notices a Corpus last fully indexed under another index version
+// than IndexVersion -- a rollout changed the indexer or the embedding model
+// (docs/adr/0063 §3) -- and asks its loop to re-read it (RecheckSignal),
+// which re-indexes it. An extractor version is not part of IndexVersion: a
+// broker extractor bump re-embeds the affected documents at the Corpus's
+// next scheduled full pass, not promptly. The loop, not the Ensurer, decides
+// whether a pass is due: only it knows whether one is already running, and it
+// forces one full pass per version however many replicas ask.
 type Ensurer struct {
 	Client    client.Client
 	TaskQueue string
@@ -26,10 +36,20 @@ type Ensurer struct {
 	// Remove one release after docs/adr/0059 ships.
 	LegacyTaskQueue string
 	// Synced lists the Corpora to keep loops for.
-	Synced func(ctx context.Context) ([]string, error)
+	Synced func(ctx context.Context) ([]*Synced, error)
+	// IndexVersion is what this worker indexes under. Empty: never asks
+	// for a re-index.
+	IndexVersion string
 	// All lists every Corpus name, synced or not, for the legacy drain.
 	All  func(ctx context.Context) ([]string, error)
 	Logf func(format string, args ...any)
+
+	mu sync.Mutex
+	// rechecked is the IndexVersion each stale Corpus's loop was already
+	// asked to re-read under. Once per process is enough: the loop forces at
+	// most one full pass per version, so asking every minute while that pass
+	// runs (or after it failed) would only grow its history.
+	rechecked map[string]string
 }
 
 func (e *Ensurer) logf(format string, args ...any) {
@@ -67,16 +87,57 @@ func (e *Ensurer) Tick(ctx context.Context) {
 		}
 	}
 
-	names, err := e.Synced(ctx)
+	synced, err := e.Synced(ctx)
 	if err != nil {
 		e.logf("corpus-sync: could not list corpora: %v", err)
 		return
 	}
-	for _, name := range names {
-		if err := e.Start(ctx, name); err != nil {
-			e.logf("sync %s: could not start its workflow: %v", name, err)
+	for _, s := range synced {
+		if err := e.Start(ctx, s.Name); err != nil {
+			e.logf("sync %s: could not start its workflow: %v", s.Name, err)
+			continue
 		}
+		e.recheckIfStale(ctx, s)
 	}
+}
+
+// recheckIfStale signals the Corpus's loop to re-read it when its status
+// records a full pass under another index version than this worker's.
+func (e *Ensurer) recheckIfStale(ctx context.Context, s *Synced) {
+	if e.IndexVersion == "" {
+		return
+	}
+	e.mu.Lock()
+	if e.rechecked == nil {
+		e.rechecked = map[string]string{}
+	}
+	if s.IndexVersion == e.IndexVersion {
+		delete(e.rechecked, s.Name)
+		e.mu.Unlock()
+		return
+	}
+	asked := e.rechecked[s.Name] == e.IndexVersion
+	e.rechecked[s.Name] = e.IndexVersion
+	e.mu.Unlock()
+	if asked {
+		return
+	}
+	if err := e.Client.SignalWorkflow(ctx, WorkflowID(e.TaskQueue, s.Name), "", RecheckSignal, nil); err != nil {
+		e.mu.Lock()
+		delete(e.rechecked, s.Name)
+		e.mu.Unlock()
+		e.logf("sync %s: could not ask its loop to re-index: %v", s.Name, err)
+		return
+	}
+	// No recorded version is not proof of an older index: a new Corpus has
+	// had no full pass yet, and a Corpus with a resource that always fails
+	// never completes a clean one (status.indexVersion is written only when
+	// every resource was read, since a failed one keeps its old chunks).
+	if s.IndexVersion == "" {
+		e.logf("sync %s: no clean full pass recorded under %q yet: asked its loop for one", s.Name, e.IndexVersion)
+		return
+	}
+	e.logf("sync %s: indexed under %q, this worker indexes under %q: asked its loop to re-index", s.Name, s.IndexVersion, e.IndexVersion)
 }
 
 // Start makes sure the Corpus's loop is running; one already running is left

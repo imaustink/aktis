@@ -49,6 +49,12 @@ type Record struct {
 
 	// Descriptor is the full descriptor JSON, returned verbatim on hits.
 	Descriptor json.RawMessage
+
+	// IndexVersion is what the record was indexed under (a Corpus chunk's
+	// version, Aktis ADR 0063 §3), stored as the payload's `indexVersion` and
+	// read back by Scroll. Nothing on the retrieval side reads it. Empty
+	// writes no field, so catalog records are unchanged.
+	IndexVersion string
 }
 
 type Hit struct {

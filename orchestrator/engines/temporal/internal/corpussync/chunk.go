@@ -30,6 +30,11 @@ type Document struct {
 	UpdatedAt string `json:"updatedAt,omitempty"`
 	ACL       *ACL   `json:"acl,omitempty"`
 	Markdown  string `json:"markdown"`
+	// Extraction is the broker-side extractor (and its revision) that
+	// produced Markdown from the source's bytes, e.g. "pdftotext/1"; empty
+	// when the source's text was used verbatim. It is part of each chunk's
+	// IndexVersion, so a new extractor re-indexes what it extracts.
+	Extraction string `json:"extraction,omitempty"`
 }
 
 // ACL is the driver's mirror of a resource's read restrictions (ADR 0040).
@@ -56,6 +61,10 @@ type Chunk struct {
 	ACLPrincipals []string `json:"aclPrincipals,omitempty"`
 	ACLPermissive *bool    `json:"aclPermissive,omitempty"`
 	Text          string   `json:"text"`
+	// IndexVersion is what the chunk is indexed under (ChunkIndexVersion).
+	// Stored beside the descriptor in the point's payload, not in it, so it
+	// is no part of the JSON shape.
+	IndexVersion string `json:"-"`
 }
 
 // ChunkOptions overrides the defaults; nil fields take them.

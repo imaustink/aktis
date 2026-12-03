@@ -98,10 +98,12 @@ npm run e2e -w e2e                  # or: npx vitest run --config e2e/vitest.con
 ```
 
 Needs `node`, `kubectl` and a Go toolchain (`go`, the version in
-`orchestrator/engines/temporal/go.mod`) on PATH. Three specs --
-`chat-harness`, `caller-tools` and `mcp-broker-contract` -- drive Go tests
-against the live cluster (`support/go-test.ts`), because the code they check
-is Go (docs/adr/0056).
+`orchestrator/engines/temporal/go.mod`) on PATH. Several specs --
+`chat-harness`, `caller-tools`, `mcp-broker-contract`, `broker-contract` and
+the three `fake-*-fidelity` specs -- drive Go tests (`support/go-test.ts`),
+because the code they check is Go (docs/adr/0056, 0063).
+`fake-gdrive-fidelity` also needs poppler's `pdftotext` on PATH
+(`brew install poppler`), the broker's PDF extractor.
 
 Spec **files run concurrently** against the one cluster; the tests inside a
 file stay serial (`maxConcurrency: 1`). Two phases (`vitest.config.ts`):

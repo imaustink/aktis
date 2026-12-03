@@ -62,7 +62,7 @@ func (w *QdrantWriter) Indexed(ctx context.Context, collection string, onPage fu
 			// An unparseable descriptor still names a real point, keyed by
 			// its hash; only its source is unknown.
 			_ = json.Unmarshal([]byte(ref.Descriptor), &descriptor)
-			out = append(out, IndexedChunk{ContentHash: ref.ID, SourceID: descriptor.SourceID})
+			out = append(out, IndexedChunk{ContentHash: ref.ID, SourceID: descriptor.SourceID, IndexVersion: ref.IndexVersion})
 		}
 		pages++
 		if onPage != nil {
@@ -107,6 +107,7 @@ func (w *QdrantWriter) Upsert(ctx context.Context, collection string, chunks []C
 				Unrestricted: false,
 				Hidden:       false,
 				Descriptor:   descriptor,
+				IndexVersion: c.IndexVersion,
 			}
 		}
 		if err := store.Upsert(ctx, records); err != nil {

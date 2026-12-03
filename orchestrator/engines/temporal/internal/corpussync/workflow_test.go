@@ -252,6 +252,119 @@ func TestCorpusSyncContinuesAsNewCarryingItsState(t *testing.T) {
 	require.NotZero(t, next.LastFullPassAt)
 }
 
+// versionedCorpus is a Corpus last fully indexed 10 minutes before the
+// workflow starts (so not due again until 50 minutes in), whose status
+// records `indexed` and whose worker indexes under `current`, until `end`.
+type versionedCorpus struct {
+	mu      sync.Mutex
+	current string
+	indexed string
+}
+
+func (v *versionedCorpus) info(end time.Duration) func(time.Time) *TargetInfo {
+	return func(now time.Time) *TargetInfo {
+		if now.Sub(wfStart) >= end {
+			return nil
+		}
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return &TargetInfo{
+			IntervalMs:      time.Hour.Milliseconds(),
+			LastReconcileAt: wfStart.Add(-10 * time.Minute).UnixMilli(),
+			IndexVersion:    v.current,
+			IndexedVersion:  v.indexed,
+		}
+	}
+}
+
+// recordFull is RunPass recording its version on the status, as a full pass does.
+func (v *versionedCorpus) recordFull(in RunPassInput, _ int) (*PassResult, error) {
+	if in.Full {
+		v.mu.Lock()
+		v.indexed = v.current
+		v.mu.Unlock()
+	}
+	return &PassResult{Failed: []string{}, Full: in.Full}, nil
+}
+
+func TestCorpusSyncReindexesAStaleCorpusAtOnceAndOnlyOnce(t *testing.T) {
+	v := &versionedCorpus{current: "indexer/2@m", indexed: "indexer/1@m"}
+	s := &scriptedSync{info: v.info(45 * time.Minute), pass: v.recordFull}
+	env := newSyncEnv(t, s)
+	env.ExecuteWorkflow(WorkflowName, Input{Corpus: "eng"})
+	require.NoError(t, env.GetWorkflowError())
+	// Not due for 50 minutes, but indexed under another version: a full
+	// pass at once, and none after it recorded the current one.
+	require.Len(t, s.passes, 1)
+	require.Equal(t, time.Duration(0), s.passes[0].at)
+	require.True(t, s.passes[0].in.Full)
+}
+
+func TestCorpusSyncForcesOneReindexPerVersionEvenIfItFails(t *testing.T) {
+	v := &versionedCorpus{current: "indexer/2@m"} // never recorded one
+	s := &scriptedSync{info: v.info(45 * time.Minute)}
+	s.pass = func(RunPassInput, int) (*PassResult, error) {
+		return nil, temporal.NewNonRetryableApplicationError("confluence is down", "Boom", nil)
+	}
+	env := newSyncEnv(t, s)
+	env.ExecuteWorkflow(WorkflowName, Input{Corpus: "eng"})
+	require.NoError(t, env.GetWorkflowError())
+	// The status stays stale, but a source that is down is not hammered:
+	// the interval's next full pass retries.
+	require.Equal(t, []time.Duration{0}, s.times())
+}
+
+func TestCorpusSyncDoesNotReindexForAWorkerThatPredatesVersions(t *testing.T) {
+	v := &versionedCorpus{indexed: "indexer/1@m"} // the answering worker has none
+	s := &scriptedSync{info: v.info(45 * time.Minute)}
+	env := newSyncEnv(t, s)
+	env.ExecuteWorkflow(WorkflowName, Input{Corpus: "eng"})
+	require.NoError(t, env.GetWorkflowError())
+	require.Empty(t, s.passes)
+}
+
+func TestCorpusSyncRechecksWhenAskedAndReindexesARolledOutVersion(t *testing.T) {
+	v := &versionedCorpus{indexed: "indexer/1@m"}
+	s := &scriptedSync{info: v.info(45 * time.Minute), pass: v.recordFull}
+	env := newSyncEnv(t, s)
+	// The rollout: workers now index under a new version...
+	env.RegisterDelayedCallback(func() {
+		v.mu.Lock()
+		v.current = "indexer/2@m"
+		v.mu.Unlock()
+	}, 11*time.Minute)
+	// ...and the ensure loop asks the loop to look, well before its next
+	// five-minute recheck (at 15 minutes).
+	env.RegisterDelayedCallback(func() { env.SignalWorkflow(RecheckSignal, nil) }, 12*time.Minute)
+	// Asking again once it is current changes nothing.
+	env.RegisterDelayedCallback(func() { env.SignalWorkflow(RecheckSignal, nil) }, 30*time.Minute)
+	env.ExecuteWorkflow(WorkflowName, Input{Corpus: "eng"})
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, []time.Duration{12 * time.Minute}, s.times())
+	require.True(t, s.passes[0].in.Full)
+}
+
+func TestCorpusSyncCarriesTheRequestedReindexAcrossContinueAsNew(t *testing.T) {
+	v := &versionedCorpus{current: "indexer/2@m"}
+	s := &scriptedSync{info: func(time.Time) *TargetInfo {
+		return &TargetInfo{IntervalMs: time.Minute.Milliseconds(), IndexVersion: v.current}
+	}}
+	env := newSyncEnv(t, s)
+	env.ExecuteWorkflow(WorkflowName, Input{Corpus: "eng"})
+	var can *workflow.ContinueAsNewError
+	require.True(t, errors.As(env.GetWorkflowError(), &can))
+	var next Input
+	require.NoError(t, converterDecode(can, &next))
+	require.Equal(t, "indexer/2@m", next.ReindexRequestedFor)
+
+	// The next run, still stale, does not force another.
+	s2 := &scriptedSync{info: v.info(45 * time.Minute)}
+	env2 := newSyncEnv(t, s2)
+	env2.ExecuteWorkflow(WorkflowName, Input{Corpus: "eng", ReindexRequestedFor: next.ReindexRequestedFor})
+	require.NoError(t, env2.GetWorkflowError())
+	require.Empty(t, s2.passes)
+}
+
 func converterDecode(can *workflow.ContinueAsNewError, out any) error {
 	return converter.GetDefaultDataConverter().FromPayloads(can.Input, out)
 }

@@ -218,20 +218,22 @@ profiles:
               dockerfile:
                 path: Dockerfile
         - image: integration-gateway
+          context: orchestrator/engines/temporal
           custom:
-            buildCommand: ./scripts/cluster/build-image.sh -f orchestrator/apps/integration-gateway/Dockerfile
+            buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile.integration-gateway
             dependencies:
               dockerfile:
-                path: orchestrator/apps/integration-gateway/Dockerfile
+                path: Dockerfile.integration-gateway
         # values-e2e.yaml turns the broker on: the knowledge-base specs cannot
         # sync a corpus without it, and an unbuilt image sits in
         # ImagePullBackOff until up.sh times out.
         - image: connection-broker
+          context: orchestrator/engines/temporal
           custom:
-            buildCommand: ./scripts/cluster/build-image.sh -f orchestrator/apps/connection-broker/Dockerfile
+            buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile.connection-broker
             dependencies:
               dockerfile:
-                path: orchestrator/apps/connection-broker/Dockerfile
+                path: Dockerfile.connection-broker
         # values-e2e.yaml turns the mcp-broker on so the MCP specs can discover
         # and call the fake MCP server below; an unbuilt image would sit in
         # ImagePullBackOff until up.sh times out (ADR 0045).

@@ -290,6 +290,14 @@ type CorpusStatus struct {
 	// +optional
 	LastReconcileTime *metav1.Time `json:"lastReconcileTime,omitempty"`
 
+	// indexVersion is the indexer version (chunker, payload layout and
+	// embedding model) the last successful FULL reconcile ran under, written
+	// by corpus-sync. When it differs from the running indexer's, corpus-sync
+	// re-indexes the Corpus with a full pass (ADR 0063 §3). Empty: no full
+	// pass has recorded one yet.
+	// +optional
+	IndexVersion string `json:"indexVersion,omitempty"`
+
 	// webhook reports the provider-side subscription, when mode is "webhook".
 	// +optional
 	Webhook *CorpusWebhookStatus `json:"webhook,omitempty"`

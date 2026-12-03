@@ -36,7 +36,11 @@ type Activities struct {
 	SourceFor func(*Synced) Source
 	// WriterFor builds a writer stamping the Corpus's own allowedRoles.
 	WriterFor func(*Synced) Writer
-	Logf      func(format string, args ...any)
+	// IndexVersion is what this worker indexes under (IndexVersion with the
+	// configured embedding model). Empty versions nothing and never asks for
+	// a re-index.
+	IndexVersion string
+	Logf         func(format string, args ...any)
 }
 
 func (a *Activities) logf(format string, args ...any) {
@@ -54,13 +58,19 @@ func (a *Activities) SyncTarget(ctx context.Context, corpus string) (*TargetInfo
 	if err != nil || s == nil {
 		return nil, err
 	}
-	return &TargetInfo{IntervalMs: s.IntervalMs, LastReconcileAt: s.LastReconcileAt}, nil
+	return &TargetInfo{
+		IntervalMs:      s.IntervalMs,
+		LastReconcileAt: s.LastReconcileAt,
+		IndexVersion:    a.IndexVersion,
+		IndexedVersion:  s.IndexVersion,
+	}, nil
 }
 
 // RunPass runs one pass and records it on the Corpus's status. Nil when the
 // Corpus is no longer synced. A failing pass returns its error, so Temporal
 // retries it -- from the start, which is safe because point ids are content
-// hashes and a repeated pass re-embeds nothing it already wrote.
+// hashes and a repeated pass re-embeds nothing it already wrote (each point
+// it wrote already carries the current version).
 func (a *Activities) RunPass(ctx context.Context, in RunPassInput) (*PassResult, error) {
 	s, err := a.Corpora.Get(ctx, in.Corpus)
 	if err != nil || s == nil {
@@ -81,9 +91,10 @@ func (a *Activities) RunPass(ctx context.Context, in RunPassInput) (*PassResult,
 	}
 
 	report, err := RunPass(ctx, a.SourceFor(s), a.WriterFor(s), Target{
-		Corpus:     s.Name,
-		Label:      s.Name,
-		Collection: s.Collection,
+		Corpus:       s.Name,
+		Label:        s.Name,
+		Collection:   s.Collection,
+		IndexVersion: a.IndexVersion,
 	}, opts)
 	if err != nil {
 		return nil, err

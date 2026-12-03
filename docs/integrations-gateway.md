@@ -78,7 +78,7 @@ extensible without touching the orchestrator's reasoning graph.
 ![Email, Slack, CI webhooks and FAAS calls go through integration-gateway's verify, normalize and router stages to agent-orchestrator, a ToolRun or an AgentRun; results come back through per-adapter reply delivery](diagrams/integrations-gateway-light.svg#gh-light-mode-only)
 ![Email, Slack, CI webhooks and FAAS calls go through integration-gateway's verify, normalize and router stages to agent-orchestrator, a ToolRun or an AgentRun; results come back through per-adapter reply delivery](diagrams/integrations-gateway-dark.svg#gh-dark-mode-only)
 
-### 1. `orchestrator/apps/integration-gateway` — a new long-lived service
+### 1. `orchestrator/engines/temporal/cmd/integration-gateway` — a new long-lived service
 
 A new app, following the existing convention (own image, own hardened run
 contract, no direct imports from `agent-orchestrator` or any `tools/*`/
@@ -216,7 +216,7 @@ turning a reply path into a new SSRF/exfil surface.
 | Container ↔ parent event protocol | `@aktis/messaging` (`Sink`, `CallbackSink`, `EventSchema`) | — |
 | Session continuity, continuation tokens | `SessionStore`, ADR 0012, ADR 0017 mechanism | New producer of `session_id` (external thread id) |
 | Consumer-facing HTTP pattern | ADR 0006 async accept/poll shape | Reused for the `faas` channel's `POST /fn/:id` |
-| Channel-specific auth/parsing/reply | — | Per-adapter code in `orchestrator/apps/integration-gateway` |
+| Channel-specific auth/parsing/reply | — | Per-adapter code in `orchestrator/engines/temporal/internal/integrationgw` |
 | Direct-by-id tool/agent invocation | `ToolRun`/`AgentRun` launch mechanics | New "launch by id, skip retrieval" component |
 
 ## Security considerations (extends `security.md` and `orchestrator.md`)
@@ -283,7 +283,7 @@ turning a reply path into a new SSRF/exfil surface.
   polling; that's a stand-in, not the intended long-term answer.
 - **Where `InboundEvent` and adapter interfaces live** — a new
   `packages/integrations` shared package (parse/reply contracts only, no
-  channel SDKs) vs. keeping them inside `orchestrator/apps/integration-gateway` until a
+  channel SDKs) vs. keeping them inside `orchestrator/engines/temporal/cmd/integration-gateway` until a
   second consumer needs them. Given `packages/*` is meant for logic reused
   across workspace members (per repo conventions) and today there's exactly
   one consumer, starting inside the app and extracting later is likely
@@ -303,7 +303,7 @@ turning a reply path into a new SSRF/exfil surface.
 
 ## Suggested phasing
 
-1. **FAAS path first** (`orchestrator/apps/integration-gateway` with only the `faas`
+1. **FAAS path first** (`orchestrator/engines/temporal/cmd/integration-gateway` with only the `faas`
    adapter): validates the direct-by-id `ToolRun`/`AgentRun` launch
    component and the async accept/poll extension in isolation, with no new
    external-trust surface (caller is already an authenticated API client).
@@ -327,7 +327,7 @@ convention (see [docs/adr/](adr/)).
 
 ## Implementation status
 
-**Implemented:** [orchestrator/apps/integration-gateway](../orchestrator/apps/integration-gateway) as a
+**Implemented:** integration-gateway ([cmd/integration-gateway](../orchestrator/engines/temporal/cmd/integration-gateway), Go since [ADR 0063](adr/0063-rest-of-orchestrator-in-go.md)) as a
 **generic event ingress** driven by two CRDs
 ([ADR 0048](adr/0048-generic-event-triggers.md); the authoritative contract is
 [docs/event-triggers.md](event-triggers.md); field reference in
@@ -414,5 +414,6 @@ email channel, and `sender` providers other than `github`.
   [0017](adr/0017-continuation-tokens-via-session-store.md) — the session/
   continuation mechanisms the conversational path reuses unchanged.
 - [docs/adr/0018](adr/0018-github-app-auth-fallback.md) — the GitHub App
-  auth mechanism `@aktis/github-app-auth` shares between
-  `catalog/agents/opencode-swe-agent` and `orchestrator/apps/integration-gateway`.
+  auth mechanism `@aktis/github-app-auth` gives
+  `catalog/agents/opencode-swe-agent`, which the gateway implements in Go
+  (`orchestrator/engines/temporal/internal/integrationgw/github`).

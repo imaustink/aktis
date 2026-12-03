@@ -16,7 +16,8 @@
 #   and the driver refuses rather than guess. It will not fall back to "the only
 #   site this token can reach": nothing has confirmed that site is this tenant,
 #   and a credential issued for another org fits that description exactly. Read
-#   it from `node orchestrator/apps/connection-broker/scripts/verify-confluence.mjs GLOBEX`.
+#   it from `BROKER_LIVE=1 go test -v -run TestLiveConfluenceAPIShapes
+#   ./internal/broker/drivers/confluence/` in orchestrator/engines/temporal.
 apiVersion: core.aktis.ai/v1alpha1
 kind: Connection
 metadata:

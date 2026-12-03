@@ -1,7 +1,7 @@
 apiVersion: v2
 name: connection-broker
 description: >-
-  Helm chart for the connection-broker (see orchestrator/apps/connection-broker): holds the
+  Helm chart for the connection-broker (see orchestrator/engines/temporal/cmd/connection-broker): holds the
   credentials for the external systems a Connection CR names, runs the provider
   drivers, serves incremental listing and fetch to the sync worker, and answers
   per-user authorization probes for retrieval (docs/adr/0038, docs/adr/0040).

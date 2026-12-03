@@ -141,6 +141,31 @@ func TestWriterReadsEveryPageOfWhatIsIndexed(t *testing.T) {
 	require.Equal(t, uint32(256), store.pageSize)
 }
 
+func TestWriterRoundTripsTheIndexVersion(t *testing.T) {
+	store := &fakeStore{}
+	w := writerOver(store, nil)
+	version := ChunkIndexVersion(IndexVersion("m"), "pdftotext/1")
+	require.NoError(t, w.Upsert(context.Background(), "c", []Chunk{{SourceID: "p1", ContentHash: "h", IndexVersion: version}}, nil))
+
+	rec := store.upserts[0][0]
+	require.Equal(t, version, rec.IndexVersion, "beside the descriptor, in the payload")
+	var keys map[string]any
+	require.NoError(t, json.Unmarshal(rec.Descriptor, &keys))
+	require.NotContains(t, keys, "indexVersion", "the descriptor the retrieval side decodes is unchanged")
+
+	// What the store reads back is what Reconcile compares.
+	store.pages = [][]vectorstore.PointRef{{
+		{ID: rec.ID, Descriptor: string(rec.Descriptor), IndexVersion: rec.IndexVersion},
+		{ID: "old", Descriptor: `{"sourceId":"p1"}`},
+	}}
+	got, err := w.Indexed(context.Background(), "c", nil)
+	require.NoError(t, err)
+	require.Equal(t, []IndexedChunk{
+		{ContentHash: "h", SourceID: "p1", IndexVersion: version},
+		{ContentHash: "old", SourceID: "p1"},
+	}, got)
+}
+
 func TestWriterReportsNothingIndexedForAMissingCollection(t *testing.T) {
 	got, err := writerOver(&fakeStore{}, nil).Indexed(context.Background(), "c", nil)
 	require.NoError(t, err)

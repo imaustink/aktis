@@ -273,7 +273,7 @@ searxng:
 # ---------------------------------------------------------------------------
 extraManifests: []
 
-# Connection broker (orchestrator/apps/connection-broker). Off by default: it is only needed
+# Connection broker (orchestrator/engines/temporal/cmd/connection-broker). Off by default: it is only needed
 # once Connection CRs exist, and it is the process that will hold every client's
 # third-party credentials, so it should be turned on deliberately.
 connection-broker:

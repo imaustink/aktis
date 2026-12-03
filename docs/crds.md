@@ -235,9 +235,9 @@ collection, stamped with the Corpus's roles at ingest.
   - `sync` — `mode` (enum `webhook;poll;none`), `reconcileInterval`, `backfill.since`.
   - `api` — the live GET face: `enabled` (default false), `methods` (enum `GET`).
   - **CEL:** exactly one scope unit; `sync.reconcileInterval` required unless `mode: none`.
-- **Status:** `provider` + `identityProviders` (copied from the Connection), `collection`, `resources` (indexed count), `lastSyncTime`, `lastReconcileTime`, `webhook`, `Ready` + `Synced` conditions.
+- **Status:** `provider` + `identityProviders` (copied from the Connection), `collection`, `resources` (indexed count), `lastSyncTime`, `lastReconcileTime`, `indexVersion` (indexer version and embedding model the last full pass ran under; when it is not the running worker's, `corpus-sync` re-indexes the Corpus, [ADR 0063 §3](adr/0063-rest-of-orchestrator-in-go.md)), `webhook`, `Ready` + `Synced` conditions.
 - **Referenced by:** `KnowledgeBase.corpusRefs`.
-- **Acted on by:** `corpus_controller.go` (collection, inherited fields; deletes a legacy sync CronJob); `connection-broker`, and its Go `corpus-sync` worker, whose per-Corpus `CorpusSync` Temporal workflow runs every pass and writes `resources`/`lastSyncTime`/`lastReconcileTime` (docs/adr/0058, 0059).
+- **Acted on by:** `corpus_controller.go` (collection, inherited fields; deletes a legacy sync CronJob); `connection-broker`, and its Go `corpus-sync` worker, whose per-Corpus `CorpusSync` Temporal workflow runs every pass and writes `resources`/`lastSyncTime`/`lastReconcileTime`/`indexVersion` (docs/adr/0058, 0059, 0063).
 - **Sample:** `config/samples/core_v1alpha1_corpus.yaml` (+ `_slack`, `_gdrive`).
 
 ### KnowledgeBase

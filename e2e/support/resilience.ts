@@ -207,8 +207,8 @@ export async function rollOrchestrator(): Promise<void> {
  * This is the disruption the DURABLE label self-heal has to survive: the
  * gateway holds its label-removal `finally` in-process for the whole turn, so a
  * pod rolled (or OOM-killed) mid-turn loses it and strands the trigger label.
- * The replacement's startup sweep + periodic reconciler
- * (orchestrator/apps/integration-gateway/src/label-reconciler.ts) is what removes it anyway.
+ * Since ADR 0057 the label removal is a step of the run's Temporal
+ * workflow (eventRun), so a replacement pod's worker finishes it.
  */
 export async function rollGateway(): Promise<void> {
   await kubectl(["rollout", "restart", "deploy/agent-controller-integration-gateway"]);

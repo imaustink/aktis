@@ -43,11 +43,15 @@ func main() {
 		log.Printf("no SYNC_TOKEN_* configured: no Corpus will be indexed")
 	}
 
+	embeddingModel := getenv("EMBEDDING_MODEL", llm.DefaultEmbedModel)
 	embedder := corpussync.BatchingEmbedder{Inner: llm.NewEmbedder(
 		getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
 		required("OPENAI_API_KEY"),
-		getenv("EMBEDDING_MODEL", llm.DefaultEmbedModel),
+		embeddingModel,
 	)}
+	// What every point is indexed under: a new indexer or a new model
+	// re-indexes each Corpus on rollout (docs/adr/0063 §3).
+	indexVersion := corpussync.IndexVersion(embeddingModel)
 
 	qdrantClient, err := dialQdrant(required("QDRANT_URL"))
 	if err != nil {
@@ -101,6 +105,7 @@ func main() {
 				AllowedRoles: s.AllowedRoles,
 			}
 		},
+		IndexVersion: indexVersion,
 	}
 	w.RegisterActivityWithOptions(acts.SyncTarget, activity.RegisterOptions{Name: corpussync.SyncTargetActivityName})
 	w.RegisterActivityWithOptions(acts.RunPass, activity.RegisterOptions{Name: corpussync.RunPassActivityName})
@@ -114,11 +119,12 @@ func main() {
 		Client:          c,
 		TaskQueue:       cfg.TaskQueue,
 		LegacyTaskQueue: getenvAllowEmpty("LEGACY_TASK_QUEUE", "connection-broker"),
-		Synced:          corpora.List,
+		Synced:          corpora.ListSynced,
+		IndexVersion:    indexVersion,
 		All:             corpora.ListAll,
 	}
-	log.Printf("corpus-sync: indexing corpora in %s on Temporal %s (namespace %s, task queue %s), reading through %s",
-		corpora.Namespace, cfg.Address, cfg.Namespace, cfg.TaskQueue, brokerURL)
+	log.Printf("corpus-sync: indexing corpora in %s under %s on Temporal %s (namespace %s, task queue %s), reading through %s",
+		corpora.Namespace, indexVersion, cfg.Address, cfg.Namespace, cfg.TaskQueue, brokerURL)
 	ensurer.Run(ctx, time.Minute)
 }
 
