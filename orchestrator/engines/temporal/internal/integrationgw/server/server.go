@@ -504,15 +504,17 @@ func (s *Server) senderCompiles(ctx context.Context, name string, e orchestrator
 		}
 	}
 	backoffKey := strings.Join(unknown, "\n")
-	if len(unknown) > 0 {
+	ask := len(unknown) > 0
+	if ask {
+		// During a backoff the orchestrator isn't asked again, but the
+		// verdicts already known still decide below.
 		if until, ok := s.compileBackoff[backoffKey]; ok && now.Before(until) {
-			s.mu.Unlock()
-			return true
+			ask = false
 		}
 	}
 	s.mu.Unlock()
 
-	if len(unknown) > 0 {
+	if ask {
 		errs, err := s.o.Orchestrator.Compile(ctx, unknown)
 		s.mu.Lock()
 		if err != nil {
@@ -524,7 +526,7 @@ func (s *Server) senderCompiles(ctx context.Context, name string, e orchestrator
 			}
 			s.compileBackoff[backoffKey] = now.Add(SenderCompileFailureBackoff)
 			s.mu.Unlock()
-			return true
+			return s.noFreshNegative(all, now)
 		}
 		delete(s.compileBackoff, backoffKey)
 		if len(s.compiled)+len(unknown) > maxCachedSenderExpressions {
@@ -548,12 +550,18 @@ func (s *Server) senderCompiles(ctx context.Context, name string, e orchestrator
 			s.logf("webhook %s: sender expression does not compile, routes 404 (%s)", name, msg)
 		}
 	}
-	// A stale negative verdict was re-asked above; when that call failed the
-	// source is served, so only a fresh or just-confirmed negative 404s here.
+	return s.noFreshNegative(all, now)
+}
+
+// noFreshNegative reports whether none of exprs has a fresh "does not
+// compile" verdict. A stale negative was re-asked above (or is in backoff);
+// when that went unanswered the source is served, so only a fresh or
+// just-confirmed negative 404s.
+func (s *Server) noFreshNegative(exprs []string, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, expr := range all {
-		if v, ok := s.compiled[expr]; ok && v.err != "" {
+	for _, expr := range exprs {
+		if v, ok := s.compiled[expr]; ok && v.err != "" && now.Sub(v.at) < SenderCompileNegativeTTL {
 			return false
 		}
 	}

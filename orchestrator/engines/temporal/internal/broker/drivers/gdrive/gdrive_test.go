@@ -425,6 +425,30 @@ func TestScopeEnforcement(t *testing.T) {
 		assert.True(t, driver.IsDenied(err))
 	})
 
+	t.Run("wildcard: accepts a file under any capped folder", func(t *testing.T) {
+		f := newFake(t, func(r request) reply {
+			switch {
+			case strings.Contains(r.path, "FILE1"):
+				return ok(file(obj{"parents": []string{"MID"}}))
+			case strings.Contains(r.path, "MID"):
+				return ok(obj{"id": "MID", "parents": []string{"F2"}})
+			}
+			return ok(obj{})
+		})
+		result, err := f.driver(Options{}).Probe(ctx, driver.Scope{All: true, AllowedUnits: []string{"F1", "F2"}}, user, "FILE1")
+		require.NoError(t, err)
+		assert.True(t, result.Allowed)
+	})
+
+	t.Run("wildcard: refuses a file outside the cap, and an uncapped wildcard", func(t *testing.T) {
+		f := always(t, ok(file(obj{"parents": []string{"SOMEONE_ELSE"}})))
+		_, err := f.driver(Options{}).Probe(ctx, driver.Scope{All: true, AllowedUnits: []string{"F1"}}, user, "FILE1")
+		assert.True(t, driver.IsDenied(err), "%v", err)
+		f = always(t, ok(file(obj{"parents": []string{"F1"}})))
+		_, err = f.driver(Options{}).Probe(ctx, driver.Scope{All: true}, user, "FILE1")
+		assert.ErrorContains(t, err, "requires the Connection to cap it")
+	})
+
 	t.Run("fails CLOSED when a file reports no parents", func(t *testing.T) {
 		f := always(t, ok(file(obj{"parents": nil})))
 		_, err := f.driver(Options{}).Probe(ctx, scope, user, "FILE1")

@@ -69,11 +69,21 @@ type CRDRegistry struct {
 	// that failed, as "(watch <plural>)"). Reported rather than returned: one
 	// broken Corpus must not take the others down.
 	OnError func(corpus string, err error)
+	// ResyncPeriod is how often the informers re-deliver every object
+	// unchanged; DefaultResyncPeriod when zero. A re-delivery re-binds a
+	// Corpus that has no binding (its Secret arrived late, or a read failed)
+	// and, once its binding is older than half a period, a bound one too, so
+	// a rotated credential Secret is picked up without a CR edit.
+	ResyncPeriod time.Duration
+	// Now is the clock binding ages are measured on; time.Now when nil.
+	Now func() time.Time
 
 	// upsertMu serializes rebuilds, which arrive from two informers.
 	upsertMu sync.Mutex
 	mu       sync.RWMutex
 	bindings map[string]*Binding
+	// boundAt is when each binding was made, for the re-delivery rule above.
+	boundAt map[string]time.Time
 	// corpora are the resources behind the bindings, kept because the sync
 	// hand-off needs fields the binding deliberately does not carry — the
 	// collection the controller published, and the reconcile interval.
@@ -84,9 +94,42 @@ type CRDRegistry struct {
 func (r *CRDRegistry) init() {
 	if r.bindings == nil {
 		r.bindings = map[string]*Binding{}
+		r.boundAt = map[string]time.Time{}
 		r.corpora = map[string]*Resource{}
 		r.connections = map[string]*Connection{}
 	}
+}
+
+// DefaultResyncPeriod is ResyncPeriod's default.
+const DefaultResyncPeriod = 5 * time.Minute
+
+func (r *CRDRegistry) resyncPeriod() time.Duration {
+	if r.ResyncPeriod > 0 {
+		return r.ResyncPeriod
+	}
+	return DefaultResyncPeriod
+}
+
+func (r *CRDRegistry) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// freshlyBound reports whether name has a binding made less than half a
+// resync period ago. Callers hold mu.
+func (r *CRDRegistry) freshlyBound(name string) bool {
+	if r.bindings[name] == nil {
+		return false
+	}
+	return r.now().Sub(r.boundAt[name]) < r.resyncPeriod()/2
+}
+
+// dropBinding forgets name's binding. Callers hold mu.
+func (r *CRDRegistry) dropBinding(name string) {
+	delete(r.bindings, name)
+	delete(r.boundAt, name)
 }
 
 func (r *CRDRegistry) report(corpus string, err error) {
@@ -174,9 +217,9 @@ func (r *CRDRegistry) Watch(ctx context.Context) error {
 	r.init()
 	r.mu.Unlock()
 
-	// No resync: a periodic resync would only re-deliver objects whose
-	// resourceVersion has not changed, which OnCorpus/OnConnection skip.
-	factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(r.Client, 0, r.Namespace, nil)
+	// The resync is what retries: an unchanged object re-delivered here
+	// re-binds a Corpus left unbound, and a stale binding (see ResyncPeriod).
+	factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(r.Client, r.resyncPeriod(), r.Namespace, nil)
 	for _, w := range []struct {
 		gvr    schema.GroupVersionResource
 		handle func(context.Context, Phase, *unstructured.Unstructured)
@@ -237,25 +280,35 @@ func (r *CRDRegistry) OnCorpus(ctx context.Context, phase Phase, obj *unstructur
 	if phase == Deleted {
 		r.mu.Lock()
 		r.init()
-		delete(r.bindings, name)
+		r.dropBinding(name)
 		delete(r.corpora, name)
 		r.mu.Unlock()
 		return
 	}
 
-	r.mu.RLock()
+	// The informer's initial list re-delivers what LoadAll just bound, so an
+	// unchanged object with a fresh binding is skipped. Not one with NO
+	// binding: its bind failed (a Secret not there yet, a transient read
+	// error), and a re-delivery is the retry.
+	r.mu.Lock()
+	r.init()
 	known := r.corpora[name]
-	r.mu.RUnlock()
-	// The informer's initial list re-delivers what LoadAll already bound.
-	if known != nil && known.Metadata.ResourceVersion != "" && known.Metadata.ResourceVersion == obj.GetResourceVersion() {
+	skip := known != nil && known.Metadata.ResourceVersion != "" &&
+		known.Metadata.ResourceVersion == obj.GetResourceVersion() && r.freshlyBound(name)
+	r.mu.Unlock()
+	if skip {
 		return
 	}
 
 	corpus, err := DecodeCorpus(obj)
 	if err != nil {
+		// Forget the spec as well as the binding: kept, the next event on
+		// its Connection would re-bind it, reviving a scope or credential
+		// the operator has just removed.
 		r.mu.Lock()
 		r.init()
-		delete(r.bindings, name)
+		r.dropBinding(name)
+		delete(r.corpora, name)
 		r.mu.Unlock()
 		r.report(name, err)
 		return
@@ -326,7 +379,7 @@ func (r *CRDRegistry) upsertCorpus(ctx context.Context, corpus *Resource) {
 	r.corpora[name] = corpus
 	conn := r.connections[corpus.Spec.ConnectionRef]
 	if conn == nil {
-		delete(r.bindings, name)
+		r.dropBinding(name)
 	}
 	r.mu.Unlock()
 
@@ -341,9 +394,10 @@ func (r *CRDRegistry) upsertCorpus(ctx context.Context, corpus *Resource) {
 		// Drop rather than keep a previous binding: if the CR was edited into
 		// an invalid state, continuing to serve the old one would keep using a
 		// credential or scope the operator has just revoked.
-		delete(r.bindings, name)
+		r.dropBinding(name)
 	} else {
 		r.bindings[name] = binding
+		r.boundAt[name] = r.now()
 	}
 	r.mu.Unlock()
 	if err != nil {

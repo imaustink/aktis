@@ -749,16 +749,35 @@ func (d *Driver) citationURL(p *page) string {
 // client's space, so it fails CLOSED: spaceId must be present AND equal to
 // the configured space's id (compared as strings, since v2 is not consistent
 // about quoting ids).
+//
+// A wildcard corpus is held to the Connection's cap: the page's space must be
+// one of the allowed space keys (an empty cap allows none). Uncapped, it
+// covers every space on the Connection, as enumerateSpaces lists them, so any
+// page with a space id is inside.
 func (d *Driver) assertInScope(ctx context.Context, p *page, scope driver.Scope, id, token string) error {
-	expected, err := d.spaceIDFor(ctx, scope.Space, token)
-	if err != nil {
-		return err
-	}
-	if p.SpaceID.present && p.SpaceID.value == expected {
-		return nil
-	}
 	if !p.SpaceID.present {
 		return driver.Denied("page %s came back without a space id; cannot confirm it is inside this connection's scope", id)
+	}
+	if scope.All && scope.AllowedUnits == nil {
+		return nil
+	}
+	spaces := []string{scope.Space}
+	if scope.All {
+		spaces = scope.AllowedUnits
+	}
+	for _, key := range spaces {
+		expected, err := d.spaceIDFor(ctx, key, token)
+		if err != nil {
+			// A capped space the credential can't see holds none of the
+			// pages it can, so it is skipped rather than failing the rest.
+			if scope.All && driver.IsDenied(err) {
+				continue
+			}
+			return err
+		}
+		if p.SpaceID.value == expected {
+			return nil
+		}
 	}
 	return driver.Denied("page %s is in space %s, outside this connection's scope", id, p.SpaceID.value)
 }

@@ -868,13 +868,29 @@ func checkSize(f driveFile, limit int64, kind string) error {
 // It is the only thing stopping a file id from reaching another client's
 // folder, so it fails CLOSED: absent parents, a broken chain, or a walk that
 // runs past its budget are all refusals.
+//
+// A wildcard corpus is inside scope when the chain reaches ANY folder of the
+// Connection's cap. Uncapped, it is refused, as enumerateFolders refuses to
+// list it: Drive has no "every folder" to be inside of.
 func (d *Driver) assertInScope(ctx context.Context, f driveFile, scope driver.Scope, token string) error {
+	targets := map[string]bool{}
 	target := scope.FolderID
+	if scope.All {
+		if scope.AllowedUnits == nil {
+			return driver.Permanent("a wildcard gdrive corpus requires the Connection to cap it with allowedScopes.folderIDs")
+		}
+		for _, folder := range scope.AllowedUnits {
+			targets[folder] = true
+		}
+		target = "any of " + strings.Join(scope.AllowedUnits, ", ")
+	} else {
+		targets[scope.FolderID] = true
+	}
 	seen := map[string]bool{}
 	frontier := f.Parents
 	for depth := 0; depth < maxFolderDepth && len(frontier) > 0; depth++ {
 		for _, parent := range frontier {
-			if parent == target {
+			if parent != "" && targets[parent] {
 				return nil
 			}
 		}

@@ -2,6 +2,7 @@ package corpus
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"testing"
@@ -239,6 +240,59 @@ func TestWatchEvents(t *testing.T) {
 		require.NoError(t, f.reg.LoadAll(ctx))
 		f.reg.OnCorpus(ctx, Added, u(corpus))
 		assert.Len(t, *f.secrets, 1, "one Secret read, not two")
+	})
+
+	t.Run("retries an unchanged Corpus whose bind failed", func(t *testing.T) {
+		// Applied with its Secret, but arriving first: the bind fails. The
+		// informer's re-delivery of the SAME resourceVersion is the retry.
+		corpus := regCorpus("globex", "bitovi-confluence", "GLOBEX")
+		corpus["metadata"].(map[string]any)["resourceVersion"] = "7"
+		f := registryWith(t, []map[string]any{corpus}, []map[string]any{regConnection("bitovi-confluence", nil)})
+		secretThere := false
+		f.reg.Secrets = func(context.Context, string, string) (map[string][]byte, error) {
+			if !secretThere {
+				return nil, errors.New("secrets \"s\" not found")
+			}
+			return map[string][]byte{"token": []byte("svc")}, nil
+		}
+		require.NoError(t, f.reg.LoadAll(ctx))
+		require.Nil(t, f.reg.Get("globex"))
+
+		secretThere = true
+		f.reg.OnCorpus(ctx, Modified, u(corpus))
+		assert.NotNil(t, f.reg.Get("globex"))
+	})
+
+	t.Run("re-binds a stale binding on re-delivery, picking up a rotated Secret", func(t *testing.T) {
+		corpus := regCorpus("globex", "bitovi-confluence", "GLOBEX")
+		corpus["metadata"].(map[string]any)["resourceVersion"] = "7"
+		f := registryWith(t, []map[string]any{corpus}, []map[string]any{regConnection("bitovi-confluence", nil)})
+		now := time.Unix(1_800_000_000, 0)
+		f.reg.Now = func() time.Time { return now }
+		require.NoError(t, f.reg.LoadAll(ctx))
+
+		now = now.Add(DefaultResyncPeriod/2 - time.Second)
+		f.reg.OnCorpus(ctx, Modified, u(corpus))
+		assert.Len(t, *f.secrets, 1, "still fresh: skipped")
+
+		now = now.Add(2 * time.Second)
+		f.reg.OnCorpus(ctx, Modified, u(corpus))
+		assert.Len(t, *f.secrets, 2, "stale: the Secret is read again")
+	})
+
+	t.Run("forgets the spec of a Corpus edited into an undecodable state", func(t *testing.T) {
+		f := registryWith(t, []map[string]any{regCorpus("globex", "bitovi-confluence", "GLOBEX")}, []map[string]any{regConnection("bitovi-confluence", nil)})
+		require.NoError(t, f.reg.LoadAll(ctx))
+		require.NotNil(t, f.reg.Get("globex"))
+
+		broken := corpusObj("globex", map[string]any{"connectionRef": "bitovi-confluence", "scope": "not an object"})
+		f.reg.OnCorpus(ctx, Modified, u(broken))
+		assert.Nil(t, f.reg.Get("globex"))
+		assert.Nil(t, f.reg.Resource("globex"))
+
+		// An edit to its Connection must not revive the old spec.
+		f.reg.OnConnection(ctx, Modified, u(regConnection("bitovi-confluence", map[string]any{"site": map[string]any{"baseURL": "https://wiki.example.com/wiki", "cloudId": "c2"}})))
+		assert.Nil(t, f.reg.Get("globex"))
 	})
 }
 

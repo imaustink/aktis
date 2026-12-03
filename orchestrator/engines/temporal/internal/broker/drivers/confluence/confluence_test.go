@@ -738,6 +738,30 @@ func TestProbe(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, result.Allowed)
 	})
+
+	t.Run("wildcard: accepts a page in any capped space, skipping one the credential can't see", func(t *testing.T) {
+		f := newFake(t).answer(ok(pageJSON(nil)))
+		capped := driver.Scope{All: true, AllowedUnits: []string{"HIDDEN", "GLOBEX"}}
+		result, err := f.driver(t).Probe(ctx, capped, user("user"), "12345")
+		require.NoError(t, err)
+		assert.True(t, result.Allowed)
+	})
+
+	t.Run("wildcard: refuses a page outside the cap, and everything under an empty cap", func(t *testing.T) {
+		f := newFake(t).answer(ok(pageJSON(map[string]any{"spaceId": "99999"})))
+		_, err := f.driver(t).Probe(ctx, driver.Scope{All: true, AllowedUnits: []string{"GLOBEX"}}, user("user"), "99999")
+		assert.True(t, driver.IsDenied(err), "%v", err)
+		f = newFake(t).answer(ok(pageJSON(nil)))
+		_, err = f.driver(t).Probe(ctx, driver.Scope{All: true, AllowedUnits: []string{}}, user("user"), "12345")
+		assert.True(t, driver.IsDenied(err), "%v", err)
+	})
+
+	t.Run("wildcard: uncapped covers any space the page reports", func(t *testing.T) {
+		f := newFake(t).answer(ok(pageJSON(map[string]any{"spaceId": "99999"})))
+		result, err := f.driver(t).Probe(ctx, driver.Scope{All: true}, user("user"), "99999")
+		require.NoError(t, err)
+		assert.True(t, result.Allowed)
+	})
 }
 
 // --- queryAsUser ---

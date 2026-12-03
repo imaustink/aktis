@@ -477,6 +477,30 @@ func TestCompileOutageMakesAtMostOneCallPerBackoffWindow(t *testing.T) {
 	require.Len(t, h.orch.compileCalls(), 2)
 }
 
+func TestCompileOutageStill404sAKnownBrokenExpression(t *testing.T) {
+	// github-ids shares github's (broken) login expression and adds one of
+	// its own. With the orchestrator then unreachable, the new expression
+	// can't be checked, but the known-broken one still decides: 404, during
+	// the backoff as well, with no further calls.
+	clock := &fakeClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	h := start(t, func(o *Options) { o.Now = clock.Now })
+	first := true
+	h.orch.compile = func([]string) (map[string]string, error) {
+		if first {
+			first = false
+			return map[string]string{"body.sender.login": "Syntax error"}, nil
+		}
+		return nil, errors.New("/events/compile unreachable: ECONNREFUSED")
+	}
+	require.Equal(t, http.StatusNotFound, h.postGithub(githubPayload(), postOpts{}).StatusCode)
+	require.Equal(t, http.StatusNotFound, h.postGithub(githubPayload(), postOpts{source: "github-ids"}).StatusCode)
+	require.Len(t, h.orch.compileCalls(), 2)
+	clock.Advance(time.Second)
+	require.Equal(t, http.StatusNotFound, h.postGithub(githubPayload(), postOpts{source: "github-ids"}).StatusCode)
+	require.Len(t, h.orch.compileCalls(), 2, "no call during the backoff")
+	require.Empty(t, h.orch.submitted())
+}
+
 func TestCompileNegativeVerdictIsRecheckedAfterItsTTL(t *testing.T) {
 	clock := &fakeClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	h := start(t, func(o *Options) { o.Now = clock.Now })
