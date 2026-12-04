@@ -6,6 +6,12 @@ metadata:
   labels:
     {{- include "temporal-engine.labels" . | nindent 4 }}
     app.kubernetes.io/component: worker
+  {{- if (.Values.global).reloadOnChange }}
+  {{- /* Restarted when a Secret/ConfigMap it uses changes, if a Stakater
+  Reloader watches this namespace (the `reloader` dependency, or your own). */}}
+  annotations:
+    reloader.stakater.com/auto: "true"
+  {{- end }}
 spec:
   replicas: {{ .Values.worker.replicas }}
   selector:

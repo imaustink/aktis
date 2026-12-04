@@ -5,6 +5,12 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "core-controller.labels" . | nindent 4 }}
+  {{- if (.Values.global).reloadOnChange }}
+  {{- /* Restarted when a Secret/ConfigMap it uses changes, if a Stakater
+  Reloader watches this namespace (the `reloader` dependency, or your own). */}}
+  annotations:
+    reloader.stakater.com/auto: "true"
+  {{- end }}
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:

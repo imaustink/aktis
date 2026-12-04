@@ -24,7 +24,7 @@ type: application
 # label env vars removed. (0.7.0 also shipped a tokenreviews ClusterRole for
 # cron ticks; the CI deployer cannot write ClusterRoles, so the gateway now
 # verifies tick tokens against the issuer keys and the ClusterRole is gone.)
-version: 0.8.39
+version: 0.8.40
 appVersion: "0.1.0"
 home: https://github.com/imaustink/aktis
 sources:
@@ -117,3 +117,12 @@ dependencies:
     version: "2.2.4"
     repository: https://langfuse.github.io/langfuse-k8s
     condition: langfuse.enabled
+  # Optional Stakater Reloader (https://github.com/stakater/Reloader): restarts
+  # a workload when a Secret or ConfigMap it uses changes. The chart's
+  # workloads carry `reloader.stakater.com/auto: "true"` (global.reloadOnChange),
+  # so any Reloader watching the namespace restarts them: this one, or one
+  # the cluster already runs (leave this off then). Off by default.
+  - name: reloader
+    version: "2.2.20"
+    repository: https://stakater.github.io/stakater-charts
+    condition: reloader.enabled
