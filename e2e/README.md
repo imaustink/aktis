@@ -1,13 +1,13 @@
 # End-to-end tests
 
 System tests that exercise the **real deployed stack on a local cluster** —
-integration-gateway, agent-orchestrator, Redis, NATS, the CRD controllers and
-a real AgentRun — over real HTTP and real Kubernetes objects. Nothing in here
+integration-gateway, agent-orchestrator, the Temporal engine, the CRD
+controllers and a real AgentRun — over real HTTP and real Kubernetes objects. Nothing in here
 mocks a component this repo owns.
 
 These exist because the failures that actually reach production are
 cross-component wiring failures, and unit tests are blind to every one of
-them: which Redis key a credential lands under, which order an Agent's
+them: which record a credential lands under, which order an Agent's
 `identityProviders` resolve in, which env vars survive onto the launched Pod,
 whether the gateway's `waitAndResume` blocks on the same subject the graph
 stored. Every one of those has shipped broken at least once (PRs #144/#145,
@@ -45,7 +45,7 @@ Third-party services are stubbed; nothing else is.
 | Inbound events (GitHub, Slack, a CI notifier, any HMAC sender) | Signed locally by `support/webhook.ts` | Every verification scheme is real -- `hmacSha256`, `slackV0`, `bearer`, the tick's ServiceAccount token -- with the same construction the third party uses and the Secret the deployed EventSource names; only the sender is us. |
 | Whatever a `reply.http` posts to | `fake-sink` in-cluster recorder (`manifests/fake-sink.yaml`) | Records the raw body + headers so a spec recomputes `x-event-signature` over the exact bytes sent. Pointed at via the triggers' literal `reply.http.url`, patched in by `e2e/manifests/event-triggers` -- no product code knows it exists. |
 | A public web page (web-fetch's target) | Real `https://example.com/`, skippable with `E2E_NO_EGRESS=1` | web-fetch's SSRF guard refuses every cluster-internal address by design, so "the reply carries the fetched page" has no hermetic version. The hermetic half asserts the guard REFUSES fake-sink's page. |
-| Anthropic / Claude Code CLI | `stub-agent` image (`orchestrator/apps/stub-agent`) | A real agent run needs a real paid credential and makes the test slow and nondeterministic — and in a cluster holding no credential it never reaches a terminal phase at all, which is why the happy-path spec was once skipped. The stub speaks the **real** NATS agent protocol and declares the **same** `identityProviders` as the agent it stands in for, so everything between the webhook and the reply — routing, RBAC, the identity gate (including its refusal to launch), AgentRun creation, secret injection, the callback — is exercised for real. |
+| Anthropic / Claude Code CLI | `stub-agent` image (`orchestrator/apps/stub-agent`) | A real agent run needs a real paid credential and makes the test slow and nondeterministic — and in a cluster holding no credential it never reaches a terminal phase at all, which is why the happy-path spec was once skipped. The stub speaks the **real** agent protocol (HTTP to the engine gateway, docs/adr/0064) and declares the **same** `identityProviders` as the agent it stands in for, so everything between the webhook and the reply — routing, RBAC, the identity gate (including its refusal to launch), AgentRun creation, secret injection, the callback — is exercised for real. |
 | OpenAI (planner/selector) | Real, against the dev key | Routing decisions are part of what we're testing. Tests assert on deterministic `EventTrigger` dispatch (a forced `agentRef`/`skillRef`/`toolRef`) rather than on RAG retrieval, so model nondeterminism doesn't make them flaky. |
 
 The line is: **stub what we don't own and can't make deterministic; run
@@ -97,8 +97,10 @@ nothing asserting it is just a claim.
 npm run e2e -w e2e                  # or: npx vitest run --config e2e/vitest.config.ts
 ```
 
-Needs `node`, `kubectl` and a Go toolchain (`go`, the version in
-`orchestrator/engines/temporal/go.mod`) on PATH. Several specs --
+Needs `node`, `kubectl`, the `temporal` CLI (`brew install temporal`) and a Go
+toolchain (`go`, the version in `orchestrator/engines/temporal/go.mod`) on
+PATH. The cluster specs read and reset conversation workflows -- the only
+session state since docs/adr/0064 -- through the CLI (`support/temporal.ts`). Several specs --
 `chat-harness`, `caller-tools`, `mcp-broker-contract`, `broker-contract` and
 the three `fake-*-fidelity` specs -- drive Go tests (`support/go-test.ts`),
 because the code they check is Go (docs/adr/0056, 0063).
@@ -139,7 +141,8 @@ internet; `E2E_SKIP_WEB_FETCH_BUILD=1` skips building the web-fetch image in
 support/
   guard.ts          context safety check — imported by every CLUSTER spec
   k8s.ts            kubectl wrappers, waitFor helpers, port-forwarding
-  redis.ts          reads credential/session keys out of the orchestrator's Redis
+  credential-store.ts  reads and seeds the durable credential store (Kubernetes Secrets)
+  temporal.ts       Temporal CLI helpers: workflow queries, ending a spec's own conversations
   qdrant.ts         reads the orchestrator's Qdrant: which collection holds which points
   webhook.ts        signers + posters for every EventSource scheme (hmacSha256, slackV0,
                     bearer), the tick poster, and payload builders (GitHub, Slack, CI, URL)
@@ -151,7 +154,7 @@ support/
   invoke.ts         drives the PROGRAMMATIC entry point (accept-then-poll /invoke)
   openwebui-jwt.ts  chat.ts's cluster-free half: JWT minting, SSE assembly
   fixtures.ts       per-test namespace-scoped setup/teardown
-  resilience.ts     paces the stub's turn, and DISRUPTS the cluster (NATS, rollouts)
+  resilience.ts     paces the stub's turn, and DISRUPTS the cluster (engine/orchestrator/gateway rollouts)
 specs/
   happy-path.e2e.ts       webhook -> triage -> AgentRun -> comment posted (credential env)
   event-triggers-github.e2e.ts        ai-triage: forced agent, writable, params, ack->result->label off; also on FAILURE
@@ -172,7 +175,8 @@ specs/
   cluster-guard.e2e.ts    what cluster.local.env can and cannot add to the context guard (no cluster)
   rbac-parity.e2e.ts      markers -> role.yaml -> Helm chart RBAC agree (no cluster)
   rbac-installed.e2e.ts   the INSTALLED ClusterRole, and that the controller starts
-  resilience.e2e.ts       what survives NATS/orchestrator moving mid-turn
+  resilience.e2e.ts       how long an in-flight turn may run (idle window vs. duration)
+  resilience-rollout.e2e.ts  what survives the engine or orchestrator rolling mid-turn (exclusive phase)
   mcp-broker-contract.e2e.ts  Go broker <-> Go engine activity + catalog reader agree; runs the broker's TestContract* (no cluster, needs go)
   mcp-crd.e2e.ts          the deployed mcp-broker discovers the fake MCP server and proxies a call as the caller
 manifests/
@@ -338,14 +342,17 @@ poll gets a fresh forward, instead of wedging the entire run.
 
 ### `resilience.e2e.ts` disrupts the cluster on purpose
 
-It deletes the NATS pod and rolls the orchestrator **while an agent turn is in
-flight**, then asserts the turn survives and that the orchestrator reports the
-truth about it. That is the only way to cover the failure this suite was
-extended for: a run that succeeded while the chat said `produced no reply within
-3660000ms`, because a bound that was never armed, a shutdown that drained NATS
-under an in-flight request, and a catch-all that relabelled every error as a
-timeout all lined up. None of it is reachable without a real NATS server and a
-real SIGTERM.
+`resilience-rollout.e2e.ts` rolls the Temporal engine (gateway and worker)
+and the orchestrator **while an agent turn is in flight**, then asserts the
+turn survives and that the orchestrator reports the truth about it. That is the
+only way to cover the failure this suite was extended for: a run that succeeded
+while the chat said `produced no reply within 3660000ms`, because a bound that
+was never armed, a shutdown that drained the agent transport (NATS, at the
+time) under an in-flight request, and a catch-all that relabelled every error
+as a timeout all lined up. Since docs/adr/0064 the agent talks to its workflow
+over HTTP on the engine gateway, so rolling the gateway and worker is what
+moves that transport out from under it. None of it is reachable without a real
+agent pod and a real SIGTERM.
 
 Two consequences worth knowing before editing it:
 

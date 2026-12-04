@@ -2,7 +2,7 @@ import { defineConfig } from "vitest/config";
 
 /**
  * Spec files that cannot share the cluster with anything: they restart shared
- * services (orchestrator, gateway, NATS, Redis) or assert that nothing at all
+ * services (orchestrator, gateway, the engine) or assert that nothing at all
  * launched. They run in a second phase that starts once every other file has
  * finished, one at a time (each holds support/locks.ts EXCLUSIVE_LOCK).
  *
@@ -15,7 +15,6 @@ const EXCLUSIVE = [
   "specs/resilience-rollout.e2e.ts",
   "specs/label-durability-rollout.e2e.ts",
   "specs/event-triggers-verification.e2e.ts",
-  "specs/identity-redis-restart.e2e.ts",
 ];
 
 export default defineConfig({

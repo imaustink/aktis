@@ -11,7 +11,7 @@ import {
 } from "../support/k8s.js";
 import { chatSubject, chatTurn } from "../support/chat.js";
 import { deleteCredentials, seedAllClaudeCredentials, seedGithubLink } from "../support/credential-store.js";
-import { deleteSessionRecords } from "../support/redis.js";
+import { terminateConversations } from "../support/temporal.js";
 import { fakeGithubRequests, resetFakeGithub, webhookSecret } from "../support/fixtures.js";
 import { issueLabeledPayload, postGithubWebhook } from "../support/webhook.js";
 import { waitForAgentRunWithParam } from "../support/events.js";
@@ -59,7 +59,7 @@ describe("an agent that acts on GitHub launches only into a repository its calle
   const CHAT_USER = `e2e-gate-${RUN_ID}`;
   let suiteStartedAt: Date;
 
-  /** Every chat session id this file uses starts with this, and only those records are reset. */
+  /** Every chat session id this file uses starts with this. */
   const SESSION_PREFIX = "e2e-repo-gate-";
 
   function session(label: string): string {
@@ -94,8 +94,10 @@ describe("an agent that acts on GitHub launches only into a repository its calle
   beforeEach(async () => {
     await resetFakeGithub();
     await deleteCredentials();
-    // Only this file's sessions: its chat sessions and its webhook's issue.
-    await deleteSessionRecords(`${SESSION_PREFIX}*`, `github:e2e-org/e2e-repo#${RUN_ID}`);
+    // Only this file's own webhook issue, whose session a retry reuses. Its
+    // chat session ids are unique per call (`session`), so they never carry
+    // state over. The conversation workflow is the session (docs/adr/0064).
+    await terminateConversations(`github:e2e-org/e2e-repo#${RUN_ID}`);
     // Linked and authorized for everything, so the only thing that can stop a
     // launch is the read gate itself.
     await seedGithubLink(chatSubject(CHAT_USER), SENDER);

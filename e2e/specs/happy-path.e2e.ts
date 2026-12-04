@@ -39,12 +39,12 @@ const STUB_REPLY_MARKER = "stub-agent-reply";
  * This spec was skipped for one reason: a real `claude-code-swe-agent` run needs
  * a paid Anthropic credential, so in a hermetic cluster the AgentRun never
  * reached a terminal phase and nothing past the launch could be asserted.
- * `stub-agent` (catalog/agents/stub-agent) removes that blocker -- it speaks the real NATS
- * agent protocol and returns a canned reply -- so everything between the webhook
+ * `stub-agent` (catalog/agents/stub-agent) removes that blocker -- it speaks the real
+ * agent protocol (HTTP to the engine gateway, docs/adr/0064) and returns a canned reply -- so everything between the webhook
  * and the issue comment is now exercised for real:
  *
  *   webhook HMAC -> EventTrigger dispatch -> authorization pre-flight ->
- *   AgentRun CR -> hardened Job -> NATS ready/progress/reply -> gateway relay ->
+ *   AgentRun CR -> hardened Job -> HTTP ready/progress/reply -> gateway relay ->
  *   comment posted to the issue
  *
  * It deliberately does NOT re-assert credential KEYING; identity-keying.e2e.ts
@@ -153,7 +153,7 @@ describe("happy path: GitHub issue label -> triage -> agent run -> comment poste
     // is the opposite of what the spec is for.
     expect(comment?.body).toContain(STUB_REPLY_MARKER);
     // The goal survived webhook -> trigger -> orchestrator -> AgentRun -> Job ->
-    // NATS intact. The stub echoes it back; the triage prompt names the issue.
+    // the agent channel intact. The stub echoes it back; the triage prompt names the issue.
     expect(comment?.body).toContain(String(issueNumber));
     // ADR 0030 §5: the sealed actor context reached the container, not merely
     // the Job spec. Only the NAME is asserted -- the stub reports names only,

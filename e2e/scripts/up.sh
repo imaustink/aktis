@@ -140,8 +140,8 @@ step "Building images and deploying (skaffold profile: e2e)..."
 # A dependency count far below the artifact's real source-file count is the tell.
 #
 # --tolerate-failures-until-deadline: skaffold stamps a fresh run-id label on
-# every pod template, so EVERY run rolls NATS and Qdrant alongside the
-# orchestrator, which can exit once while they come back. Without the flag the
+# every pod template, so EVERY run rolls Qdrant alongside the orchestrator,
+# which can exit once while it comes back. Without the flag the
 # status check fails the whole run on that first exit, although the stack
 # converges seconds later.
 "$REPO_ROOT/scripts/cluster/cluster.sh" skaffold run -p e2e --tolerate-failures-until-deadline

@@ -30,9 +30,10 @@ const ISSUE_BASE = 10_000 + (Date.now() % 40_000);
  *   3. every failure was relabelled as that timeout, quoting a configured
  *      number that was never elapsed time.
  *
- * -- and all three are only observable with a real NATS server, a real
+ * -- and all three are only observable with a real agent pod, a real
  * orchestrator process receiving a real SIGTERM, and a turn genuinely in
- * flight. Hence: here, not in `apps/*`.
+ * flight. Hence: here, not in `apps/*`. (NATS has since gone, docs/adr/0064:
+ * an agent talks to its workflow over HTTP on the engine gateway.)
  *
  * Every spec paces the stub agent so the turn is still running when the
  * disruption lands. Without that the turn completes in milliseconds and the

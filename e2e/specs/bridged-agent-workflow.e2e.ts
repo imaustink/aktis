@@ -1,53 +1,10 @@
-import { execFile } from "node:child_process";
-import { connect } from "node:net";
-import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { requireLocalClusterContext } from "../support/guard.js";
-import { agentRunsSince, cleanupAgentRunsSince, kubectlArgs, localPortFor, waitFor, runsMark } from "../support/k8s.js";
-import { withPortForward } from "../support/k8s.js";
+import { agentRunsSince, cleanupAgentRunsSince, waitFor, runsMark, withPortForward } from "../support/k8s.js";
+import { TEMPORAL_PORT, temporalCli, withTemporalPortForward } from "../support/temporal.js";
 import { issueLabeledPayload, postGithubWebhook } from "../support/webhook.js";
 import { fakeGithubRequests, resetFakeGithub, webhookSecret } from "../support/fixtures.js";
 import { seedAllClaudeCredentials } from "../support/credential-store.js";
-
-/**
- * `support/k8s.ts`'s own `withPortForward` gates readiness on a plain HTTP
- * `fetch()`, which is the right probe for every OTHER service this suite
- * forwards to but wrong for `temporal-dev-server:7233` -- Temporal's frontend
- * speaks raw gRPC/HTTP2, which never answers an HTTP/1.1 GET, so that probe
- * timed out on every attempt for the full 30s window regardless of whether
- * the forward was actually up (confirmed: the identical forward worked fine
- * against the `temporal` CLI the whole time this was "failing"). A bare TCP
- * connect is the correct readiness signal for a gRPC port.
- */
-async function withTemporalPortForward<T>(localPort: number, body: () => Promise<T>): Promise<T> {
-  const child = execFile("kubectl", kubectlArgs(["port-forward", "svc/temporal-dev-server", `${localPort}:7233`]));
-  let exited: string | undefined;
-  child.on("exit", (code, signal) => {
-    exited = `kubectl port-forward svc/temporal-dev-server exited (code ${code ?? "null"}, signal ${signal ?? "null"})`;
-  });
-  try {
-    await waitFor(
-      "port-forward to temporal-dev-server:7233 to accept connections",
-      () =>
-        new Promise<true | undefined>((resolve) => {
-          const socket = connect({ host: "127.0.0.1", port: localPort, timeout: 1_000 });
-          socket.once("connect", () => {
-            socket.destroy();
-            resolve(true);
-          });
-          socket.once("error", () => resolve(undefined));
-          socket.once("timeout", () => {
-            socket.destroy();
-            resolve(undefined);
-          });
-        }),
-      { timeoutMs: 30_000, intervalMs: 500 },
-    );
-    return await body();
-  } finally {
-    if (!exited) child.kill();
-  }
-}
 
 /**
  * Proves the Temporal engine (docs/adr/0036) actually routes a bridged pod
@@ -65,7 +22,7 @@ async function withTemporalPortForward<T>(localPort: number, body: () => Promise
  * run end-to-end on this suite's minikube profile also needed a dev-mode
  * Temporal server (none is bundled -- e2e/manifests/temporal-dev-server.yaml)
  * and several engine-config wires that had no default in a hermetic profile
- * (temporal-engine.nats.url, .qdrant.host, .gateway.identity.defaultSubject/
+ * (temporal-engine.qdrant.host, .gateway.identity.defaultSubject/
  * defaultRoles, .identityLink.gatewayUrl -- all in values-e2e.yaml), plus a
  * code fix for a claude-remote credential response-shape mismatch
  * (orchestrator/engines/temporal/internal/identitylink/identitylink.go) and a Job-name
@@ -79,14 +36,10 @@ async function withTemporalPortForward<T>(localPort: number, body: () => Promise
  * execution completed for this run.
  */
 
-const execFileAsync = promisify(execFile);
-
 requireLocalClusterContext();
 
 // 18090/18091/18092 belong to happy-path/resilience/identity-keying respectively.
 const GATEWAY_PORT = 18093;
-// Offset per worker like every other local port here (k8s.ts localPortFor).
-const TEMPORAL_PORT = localPortFor(17234);
 // Must be one of values-e2e.yaml's `integration-gateway.config.githubIdentities`
 // entries -- an unlisted sender resolves no identity and the turn is dropped
 // before it ever reaches the orchestrator, silently (no error, no AgentRun).
@@ -182,13 +135,9 @@ describe("Temporal engine: a bridged pod agent actually runs as BridgedAgentWork
       return waitFor(
         "a completed BridgedAgentWorkflow execution for stub-agent",
         async () => {
-          const { stdout } = await execFileAsync("temporal", [
+          const stdout = await temporalCli(TEMPORAL_PORT, [
             "workflow",
             "list",
-            "--address",
-            `localhost:${TEMPORAL_PORT}`,
-            "--namespace",
-            "default",
             "--query",
             `WorkflowType='BridgedAgentWorkflow' and ExecutionStatus='Completed'`,
             "-o",

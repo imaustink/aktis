@@ -3,15 +3,15 @@ import { requireLocalClusterContext } from "../support/guard.js";
 import { agentRunsSince, cleanupAgentRunsSince, waitFor } from "../support/k8s.js";
 import { fakeGithubRequests, resetFakeGithub, webhookSecret } from "../support/fixtures.js";
 import { seedAllClaudeCredentials } from "../support/credential-store.js";
-import { bounceNats, paceStubAgent, resetStubPacing, rollOrchestrator } from "../support/resilience.js";
+import { paceStubAgent, resetStubPacing, rollEngine, rollOrchestrator } from "../support/resilience.js";
 import { GATEWAY_POLL_BUDGET_MS, OWNER, REPO, STUB_REPLY_MARKER, triageTurns } from "../support/triage-turns.js";
 import { EXCLUSIVE_LOCK, holdLock } from "../support/locks.js";
 
 requireLocalClusterContext();
 
 // Runs in the suite's exclusive phase (vitest.config.ts): this file rolls the
-// orchestrator and bounces NATS, which every concurrently running spec file
-// depends on -- and so it may also pace the shared stub-agent CR, which the
+// orchestrator and the Temporal engine, which every concurrently running spec
+// file depends on -- and so it may also pace the shared stub-agent CR, which the
 // resumability spec needs for a runtime knob a directive cannot carry.
 holdLock(EXCLUSIVE_LOCK);
 
@@ -35,9 +35,11 @@ const ISSUE_BASE = 60_000 + (Date.now() % 30_000);
  *   3. every failure was relabelled as that timeout, quoting a configured
  *      number that was never elapsed time.
  *
- * -- and all three are only observable with a real NATS server, a real
+ * -- and all three are only observable with a real agent pod, a real
  * orchestrator process receiving a real SIGTERM, and a turn genuinely in
- * flight. Hence: here, not in `apps/*`.
+ * flight. Hence: here, not in `apps/*`. NATS has since gone (docs/adr/0064):
+ * an agent now talks to its workflow over HTTP on the engine gateway, so the
+ * transport this file disrupts is that gateway and the worker behind it.
  *
  * Every spec paces the stub agent so the turn is still running when the
  * disruption lands. Without that the turn completes in milliseconds and the
@@ -68,53 +70,42 @@ describe("resilience: infrastructure moving under an in-flight agent turn", () =
   });
 
   /**
-   * SKIPPED with a documented cause, not deleted.
+   * The agent channel's own hop, moved out from under a running agent.
    *
-   * Observed on minikube, twice: destroying the NATS pod mid-turn drives the
-   * AgentRun to phase `Failed` (`expected 'Failed' to be 'Succeeded'`), and a
-   * following attempt then times out waiting for an AgentRun at all -- the
-   * failure cascades into the next turn.
-   *
-   * What is NOT the explanation: a stale image. `maxReconnectAttempts: -1` was
-   * confirmed present in the deployed stub-agent bundle, so the AGENT side has
-   * the reconnect hardening too, and it still failed. The orchestrator side of
-   * this was separately proven against a real 23s outage by the retired
-   * in-process engine's NATS channel test (removed with it, docs/adr/0053;
-   * the Temporal engine now owns that hop), so what is
-   * unverified is specifically an agent POD surviving the loss of its NATS
-   * server -- publishes issued while the server is gone, and whether the run
-   * process survives to publish its reply at all.
-   *
-   * Left in place because the scenario is worth covering and the pacing/bounce
-   * scaffolding around it is correct; un-skip it once the agent-side behaviour
-   * is understood. Enabling it as-is would make the suite red for a reason the
-   * accompanying change does not claim to fix.
+   * This was a skipped NATS-bounce spec: destroying the NATS pod mid-turn failed
+   * the AgentRun, and the cause was never pinned down. NATS is gone
+   * (docs/adr/0064), and what replaced it makes a claim this tests directly: the
+   * workflow owns both sides of the channel (signals up, an outbox query down),
+   * so ANY gateway replica can answer an agent and there is nothing to
+   * re-attach after a rollout. Rolling the gateway cuts the agent's long poll
+   * and may refuse a POST; rolling the worker leaves the `agent-down` query with
+   * no one to answer it for a moment. The agent retries both, and the reply
+   * still has to arrive.
    */
-  it.skip("survives NATS being destroyed mid-turn and still delivers the reply", async () => {
-    // Two constraints squeeze this one: the turn must still be running when the
-    // bounce completes (a pod delete + reschedule + Ready is ~20-40s here, and
-    // well past the ~20s that nats.js's DEFAULT policy survives -- 10 attempts
-    // 2s apart, then the connection closes for good), yet must finish inside
-    // the gateway's poll budget for the reply assertion to mean anything.
-    // Measured bounces here were 22.7s and 24.8s, comfortably under the gateway
-    // ceiling (pollTimeoutMs, 240s in values-e2e), so 50s narration sits between
-    // the bounce and the ceiling with margin at both ends.
-    await paceStubAgent({ narrateForMs: 50_000, narrateEveryMs: 5000 });
+  it("survives the engine's gateway and worker rolling mid-turn and still delivers the reply", async () => {
+    // The turn must still be running when both rollouts complete, yet finish
+    // inside the gateway's poll budget (pollTimeoutMs, 240s in values-e2e) for
+    // the reply assertion to mean anything. 60s of narration covers two
+    // overlapping rollouts with margin at both ends. `replyAckRetryMs` makes a
+    // reply whose POST met a terminating pod go out again promptly.
+    await paceStubAgent({ narrateForMs: 60_000, narrateEveryMs: 5000, replyAckRetryMs: 2000 });
 
     const { issueNumber, startedAt } = await turns.trigger();
-    await turns.runCreated(startedAt);
+    const created = await turns.runCreated(startedAt);
+    console.log(`  [resilience] rolling the engine while ${created.name} is in flight`);
 
-    const { oldPod, newPodReadyMs } = await bounceNats();
-    console.log(`  [resilience] bounced NATS (${oldPod}); replacement Ready after ${newPodReadyMs}ms`);
+    const { elapsedMs } = await rollEngine();
+    console.log(`  [resilience] engine gateway and worker rolled in ${elapsedMs}ms`);
 
     const run = await turns.runTerminal(startedAt);
+    expect(run.name).toBe(created.name);
     expect(run.phase).toBe("Succeeded");
 
     const comment = await turns.commentOn(issueNumber);
     // The stub's reply, relayed. An error comment here would carry
     // "Something went wrong processing this: ..." instead, so asserting the
-    // marker also rules out the subscription loss being reported as the agent
-    // going quiet -- different failures with different fixes.
+    // marker also rules out a lost poll being reported as the agent going
+    // quiet -- different failures with different fixes.
     expect(comment?.body).toContain(STUB_REPLY_MARKER);
     expect(comment?.body).not.toMatch(/went silent for/);
   });
@@ -149,30 +140,20 @@ describe("resilience: infrastructure moving under an in-flight agent turn", () =
     expect(comment?.body).not.toMatch(/went silent for/);
 
     // Deliberately NOT asserted here: that THIS comment carries
-    // STUB_REPLY_MARKER. The invocation record the gateway polls lives in an
-    // in-process Map (server.ts), so the interrupted turn itself still cannot
-    // produce the reply however cleanly NATS was handled. What recovers it is
-    // the NEXT turn re-attaching -- see the resumability spec below, which
-    // asserts exactly that.
+    // STUB_REPLY_MARKER. Whether the interrupted turn itself still relays the
+    // reply depends on the facade's in-flight request, which the rollout cut.
+    // What is guaranteed to recover it is the NEXT turn on the same session --
+    // see the resumability spec below, which asserts exactly that.
     expect(comment).toBeDefined();
 
     // The run SURVIVED the roll: same run, not Failed. That is what makes the old
     // error message a lie rather than a report -- the thing it claimed had timed
     // out was in fact alive and holding an answer.
     //
-    // It is deliberately NOT asserted to be `Succeeded`, and that is not a
-    // weakening -- it is the assertion this test used to make, before
-    // docs/adr/0033 made it unreachable. The agent now HOLDS its concluding
-    // message until someone acks it, re-offering every 10s and giving up only
-    // after `REPLY_ACK_TIMEOUT_MS` (10 minutes, framework/agent-runtime/runtime.ts).
-    // Nothing acks here: this test rolls the orchestrator and never re-triggers,
-    // so the new pod has no reason to re-attach. The run therefore stays Running
-    // for ten minutes by design -- twice this test's whole budget, and past
-    // vitest's per-test timeout. Waiting for `Succeeded` could only ever fail.
-    //
-    // The half this drops is not lost: the very next spec re-triggers the same
-    // issue, and asserts the run reaches `Succeeded` precisely BECAUSE the
-    // re-attach acked it.
+    // It is deliberately NOT asserted to be `Succeeded` here: this test never
+    // re-triggers, and whether the run has concluded by now depends on pacing
+    // and on how long the rollout took, not on what is under test. The very
+    // next spec re-triggers the same issue and asserts `Succeeded`.
     const [survivor] = await agentRunsSince(startedAt);
     expect(survivor?.name).toBe(created.name);
     expect(survivor?.phase).not.toBe("Failed");
@@ -181,23 +162,22 @@ describe("resilience: infrastructure moving under an in-flight agent turn", () =
   /**
    * The other half: a rollout costs the interrupted turn, but not the ANSWER.
    *
-   * The agent holds its concluding message until someone acks it (the protocol's
-   * `reply_ack`), and the orchestrator wrote a resume anchor onto the
-   * conversation before it started waiting, so a second trigger on the same
-   * issue re-attaches to the SAME run and collects the reply it was holding.
+   * The agent's run belongs to the conversation workflow, not to the
+   * orchestrator process that started the turn, so a second trigger on the same
+   * issue reaches the SAME conversation and collects the reply of the SAME run.
    *
    * This is the assertion the spec above deliberately withholds. It only means
-   * anything end-to-end: the hold lives in the agent's pod, the anchor in Redis,
-   * the re-attach in the orchestrator, and the session identity in the gateway's
+   * anything end-to-end: the reply comes from the agent's pod, the session
+   * state lives in the conversation workflow (docs/adr/0064), the orchestrator
+   * is the process that was rolled, and the session identity is the gateway's
    * issue-derived `session_id`.
    */
   it("recovers the reply on a follow-up turn after a rollout, without launching a second run", async () => {
-    // `replyAckRetryMs` is turned down from the production 10s because this is the
-    // one spec whose assertion depends on WHEN the held reply is re-offered. The
-    // recovery has to complete inside the gateway's own poll budget: the
-    // re-attaching turn only sees the reply on the agent's next re-offer, and if
-    // that lands after the gateway gives up, the gateway posts a failure and the
-    // answer never arrives -- so waiting longer here cannot help.
+    // `replyAckRetryMs` is turned down from the production 10s because this
+    // spec's assertion depends on WHEN an undelivered reply is re-offered. The
+    // recovery has to complete inside the gateway's own poll budget, and if a
+    // re-offer lands after the gateway gives up, the gateway posts a failure and
+    // the answer never arrives -- so waiting longer here cannot help.
     //
     // It passed at 10s when this file ran alone and failed inside the full suite,
     // which is the signature of a budget with no headroom rather than of a broken
@@ -211,8 +191,8 @@ describe("resilience: infrastructure moving under an in-flight agent turn", () =
     console.log(`  [resilience] rolling the orchestrator while ${created.name} is in flight`);
     await rollOrchestrator();
 
-    // Second trigger on the SAME issue -> same session_id -> the orchestrator
-    // finds the anchor and re-attaches instead of starting over.
+    // Second trigger on the SAME issue -> same session_id -> the same
+    // conversation workflow, which already has the run, instead of a new one.
     await turns.trigger({ onIssue: issueNumber });
 
     const comment = await waitFor(
@@ -231,16 +211,15 @@ describe("resilience: infrastructure moving under an in-flight agent turn", () =
     );
     expect(comment).toBeDefined();
 
-    // The point of re-attaching rather than re-delegating: the original run
+    // The point of reusing the run rather than re-delegating: the original run
     // produced the answer, so a second AgentRun would mean the work was done
     // twice (and on a real coding agent, a second branch and a second PR).
     const runs = await agentRunsSince(startedAt);
     expect(runs).toHaveLength(1);
     expect(runs[0]?.name).toBe(created.name);
 
-    // Collecting the reply acks it, which releases the agent's hold and lets the
-    // Job finish -- so the run reaching terminal is itself evidence the ack
-    // arrived rather than the hold having simply timed out.
+    // The run reaching `Succeeded` is evidence its reply was delivered rather
+    // than its hold having simply timed out.
     const run = await turns.runTerminal(startedAt);
     expect(run.phase).toBe("Succeeded");
   });
