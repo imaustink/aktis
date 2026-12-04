@@ -32,9 +32,9 @@ export interface AgentSession {
   readonly telemetry?: Readonly<AgentTelemetry>;
   /** Fires when the orchestrator sends `cancel` (user abandoned, timeout, etc.). */
   readonly signal: AbortSignal;
-  /** Emit incremental progress narration (surfaced to the user as streaming deltas). */
+  /** Emit incremental progress narration (surfaced to the user as streaming deltas). Never rejects: a message that cannot be delivered is logged and dropped. */
   progress(message: string, opts?: { stage?: string; pct?: number }): Promise<void>;
-  /** Emit a non-fatal warning. */
+  /** Emit a non-fatal warning. Never rejects, like {@link progress}. */
   warn(message: string): Promise<void>;
   /**
    * Ask the user a question and resolve with their answer. On the wire this is
@@ -159,6 +159,19 @@ export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}
       seq: seq++,
       ts: new Date().toISOString(),
     } as AgentUpMessage);
+
+  /**
+   * Publishes narration (`progress`/`warning`), which nothing waits on. It
+   * never rejects: agents fire and forget it (`void session.progress(...)`),
+   * and a rejection there would be unhandled and kill the process. A lost
+   * progress line costs the user a status update, not the run.
+   */
+  const publishNarration = (msg: WithoutEnvelope<AgentUpMessage>): Promise<void> =>
+    publishUp(msg).catch((err: unknown) => {
+      console.error(
+        `[agent-runtime] failed to publish ${msg.type}, dropping it: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
 
   const abort = new AbortController();
   let pendingAsk:
@@ -329,8 +342,8 @@ export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}
     ...(config.outcome ? { outcome: config.outcome } : {}),
     ...(config.telemetry ? { telemetry: Object.freeze({ ...config.telemetry }) } : {}),
     signal: abort.signal,
-    progress: (message, o) => publishUp({ type: "progress", message, stage: o?.stage, pct: o?.pct }),
-    warn: (message) => publishUp({ type: "warning", message }),
+    progress: (message, o) => publishNarration({ type: "progress", message, stage: o?.stage, pct: o?.pct }),
+    warn: (message) => publishNarration({ type: "warning", message }),
     ask: (question) =>
       new Promise<string>((resolve, reject) => {
         if (abort.signal.aborted) {
@@ -353,7 +366,12 @@ export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}
         }
         const callId = randomUUID();
         pendingToolCalls.set(callId, { resolve, reject });
-        void publishUp({ type: "tool_call", callId, tool, input });
+        // The call was never delivered, so no tool_result will come: fail it
+        // here (unless a cancel already settled it).
+        publishUp({ type: "tool_call", callId, tool, input }).catch((err: unknown) => {
+          if (!pendingToolCalls.delete(callId)) return;
+          reject(err instanceof Error ? err : new Error(String(err)));
+        });
       }),
   };
 

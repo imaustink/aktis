@@ -414,3 +414,48 @@ describe("reply-ack configuration", () => {
     expect(ch.closed).toBe(true);
   });
 });
+
+describe("runAgent with a channel whose publishUp rejects", () => {
+  /** Accepts `ready` and concluding messages; rejects every other up-message. */
+  class RejectingChannel extends FakeChannel {
+    override publishUp(msg: AgentUpMessage): Promise<void> {
+      if (msg.type === "ready" || msg.type === "reply" || msg.type === "failed") return super.publishUp(msg);
+      this.up.push(msg);
+      return Promise.reject(new Error(`gateway refused ${msg.type}`));
+    }
+  }
+
+  it("resolves progress and warn, rejects callTool, and leaves no rejection unhandled", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => void unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const ch = new RejectingChannel();
+      let toolErr: unknown;
+      await runAgent(
+        async (s) => {
+          // Fire-and-forget, the way agents narrate.
+          void s.progress("working");
+          void s.warn("careful");
+          await s.progress("awaited");
+          await s.warn("awaited");
+          toolErr = await s.callTool("search", { q: "x" }).then(
+            () => undefined,
+            (err: unknown) => err,
+          );
+          return "done";
+        },
+        { channel: ch, config },
+      );
+      // Let any stray rejection surface before checking.
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(toolErr).toBeInstanceOf(Error);
+      expect((toolErr as Error).message).toBe("gateway refused tool_call");
+      expect(ch.types()).toEqual(["ready", "progress", "warning", "progress", "warning", "tool_call", "reply"]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+});
