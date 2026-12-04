@@ -62,11 +62,8 @@ func TestRenderNeutralizesInjection(t *testing.T) {
 				case "error":
 					turn.Status, turn.Error = TurnFailed, p
 				}
-				page := Render(entryWith(turn), RenderOptions{})
+				page := Render(entryWith(turn))
 				assertNoInjectedMarkup(t, page)
-
-				live := Render(entryWith(turn), RenderOptions{Live: true})
-				assertNoInjectedMarkup(t, live)
 			}
 		})
 	}
@@ -127,14 +124,14 @@ func TestRenderEscapesHeaderFields(t *testing.T) {
 	e := entryWith()
 	e.Owner = `<script>alert(1)</script>`
 	e.Repo = `"><img src=x onerror=alert(1)>`
-	page := Render(e, RenderOptions{})
+	page := Render(e)
 	assertNoInjectedMarkup(t, page)
 	assert.Contains(t, page, "<title>&lt;script&gt;alert(1)&lt;/script&gt;/&quot;&gt;&lt;img src=x onerror=alert(1)&gt; #42 -- agent session</title>")
 }
 
 func TestRenderPage(t *testing.T) {
 	t.Run("empty history", func(t *testing.T) {
-		page := Render(entryWith(), RenderOptions{})
+		page := Render(entryWith())
 		assert.Contains(t, page, "<p>No turns yet.</p>")
 		assert.NotContains(t, page, `http-equiv="refresh"`)
 		assert.Contains(t, page, `<a href="https://github.com/acme/widgets/issues/42">View issue on GitHub</a>`)
@@ -145,7 +142,7 @@ func TestRenderPage(t *testing.T) {
 	})
 
 	t.Run("pending turn meta-refreshes and shows no response", func(t *testing.T) {
-		page := Render(entryWith(Turn{Request: "do it", Status: TurnPending}), RenderOptions{})
+		page := Render(entryWith(Turn{Request: "do it", Status: TurnPending}))
 		assert.Contains(t, page, `<meta http-equiv="refresh" content="5">`)
 		assert.Contains(t, page, `<p class="status status-pending">working…</p>`)
 		assert.Contains(t, page, `<div class="request"><p>do it</p>`+"\n</div>")
@@ -158,7 +155,7 @@ func TestRenderPage(t *testing.T) {
 			Turn{Request: "a", Status: TurnSucceeded, Result: "**yes**"},
 			Turn{Request: "b", Status: TurnFailed, Error: "it broke"},
 			Turn{Request: "c", Status: TurnSucceeded},
-		), RenderOptions{})
+		))
 		assert.Contains(t, page, `<div class="response"><p><strong>yes</strong></p>`+"\n</div>")
 		assert.Contains(t, page, `<p class="status status-failed">failed</p>`)
 		assert.Contains(t, page, `<div class="response"><p>it broke</p>`)
@@ -167,13 +164,4 @@ func TestRenderPage(t *testing.T) {
 		assert.NotContains(t, page, `http-equiv="refresh"`)
 	})
 
-	t.Run("live view streams instead of refreshing", func(t *testing.T) {
-		page := Render(entryWith(Turn{Request: "do it", Status: TurnPending}), RenderOptions{Live: true})
-		assert.NotContains(t, page, `http-equiv="refresh"`)
-		assert.Contains(t, page, `<span class="live-badge">LIVE</span>`)
-		assert.Contains(t, page, `new EventSource("/sessions/tok_123/live-events");`)
-		assert.Contains(t, page, `log.textContent += e.data + "\n";`)
-		assert.Contains(t, page, `<form method="post" action="/sessions/tok_123/live-prompt">`)
-		assertNoInjectedMarkup(t, page)
-	})
 }

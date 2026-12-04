@@ -344,23 +344,6 @@ func run() error {
 		}
 	}
 
-	// The Redis-backed store survives a pod restart (the link is posted into
-	// a GitHub comment and may be revisited days later); in-memory otherwise.
-	var sessionPages sessionpage.Store
-	var sessionRedis *sessionpage.RedisStore
-	if f.sessionPage {
-		if url := cfg.EffectiveSessionPageRedisURL(); url != "" {
-			if sessionRedis, err = sessionpage.NewRedisStoreFromURL(url); err != nil {
-				return fmt.Errorf("session page store: %w", err)
-			}
-			sessionPages = sessionRedis
-			log.Printf("Session pages enabled at %s (Redis: %s)", cfg.PublicURL, url)
-		} else {
-			sessionPages = sessionpage.NewMemoryStore()
-			log.Printf("Session pages enabled at %s (in-memory)", cfg.PublicURL)
-		}
-	}
-
 	// EventSources (ADR 0048): the event routes exist only for sources this
 	// gateway can see. A failed initial list is fatal: starting with an
 	// empty table would 404 real deliveries until the first relist.
@@ -481,9 +464,13 @@ func run() error {
 		opts.IdentityLinkToken = cfg.IdentityLinkToken
 	}
 	opts.IdentityLinkAuthCodeLinkers = authCodeLinkers
-	if sessionPages != nil {
-		opts.SessionPages = sessionPages
+	if f.sessionPage {
+		// One workflow per page on this gateway's own task queue
+		// (docs/adr/0064 §2): pages survive restarts and are shared by
+		// every replica.
+		opts.SessionPages = &sessionpage.TemporalStore{Client: temporalClient, TaskQueue: cfg.TemporalTaskQueue}
 		opts.PublicBaseURL = cfg.PublicURL
+		log.Printf("Session pages enabled at %s (Temporal)", cfg.PublicURL)
 	}
 	opts.Runs = temporalRuns
 	opts.ResumeWait = cfg.ResumeWait
@@ -609,9 +596,6 @@ func run() error {
 	if stopWorker != nil {
 		close(stopWorker)
 		<-workerDone
-	}
-	if sessionRedis != nil {
-		_ = sessionRedis.Close()
 	}
 	return runErr
 }

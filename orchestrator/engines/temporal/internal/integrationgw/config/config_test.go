@@ -123,12 +123,6 @@ func TestPrivateKeyIsNormalized(t *testing.T) {
 	assert.Equal(t, "-----BEGIN KEY-----\nabc\n-----END KEY-----", c.GitHubAppPrivateKey)
 }
 
-func TestSessionPageRedisFallback(t *testing.T) {
-	assert.Equal(t, "", load(nil).EffectiveSessionPageRedisURL())
-	assert.Equal(t, "redis://a", load(map[string]string{"AGENT_REDIS_URL": "redis://a"}).EffectiveSessionPageRedisURL())
-	assert.Equal(t, "redis://b", load(map[string]string{"AGENT_REDIS_URL": "redis://a", "SESSION_PAGE_REDIS_URL": "redis://b"}).EffectiveSessionPageRedisURL())
-}
-
 func TestOrchestratorAuth(t *testing.T) {
 	oidc := map[string]string{
 		"GATEWAY_ORCHESTRATOR_OIDC_TOKEN_ENDPOINT": "https://idp/token",

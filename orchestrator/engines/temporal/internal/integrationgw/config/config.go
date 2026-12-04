@@ -114,10 +114,6 @@ type Config struct {
 	// CredentialNamespace holds the credential Secrets (docs/adr/0034):
 	// GATEWAY_CREDENTIAL_NAMESPACE, else POD_NAMESPACE, else "default".
 	CredentialNamespace string
-	// RedisURL (AGENT_REDIS_URL) backs only cache-shaped state now. It used
-	// to back credentials, and a Redis restart (persistence disabled, on an
-	// emptyDir) deleted every link in the cluster -- those live in Secrets now.
-	RedisURL string
 	// DeviceFlowScope is the OAuth scope requested by a device-flow link.
 	DeviceFlowScope string
 	// Only required when the authcode identity-link flow is used.
@@ -128,9 +124,6 @@ type Config struct {
 	// PublicURL is where this gateway is reachable, used to build session-page
 	// links (issue #81). Empty disables the session-page feature entirely.
 	PublicURL string
-	// SessionPageRedisURL backs the session-page store; falls back to RedisURL,
-	// then to an in-memory store.
-	SessionPageRedisURL string
 
 	// ClaudeAuthEnabled opts in to the per-user Claude setup-token flow
 	// (docs/adr/0027); only exactly "true" enables it, since it also needs
@@ -269,13 +262,11 @@ func FromEnv(getenv func(string) string) Config {
 		IdentityLinkEncryptionKey:       getenv("IDENTITY_LINK_ENCRYPTION_KEY"),
 		IdentityLinkToken:               getenv("GATEWAY_IDENTITY_LINK_TOKEN"),
 		CredentialNamespace:             orDefault("GATEWAY_CREDENTIAL_NAMESPACE", orDefault("POD_NAMESPACE", "default")),
-		RedisURL:                        getenv("AGENT_REDIS_URL"),
 		DeviceFlowScope:                 orDefault("GITHUB_DEVICE_FLOW_SCOPE", "repo"),
 		GitHubAppClientSecret:           getenv("GITHUB_APP_CLIENT_SECRET"),
 		IdentityLinkStateSecret:         getenv("IDENTITY_LINK_STATE_SECRET"),
 		GitHubOAuthRedirectURI:          getenv("GITHUB_OAUTH_REDIRECT_URI"),
 		PublicURL:                       getenv("GATEWAY_PUBLIC_URL"),
-		SessionPageRedisURL:             getenv("SESSION_PAGE_REDIS_URL"),
 		ClaudeAuthEnabled:               getenv("GATEWAY_CLAUDE_AUTH_ENABLED") == "true",
 		ConnectionsOIDCIssuer:           getenv("GATEWAY_CONNECTIONS_OIDC_ISSUER"),
 		ConnectionsOIDCClientID:         getenv("GATEWAY_CONNECTIONS_OIDC_CLIENT_ID"),
@@ -321,13 +312,4 @@ func (c Config) OrchestratorAuth() (oidc bool, err error) {
 		return false, errors.New("GATEWAY_ORCHESTRATOR_TOKEN is required (or the four GATEWAY_ORCHESTRATOR_OIDC_* fields, for automatic token refresh)")
 	}
 	return false, nil
-}
-
-// EffectiveSessionPageRedisURL is SessionPageRedisURL, falling back to
-// RedisURL; empty means use an in-memory store.
-func (c Config) EffectiveSessionPageRedisURL() string {
-	if c.SessionPageRedisURL != "" {
-		return c.SessionPageRedisURL
-	}
-	return c.RedisURL
 }
