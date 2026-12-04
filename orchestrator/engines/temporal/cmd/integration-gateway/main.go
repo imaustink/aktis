@@ -91,8 +91,7 @@ func plan(cfg config.Config, getenv func(string) string) (features, error) {
 
 	// Identity-link (docs/adr/0022) is opt-in, so it must never be
 	// unconditionally required -- only a PARTIAL configuration fails.
-	// AGENT_REDIS_URL is deliberately not among these: linked credentials
-	// live in Kubernetes Secrets (docs/adr/0034).
+	// Linked credentials live in Kubernetes Secrets (docs/adr/0034).
 	if f.identityLink, err = identityLinkEnabled(cfg); err != nil {
 		return f, err
 	}

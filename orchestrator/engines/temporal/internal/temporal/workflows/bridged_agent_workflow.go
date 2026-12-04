@@ -63,9 +63,8 @@ const (
 
 	// defaultBridgedIdleTimeout is BridgedIdleTimeout's value until overridden.
 	// Matches agent-orchestrator's own AGENT_IDLE_TIMEOUT_SECONDS default
-	// (config.ts) — the two engines must agree, since a bridged agent's Job
-	// speaks the identical NATS protocol regardless of which is driving the
-	// episode.
+	// — the two must agree, since a bridged agent's Job speaks the same
+	// protocol regardless of which is driving the episode.
 	defaultBridgedIdleTimeout = 10 * time.Minute
 
 	// bridgedReattachInterval and bridgedMaxReattachInterval apply only to a

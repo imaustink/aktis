@@ -172,8 +172,8 @@ const StepToolAnnotation = "durable-agents.dev/step-tool"
 
 // BridgedAnnotation on an Agent CR marks it as an UNMODIFIED upstream pod
 // agent: launched as an ordinary AgentRun and driven over the existing
-// bidirectional NATS protocol, with a workflow holding the durable half of the
-// conversation.
+// bidirectional agent protocol (over HTTP to the engine gateway, docs/adr/0064
+// §3), with a workflow holding the durable half of the conversation.
 //
 // This is how claude-code-swe-agent and opencode-swe-agent run here without
 // being rewritten. Their images, their protocol, their CR — only the thing
@@ -236,7 +236,7 @@ type AgentDescriptor struct {
 	StepToolRef string `json:"stepToolRef,omitempty"`
 
 	// Bridged (from BridgedAnnotation) runs this agent as an unmodified
-	// upstream AgentRun over the NATS protocol. Mutually exclusive with
+	// upstream AgentRun over the agent protocol. Mutually exclusive with
 	// StepToolRef; if both are set, StepToolRef wins, because a step tool is a
 	// concrete statement about how the image behaves while Bridged is a
 	// statement about which transport to use.
