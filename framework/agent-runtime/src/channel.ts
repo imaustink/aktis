@@ -32,7 +32,7 @@ export interface HttpChannelOptions {
   /** Back-off ceiling for failed polls and up retries (default 10 s). */
   maxBackoffMs?: number;
   /**
-   * How long one up-message is retried through transient failures (a
+   * How long, from when it is published, one up-message is retried through transient failures (a
    * network error, 429 or 5xx -- a gateway pod rolling) before
    * {@link HttpChannel.publishUp} gives up and throws (default 120 s).
    * Retrying is safe: the workflow acts on each seq once.
@@ -137,10 +137,14 @@ export class HttpChannel implements AgentChannel {
    * Sends `msg` once every message published before it has had its final
    * answer (2xx, 410, a rejection or an exhausted retry budget). The returned
    * promise settles for this message alone; one message failing does not
-   * hold back or fail the ones queued behind it.
+   * hold back or fail the ones queued behind it. The retry budget counts
+   * from here, not from when the message reaches the head of the queue, so
+   * a backlog built up during an outage drains in one budget rather than
+   * one budget per message.
    */
   publishUp(msg: AgentUpMessage): Promise<void> {
-    const sent = this.upQueue.then(() => this.sendUp(msg));
+    const deadline = Date.now() + this.upRetryBudgetMs;
+    const sent = this.upQueue.then(() => this.sendUp(msg, deadline));
     this.upQueue = sent.then(
       () => undefined,
       () => undefined,
@@ -148,10 +152,9 @@ export class HttpChannel implements AgentChannel {
     return sent;
   }
 
-  private async sendUp(msg: AgentUpMessage): Promise<void> {
+  private async sendUp(msg: AgentUpMessage, deadline: number): Promise<void> {
     if (this.cancelled) return; // the run is over; nobody is listening
     const body = JSON.stringify(msg);
-    const deadline = Date.now() + this.upRetryBudgetMs;
     let backoff = this.minBackoffMs;
     let res: Response;
     for (;;) {

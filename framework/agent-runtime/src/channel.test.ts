@@ -182,6 +182,18 @@ describe("HttpChannel", () => {
     expect(gw.ups().map((m) => m.seq)).toEqual([1, 2]);
   });
 
+  it("counts the retry budget from publish, so a backlog from an outage fails in one budget, not one per message", async () => {
+    const ch = await open({ upRetryBudgetMs: 100 });
+    gw.up = () => 503;
+    const started = Date.now();
+    const results = await Promise.allSettled([1, 2, 3, 4].map((seq) => ch.publishUp(up(seq, { type: "progress", message: `p${seq}` }))));
+    expect(results.every((r) => r.status === "rejected")).toBe(true);
+    // Four per-message budgets would take 400 ms or more.
+    expect(Date.now() - started).toBeLessThan(300);
+    // Every message was still tried at least once, in order.
+    expect([...new Set(gw.ups().map((m) => m.seq))]).toEqual([1, 2, 3, 4]);
+  });
+
   it("treats a 410 on /up as cancel", async () => {
     const ch = await open();
     const got: AgentDownMessage[] = [];
