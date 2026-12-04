@@ -56,9 +56,7 @@ const awsProfiles = parseAwsProfiles(toolConfig.awsProfiles);
 
 /**
  * Agent entry point. Uses the plain `runAgent()` contract (one goal in, one
- * reply out, then exit) -- unlike opencode-swe-agent (ADR 0026), there is no
- * long-lived local server for this agent to keep resident and tunnel: each
- * AgentRun is a single `claude -p` invocation. Multi-turn continuity across
+ * reply out, then exit): each AgentRun is a single `claude -p` invocation. Multi-turn continuity across
  * separate AgentRuns comes entirely from re-cloning the repo/branch and
  * re-framing the task with the saved PR context (see marker.ts/claude.ts).
  */

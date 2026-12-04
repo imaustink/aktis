@@ -10,8 +10,7 @@ import { clip } from "./security/redact.js";
  * get the completed assistant reply" endpoint, and a `GET /event` SSE stream
  * of everything happening across all sessions. Binding to `127.0.0.1` keeps
  * it unreachable from outside the Pod's own network namespace -- the only
- * way in or out is this module's own HTTP calls, and (for a live viewer) the
- * NATS-forwarded `opencode_request`/`opencode_event` messages in index.ts.
+ * way in or out is this module's own HTTP calls.
  */
 
 /** Basic-auth credentials protecting the local opencode server (see {@link startOpencodeServer}). */
@@ -141,35 +140,11 @@ export async function sendMessage(
   return { finalMessage, failed: false, failureDetail: null };
 }
 
-/** Generic forwarder for a proxied `opencode_request` (issue #81 follow-up, ADR 0026). */
-export async function forwardRequest(
-  baseUrl: string,
-  req: { method: string; path: string; body?: unknown },
-  auth: OpencodeAuth,
-): Promise<{ status: number; body: unknown }> {
-  const res = await fetch(`${baseUrl}${req.path}`, {
-    method: req.method,
-    headers: { authorization: authHeader(auth), ...(req.body !== undefined ? { "content-type": "application/json" } : {}) },
-    body: req.body !== undefined ? JSON.stringify(req.body) : undefined,
-  });
-  const text = await res.text();
-  let body: unknown = undefined;
-  if (text) {
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = text;
-    }
-  }
-  return { status: res.status, body };
-}
-
 /**
  * Subscribes to `GET /event` (SSE) and invokes `onEvent` for each parsed
  * event, forever, until `signal` aborts. Best-effort: a stream error just
- * stops forwarding (the live view goes stale) rather than crashing the agent
- * -- this is purely for a live viewer's benefit, never load-bearing for the
- * ordinary reply/prompt contract.
+ * stops the narration rather than crashing the agent -- never load-bearing
+ * for the reply.
  */
 export async function subscribeEvents(baseUrl: string, auth: OpencodeAuth, onEvent: (event: unknown) => void, signal: AbortSignal): Promise<void> {
   try {

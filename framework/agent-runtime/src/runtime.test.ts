@@ -4,9 +4,7 @@ import type { AgentChannel } from "./channel.js";
 import { AgentFailure, runAgent, ToolCallError, type AgentRuntimeConfig } from "./index.js";
 
 const config: AgentRuntimeConfig = {
-  natsUrl: "nats://test",
   runId: "run-1",
-  subjectPrefix: "agent",
   goal: "do the thing",
   readOnly: false,
   params: {},
@@ -286,10 +284,10 @@ describe("runAgent", () => {
   });
 
   /**
-   * The agent's half of surviving an orchestrator that vanishes mid-turn. Core
-   * NATS drops a message published with no live subscriber, so the concluding
-   * message is held and re-offered until acked -- that hold is what a
-   * replacement orchestrator re-attaches to and collects.
+   * The agent's half of surviving a gateway or engine that is briefly
+   * unreachable mid-turn: the concluding message is held and re-offered until
+   * acked (over HTTP, until the gateway answers 2xx), so a transient failure
+   * does not lose the run's answer.
    */
   describe("holding a concluding message until it is acked", () => {
     it("re-offers the same reply, seq unchanged, until an ack arrives", async () => {

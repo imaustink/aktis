@@ -4,15 +4,18 @@
  */
 export interface AgentRuntimeConfig {
   /**
-   * NATS server URL (AGENT_NATS_URL). Only {@link NatsChannel} uses it:
-   * `loadConfig` still requires it, since a launched agent always talks NATS,
-   * but an agent run on an injected channel (e.g. in-process) needs none.
+   * The run's callback URL (RECIPE_CALLBACK_URL,
+   * `<base>/callback/<workflowId>/<runId>`), which is also its channel to the
+   * engine gateway (docs/adr/0064 §3). Only `HttpChannel` uses it:
+   * `loadConfig` requires it, since a launched agent always talks to the
+   * gateway, but an agent run on an injected channel (e.g. in-process) needs
+   * none.
    */
-  natsUrl?: string;
-  /** This run's id = the AgentRun name (AGENT_RUN_ID); keys the up/down subjects. */
+  callbackUrl?: string;
+  /** HMAC secret signing every channel request (RECIPE_CALLBACK_SECRET). Required with `callbackUrl`. */
+  callbackSecret?: string;
+  /** This run's id = the AgentRun name (AGENT_RUN_ID). */
   runId: string;
-  /** Subject prefix for agentSubjects (AGENT_NATS_SUBJECT_PREFIX, default "agent"). */
-  subjectPrefix: string;
   /** The initial goal for this run (AGENT_GOAL, or argv[2] as a fallback). */
   goal: string;
   /**
@@ -79,12 +82,14 @@ export class AgentConfigError extends Error {}
  * running with an empty goal.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv): AgentRuntimeConfig {
-  const natsUrl = env.AGENT_NATS_URL;
+  const callbackUrl = env.RECIPE_CALLBACK_URL;
+  const callbackSecret = env.RECIPE_CALLBACK_SECRET;
   const runId = env.AGENT_RUN_ID;
   const goal = env.AGENT_GOAL ?? argv[2];
 
   const missing: string[] = [];
-  if (!natsUrl) missing.push("AGENT_NATS_URL");
+  if (!callbackUrl) missing.push("RECIPE_CALLBACK_URL");
+  if (!callbackSecret) missing.push("RECIPE_CALLBACK_SECRET");
   if (!runId) missing.push("AGENT_RUN_ID");
   if (!goal) missing.push("AGENT_GOAL (or argv[2])");
   if (missing.length > 0) {
@@ -92,9 +97,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, argv: string[] 
   }
 
   return {
-    natsUrl: natsUrl!,
+    callbackUrl: callbackUrl!,
+    callbackSecret: callbackSecret!,
     runId: runId!,
-    subjectPrefix: env.AGENT_NATS_SUBJECT_PREFIX ?? "agent",
     goal: goal!,
     readOnly: env.AGENT_READ_ONLY === "true",
     params: parseParams(env.AGENT_PARAMS),

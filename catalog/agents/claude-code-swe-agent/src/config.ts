@@ -3,7 +3,7 @@ import { normalizePem } from "@aktis/github-app-auth";
 
 /**
  * Tool-specific configuration for the claude-code-swe-agent. The generic
- * agent runtime config (NATS connection, run id, goal) is handled by
+ * agent runtime config (gateway callback, run id, goal) is handled by
  * `@aktis/agent-runtime`'s `loadConfig()` and injected by the Go
  * core-controller into the Job's environment. This only covers the
  * tool-specific settings that are fixed via the Agent CR's `env`/`secretEnv`.

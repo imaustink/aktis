@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "E2E-only Agent that speaks the real NATS agent protocol and returns a canned reply, so the whole webhook -> triage -> AgentRun -> reply chain can be asserted hermetically without a model credential. Never deployed outside the e2e overlay.",
+  "description": "E2E-only Agent that speaks the real agent protocol and returns a canned reply, so the whole webhook -> triage -> AgentRun -> reply chain can be asserted hermetically without a model credential. Never deployed outside the e2e overlay.",
   "engines": {
     "node": ">=22"
   },

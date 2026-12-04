@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AgentDownMessage, AgentUpMessage } from "@aktis/messaging";
 import { AgentConfigError, loadConfig, type AgentRuntimeConfig, type AgentTelemetry } from "./config.js";
-import { NatsChannel, type AgentChannel } from "./channel.js";
+import { HttpChannel, type AgentChannel } from "./channel.js";
 
 /**
  * The live session handed to an agent implementation. One session spans one
@@ -102,7 +102,7 @@ export interface AgentReply {
 export type AgentHandler = (session: AgentSession) => Promise<AgentReply | string>;
 
 export interface RunAgentOptions {
-  /** Inject a channel (tests); default connects to NATS from config. */
+  /** Inject a channel (tests); default is an {@link HttpChannel} to the gateway, from config. */
   channel?: AgentChannel;
   /** Inject config (tests); default reads the environment. */
   config?: AgentRuntimeConfig;
@@ -126,16 +126,15 @@ type WithoutEnvelope<T> = T extends unknown ? Omit<T, "agent_run_id" | "seq" | "
  * offering it before giving up and exiting.
  *
  * This is the agent's half of `reply_ack` (see the protocol's doc comment):
- * core NATS drops anything published while the orchestrator has no live
- * subscription, and the concluding message is the only one whose loss turns a
- * successful run into a failed-looking turn. The Job pod outlives an
- * orchestrator rollout, so simply holding the answer and re-offering it lets a
- * replacement orchestrator reattach and collect it.
+ * the concluding message is the only one whose loss turns a successful run
+ * into a failed-looking turn. Over HTTP (docs/adr/0064 §3) the ack is the
+ * gateway's 2xx, sent once Temporal has the signal, which {@link HttpChannel}
+ * delivers as `reply_ack`; so the hold is a delivery retry that rides out a
+ * gateway rollout or a brief Temporal outage.
  *
- * 10 minutes because the gap being covered is an orchestrator pod replacement
- * (seconds) plus however long it takes something to re-drive the turn -- for a
- * chat conversation, the user's next message. Past that the answer is stale
- * enough that holding a pod open for it is the worse trade.
+ * 10 minutes because the gap being covered is a gateway/engine replacement
+ * (seconds) plus slack. Past that the answer is stale enough that holding a
+ * pod open for it is the worse trade.
  */
 const REPLY_ACK_RETRY_MS = 10_000;
 const REPLY_ACK_TIMEOUT_MS = 10 * 60 * 1000;
@@ -150,7 +149,7 @@ const REPLY_ACK_TIMEOUT_MS = 10 * 60 * 1000;
  */
 export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}): Promise<void> {
   const config = opts.config ?? loadConfig();
-  const channel = opts.channel ?? (await NatsChannel.connect(config));
+  const channel = opts.channel ?? HttpChannel.fromConfig(config);
 
   let seq = 0;
   const publishUp = (msg: WithoutEnvelope<AgentUpMessage>): Promise<void> =>

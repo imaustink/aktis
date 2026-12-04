@@ -77,10 +77,10 @@ describe("isReadOnly", () => {
 
   // Wiring guard: index.ts boots the agent at module load and can't be
   // imported in a test, so assert on its source that every guard is fed from
-  // the runtime config's readOnly and the sentinel is gone.
+  // the session's readOnly (from the runtime config) and the sentinel is gone.
   it("index.ts derives read-only from the runtime config, never the goal", () => {
     const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
-    expect(src).toContain("const readOnly = isReadOnly(runtimeConfig);");
+    expect(src).toContain("const readOnly = isReadOnly(session);");
     expect(src).toMatch(/buildOpencodeConfig\(\{\s*model: toolConfig\.model,\s*readOnly,/);
     expect(src).toContain("resolveUndelegatedToken(toolConfig, readOnly)");
     expect(src).toMatch(/resolveDelegatedToken\(toolConfig, [^,]+, readOnly,/);

@@ -1,6 +1,6 @@
 /**
- * The canned reply, kept out of index.ts so it is unit-testable without a NATS
- * connection.
+ * The canned reply, kept out of index.ts so it is unit-testable without an
+ * agent channel.
  */
 
 /**
@@ -69,7 +69,7 @@ export function runFlagsLine(run: RunFlags): string {
  * triage flow).
  *
  * Echoes the goal so the spec can prove the goal survived the whole webhook ->
- * route -> orchestrator -> AgentRun -> Job -> NATS path intact, rather than
+ * route -> orchestrator -> AgentRun -> Job -> agent channel path intact, rather than
  * only that *something* replied. Truncated because a goal can carry an entire
  * issue body and a comment is not the place to mirror it back in full. The last
  * line is {@link runFlagsLine}.

@@ -1,5 +1,5 @@
 // Wiring for the run outcome (docs/adr/0052 §2): drives the real main() in
-// index.ts with NATS, the opencode server, git and GitHub stubbed, and checks
+// index.ts with the agent channel, the opencode server, git and GitHub stubbed, and checks
 // the outcome on the final `reply` it publishes. The stubbed model runs the
 // real `aktis-verdict` off the environment the runner started `opencode
 // serve` with, so this also proves the command reaches the turn.
@@ -17,7 +17,8 @@ const state = vi.hoisted(() => ({
   /** AgentRun.spec.outcome (AGENT_OUTCOME) when set (docs/adr/0055). */
   outcome: null as string | null,
   published: [] as AgentUpMessage[],
-  onDown: undefined as undefined | ((m: AgentDownMessage) => void),
+  /** Whether the runtime closed its channel (the run is over). */
+  closed: false,
   serverEnv: {} as NodeJS.ProcessEnv,
   /** What the stubbed model runs: `aktis-verdict <args>` when set. */
   modelVerdictArgs: null as string[] | null,
@@ -44,27 +45,40 @@ const state = vi.hoisted(() => ({
   settled: [] as { outcome: { verdict?: string }; repo: string | null | undefined; turnStartedAt: number; env: NodeJS.ProcessEnv }[],
 }));
 
-vi.mock("@aktis/agent-runtime", async (orig) => ({
-  ...(await orig<typeof import("@aktis/agent-runtime")>()),
-  loadConfig: () => ({
-    runId: "run-1",
-    goal: state.goal ?? (state.readOnly ? "review PR #7" : "fix the bug"),
-    readOnly: state.readOnly,
-    ...(state.outcome ? { outcome: state.outcome } : {}),
-    params: state.params,
-  }),
-  NatsChannel: {
-    connect: async () => ({
-      publishUp: async (m: AgentUpMessage) => {
-        state.published.push(m);
-      },
-      onDown: (cb: (m: AgentDownMessage) => void) => {
-        state.onDown = cb;
-      },
-      close: async () => {},
-    }),
-  },
-}));
+// The real runAgent, with the config and an in-memory channel injected: it
+// records every up-message and acks concluding ones, as the gateway's 2xx does.
+vi.mock("@aktis/agent-runtime", async (orig) => {
+  const real = await orig<typeof import("@aktis/agent-runtime")>();
+  return {
+    ...real,
+    runAgent: (handler: Parameters<typeof real.runAgent>[0]) => {
+      let onDown: ((m: AgentDownMessage) => void) | undefined;
+      return real.runAgent(handler, {
+        config: {
+          runId: "run-1",
+          goal: state.goal ?? (state.readOnly ? "review PR #7" : "fix the bug"),
+          readOnly: state.readOnly,
+          ...(state.outcome ? { outcome: state.outcome } : {}),
+          params: state.params,
+        },
+        channel: {
+          publishUp: async (m: AgentUpMessage) => {
+            state.published.push(m);
+            if (m.type === "reply" || m.type === "failed") {
+              queueMicrotask(() => onDown?.({ type: "reply_ack", ackSeq: m.seq, agent_run_id: "run-1", seq: 0, ts: "" }));
+            }
+          },
+          onDown: (cb: (m: AgentDownMessage) => void) => {
+            onDown = cb;
+          },
+          close: async () => {
+            state.closed = true;
+          },
+        },
+      });
+    },
+  };
+});
 
 vi.mock("./config.js", async (orig) => {
   const real = await orig<typeof import("./config.js")>();
@@ -77,7 +91,6 @@ vi.mock("./config.js", async (orig) => {
       anthropicApiKey: "test-key",
       githubToken: "",
       identityMode: "agent",
-      liveIdleTimeoutMs: 60_000,
     }),
   };
 });
@@ -90,7 +103,6 @@ vi.mock("./opencode-server.js", () => ({
   createSession: async () => ({ id: "s1" }),
   subscribeEvents: () => new Promise(() => {}),
   narrateOpencodeEvent: () => undefined,
-  forwardRequest: async () => ({ status: 200, body: {} }),
   sendMessage: async (_base: string, _id: string, prompt: string) => {
     state.prompt = prompt;
     if (state.modelVerdictArgs) {
@@ -149,7 +161,7 @@ async function runMain(): Promise<Extract<AgentUpMessage, { type: "reply" }>> {
   vi.resetModules();
   await import("./index.js");
   await vi.waitFor(() => {
-    if (!state.published.some((m) => m.type === "reply" || m.type === "failed")) throw new Error("no final message yet");
+    if (!state.closed) throw new Error("the run has not finished yet");
   });
   const failed = state.published.find((m) => m.type === "failed");
   if (failed) throw new Error(`turn failed: ${JSON.stringify(failed)}`);
@@ -157,11 +169,11 @@ async function runMain(): Promise<Extract<AgentUpMessage, { type: "reply" }>> {
 }
 
 describe("index outcome wiring", () => {
-  let exitSpy: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
     state.home = mkdtempSync(join(tmpdir(), "idx-home-"));
     state.work = mkdtempSync(join(tmpdir(), "idx-work-"));
     state.published = [];
+    state.closed = false;
     state.modelVerdictArgs = null;
     state.modelCoordinateArgs = null;
     state.modelPlanArgs = null;
@@ -181,13 +193,8 @@ describe("index outcome wiring", () => {
       prUrl: "https://github.com/acme/widgets/pull/7",
       prCreatedAt: null,
     };
-    // main() exits the process when the session ends; keep the worker alive.
-    exitSpy = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
   });
-  afterEach(async () => {
-    // End the resident session so its idle timer doesn't outlive the test.
-    state.onDown?.({ type: "cancel", agent_run_id: "run-1", seq: 0, ts: "" } as AgentDownMessage);
-    await vi.waitFor(() => expect(exitSpy).toHaveBeenCalled());
+  afterEach(() => {
     vi.restoreAllMocks();
     rmSync(state.home, { recursive: true, force: true });
     rmSync(state.work, { recursive: true, force: true });

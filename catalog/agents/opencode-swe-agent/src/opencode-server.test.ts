@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createSession, forwardRequest, narrateOpencodeEvent, sendMessage, subscribeEvents } from "./opencode-server.js";
+import { createSession, narrateOpencodeEvent, sendMessage, subscribeEvents } from "./opencode-server.js";
 
 /**
  * Stands in for a real `opencode serve` process (ADR 0026) -- these tests
@@ -90,20 +90,6 @@ describe("opencode-server HTTP client", () => {
   it("reports a failed turn via info.error", async () => {
     const result = await sendMessage(baseUrl, "ses_fail", "do the thing", auth);
     expect(result).toEqual({ finalMessage: null, failed: true, failureDetail: "provider auth failed" });
-  });
-
-  it("forwards an arbitrary proxied request and returns its status/body", async () => {
-    const result = await forwardRequest(
-      baseUrl,
-      { method: "POST", path: "/session/ses_abc123/permission/req-1/reply", body: { approved: true } },
-      auth,
-    );
-    expect(result.status).toBe(204);
-    expect(lastRequest).toMatchObject({
-      method: "POST",
-      url: "/session/ses_abc123/permission/req-1/reply",
-      body: { approved: true },
-    });
   });
 
   it("streams and parses SSE events until the response ends", async () => {

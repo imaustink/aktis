@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "SDK for building sub-agents: NATS-backed bidirectional loop scaffolding (init, prompts, progress, HITL ask, graceful exit) over the @aktis/messaging agent protocol.",
+  "description": "SDK for building sub-agents: bidirectional loop scaffolding (init, prompts, progress, HITL ask, graceful exit) over the @aktis/messaging agent protocol, carried over HTTP to the engine gateway.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
@@ -12,8 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@aktis/messaging": "0.1.0",
-    "nats": "2.29.3"
+    "@aktis/messaging": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "^20.16.5",

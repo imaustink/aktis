@@ -138,7 +138,7 @@ describe("createInProcessChannel", () => {
     const { channel, peer } = createInProcessChannel();
     const done = runAgent(async (session) => session.ask("Proceed?"), {
       channel,
-      config: { runId: "local", goal: "g", subjectPrefix: "agent" },
+      config: { runId: "local", goal: "g" },
     });
     const question = await peer.next((m) => m.type === "reply" && !m.final);
     expect(question).toMatchObject({ message: "Proceed?" });
