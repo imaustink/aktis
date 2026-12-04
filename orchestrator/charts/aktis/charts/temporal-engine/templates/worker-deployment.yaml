@@ -50,6 +50,9 @@ spec:
             {{- include "temporal-engine.qdrantEnv" . | nindent 12 }}
             {{- end }}
             {{- if .Values.toolrun.enabled }}
+            # CALLBACK_BASE_URL enables both tool runs and bridged pod agents
+            # (AgentRuns, which talk to their workflow over the same callback
+            # listener, docs/adr/0064 §3).
             - name: TOOLRUN_MODE
               value: "k8s"
             - name: TOOLRUN_NAMESPACE
@@ -63,11 +66,10 @@ spec:
             - name: CALLBACK_SECRET_KEY
               value: {{ .Values.callback.secretKey | quote }}
             {{- end }}
-            {{- with .Values.nats.url }}
-            # Bridged pod agents: an unmodified AgentRun over the existing
-            # protocol (docs/pod-agents.md). Absent leaves the declarative loop
-            # and checkpoint-resume step tools.
-            - name: AGENT_NATS_URL
+            {{- with .Values.conversationIdleTimeoutSeconds }}
+            # How long an idle conversation workflow keeps its state
+            # (docs/adr/0064 §1).
+            - name: CONVERSATION_IDLE_TIMEOUT_SECONDS
               value: {{ . | quote }}
             {{- end }}
             {{- if .Values.worker.idleTimeoutSeconds }}

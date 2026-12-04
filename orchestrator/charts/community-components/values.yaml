@@ -194,7 +194,7 @@ signozQuery:
   secretKey: SIGNOZ_API_KEY
 
 # opencode-swe-agent: Agent-SDK software-engineering sub-agent (bidirectional
-# NATS, HITL) that runs the opencode CLI against Anthropic's API directly
+# HTTP channel, HITL) that runs the opencode CLI against Anthropic's API directly
 # (Claude Sonnet 5).
 #
 # Three mutually-exclusive ways to give it a GitHub credential:
@@ -703,7 +703,8 @@ skills:
 
 # stub-agent: an END-TO-END TEST DOUBLE, not a component of the catalog.
 #
-# It speaks the real NATS agent protocol and returns a canned reply without
+# It speaks the real agent protocol (over the HTTP callback channel, the same
+# as the bridged agents it stands in for) and returns a canned reply without
 # calling a model, so the e2e suite can assert the whole webhook -> triage ->
 # AgentRun -> reply -> issue-comment chain in a cluster that holds no Anthropic
 # credential. Enabled only by values-e2e.yaml; see catalog/agents/stub-agent.

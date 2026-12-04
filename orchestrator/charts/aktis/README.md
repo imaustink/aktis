@@ -6,10 +6,9 @@ independently:
 
 | Subchart (values key) | What it deploys | Default |
 | --------------------- | --------------- | ------- |
-| `agent-orchestrator` | Parent orchestrator Deployment, invoke/callback Services, RBAC; bundles an optional [Qdrant](charts/agent-orchestrator/) under `agent-orchestrator.qdrant.*` and an optional Redis session store under `agent-orchestrator.redis.*` | on |
+| `agent-orchestrator` | Parent orchestrator Deployment, invoke/callback Services, RBAC; bundles an optional [Qdrant](charts/agent-orchestrator/) under `agent-orchestrator.qdrant.*` | on |
 | `core-controller` | The Go/kubebuilder operator + the Tool/Skill/ToolRun/Agent/AgentRun/LocalTool CRDs (from its `crds/` dir) | on |
 | `openwebui` | Optional [Open WebUI](https://github.com/open-webui/open-webui) chat UI in front of the orchestrator's OpenAI-compatible facade | off |
-| `nats` | Optional NATS JetStream server for the queue-based tool-result channel | off |
 
 The Tool/Skill/Agent **catalog** (the actual custom resources tools/skills/
 agents are registered as) is a separate top-level chart —
@@ -20,7 +19,7 @@ own release on top of this one.
 
 ```
 orchestrator/charts/aktis/
-├── Chart.yaml                  # 4 dependencies (2 local file://, 2 remote: open-webui, nats)
+├── Chart.yaml                  # local file:// subcharts plus 2 remote: open-webui, langfuse
 ├── values.yaml                 # per-subchart passthrough + enable toggles
 ├── values-minikube-demo.yaml   # the local demo overrides, any local cluster (not packaged)
 ├── templates/NOTES.txt         # aggregate post-install guidance
@@ -29,7 +28,7 @@ orchestrator/charts/aktis/
     ├── core-controller/        # local subchart (ships the CRDs)
     │   └── crds/               # generated from orchestrator/controllers/core-controller, not committed (gitignored) -- see its README.md
     ├── open-webui-*.tgz        # fetched remote dependency (gitignored)
-    └── nats-*.tgz              # fetched remote dependency (gitignored)
+    └── langfuse-*.tgz          # fetched remote dependency (gitignored)
 ```
 
 ## Prerequisites
@@ -60,7 +59,7 @@ orchestrator subchart's Qdrant first, then this chart's own dependencies:
 
 ```bash
 helm dependency update orchestrator/charts/aktis/charts/agent-orchestrator   # qdrant
-helm dependency update orchestrator/charts/aktis                             # open-webui, nats
+helm dependency update orchestrator/charts/aktis                             # open-webui, langfuse
 ```
 
 > The Qdrant archive (`charts/agent-orchestrator/charts/qdrant-*.tgz`) is

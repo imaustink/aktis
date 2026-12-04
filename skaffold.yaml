@@ -283,7 +283,7 @@ profiles:
         # The e2e triage route targets this agent (see
         # orchestrator/charts/community-components/values-e2e.yaml): it declares the same
         # Claude identityProviders as claude-code-swe-agent, so the credential
-        # gate behaves identically, but replies over NATS without a model call
+        # gate behaves identically, but replies over the HTTP callback channel without a model call
         # so a run can actually reach a terminal phase in a cluster holding no
         # Anthropic credential.
         - image: stub-agent

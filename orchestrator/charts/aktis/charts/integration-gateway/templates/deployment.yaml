@@ -116,10 +116,6 @@ spec:
             {{- if .Values.sessionPage.publicBaseUrl }}
             - name: GATEWAY_PUBLIC_URL
               value: {{ .Values.sessionPage.publicBaseUrl | quote }}
-            {{- if .Values.sessionPage.redisUrl }}
-            - name: SESSION_PAGE_REDIS_URL
-              value: {{ .Values.sessionPage.redisUrl | quote }}
-            {{- end }}
             {{- end }}
             {{- if .Values.orchestratorOidc.enabled }}
             - name: GATEWAY_ORCHESTRATOR_OIDC_TOKEN_ENDPOINT
@@ -136,8 +132,6 @@ spec:
             - name: GITHUB_DEVICE_FLOW_SCOPE
               value: {{ .Values.identityLink.githubDeviceFlowScope | quote }}
             {{- end }}
-            - name: AGENT_REDIS_URL
-              value: {{ .Values.identityLink.redisUrl | quote }}
             - name: GITHUB_OAUTH_REDIRECT_URI
               value: {{ .Values.identityLink.githubOauthRedirectUri | quote }}
             {{- if .Values.identityLink.atlassianClientId }}

@@ -23,10 +23,9 @@ rules:
   - apiGroups: ["core.aktis.ai"]
     resources: ["toolruns"]
     verbs: ["create", "get"]
-  {{- if .Values.nats.url }}
   # Bridged pod agents (docs/pod-agents.md) launch the ordinary AgentRun an
-  # unmodified upstream agent expects. Only granted when the bridge is enabled.
-  # delete: a run the workflow gave up on is deleted, so a pod that starts
+  # unmodified upstream agent expects; the agent talks back over the callback
+  # listener (docs/adr/0064 §3). delete: a run the workflow gave up on is deleted, so a pod that starts
   # after its cancel went out cannot do the task unobserved.
   - apiGroups: ["core.aktis.ai"]
     resources: ["agentruns"]
@@ -37,7 +36,6 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
-  {{- end }}
   # Per-run credential Secrets (docs/adr/0030 §3, orchestrator/engines/temporal internal/authz).
   #
   # This grant is what keeps a credential out of Temporal's event history: the

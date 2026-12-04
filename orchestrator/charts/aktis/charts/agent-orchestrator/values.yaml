@@ -158,11 +158,6 @@ config:
   # Dot-path to the roles claim in the verified JWT, e.g. "roles" or
   # "realm_access.roles" (Keycloak).
   oidcRolesClaim: roles
-  # Redis URL for the session and /invoke record stores (docs/adr/0016).
-  # Ignored when redis.enabled=true below (the in-cluster Service URL is
-  # derived automatically). Leave empty for the single-replica in-memory
-  # default.
-  redisUrl: ""
 
 # integration-gateway's identity-link API. The orchestrator uses it only to
 # record each verified Open WebUI caller's email for the Connections page
@@ -372,23 +367,3 @@ qdrant:
   # simple -- enable both sides together for anything less trusted than a
   # single-tenant dev cluster.
   apiKey: false
-
-# Optional lightweight Redis instance for the session and /invoke record stores
-# (docs/adr/0016). Uses the official redis:alpine image (no Bitnami subchart)
-# so there are no external chart dependencies to fetch. Off by default --
-# the in-memory session store is used when this is disabled (single replica
-# only; a shared Redis store is the scale-out path).
-redis:
-  enabled: false
-  image:
-    tag: "7-alpine"
-    pullPolicy: IfNotPresent
-  storageClass: ""
-  storageSize: 1Gi
-  resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      cpu: 200m
-      memory: 128Mi

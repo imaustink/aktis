@@ -223,25 +223,6 @@ identityLink:
   #   - newer app: `search:read.public` (plus `.private`/`.im`/`.mpim` as needed)
   # It is sent as `user_scope`, not `scope`.
   slackScopes: ""
-  # Redis URL passed to this app as AGENT_REDIS_URL.
-  #
-  # No longer the credential store: linked credentials are Kubernetes Secrets as
-  # of docs/adr/0034, because this instance runs with persistence disabled on an
-  # emptyDir and its restart deleted every link in the cluster. What still uses it
-  # is the session-page store (see `sessionPage.redisUrl` below), which is
-  # cache-shaped and can afford that.
-  #
-  # Reuses the SAME Redis instance agent-orchestrator's conversation-session store uses
-  # (docs/adr/0016) -- integration-gateway is a sibling subchart under the
-  # same parent (orchestrator/charts/aktis), deployed into the same
-  # release/namespace, so agent-orchestrator's Redis Service
-  # ("<agent-orchestrator fullname>-redis", see
-  # charts/agent-orchestrator/templates/redis.yaml) is trivially reachable
-  # cross-subchart by in-cluster DNS. The umbrella chart pins
-  # agent-orchestrator's fullnameOverride to "agent-orchestrator", so the
-  # default below matches that pinned name -- override if you've changed
-  # that pin or point this at a different/external Redis instance entirely.
-  redisUrl: "redis://agent-orchestrator-redis:6379"
   # OAuth callback URL for the authorization-code (web) flow. MUST exactly
   # match the URL registered as this GitHub App's "Callback URL" -- GitHub
   # rejects the token exchange on any mismatch (scheme, host, path, or
@@ -262,25 +243,23 @@ identityLink:
 # without posting another GitHub comment. Off by default -- an empty
 # publicBaseUrl disables the whole feature (no link is ever posted, and the
 # page routes are never wired up).
+#
+# Each page's state (its token, the issue it replies to and its turn list) is
+# a long-lived `sessionPage` workflow on this app's Temporal worker
+# (docs/adr/0064 §2), so a posted link survives pod restarts and works from
+# any replica with no extra store to configure. A page completes after 30
+# idle days.
 sessionPage:
   # Public base URL this Service is reachable at, e.g. matching ingress.host
   # below (with scheme, no trailing slash) -- required to enable the feature.
   publicBaseUrl: ""
-  # Redis URL for session-page state, so a posted link (and its turn
-  # history) survives a pod restart. Empty by default -- an in-memory store
-  # is used instead (fine for a single-replica/dev setup, lost on restart).
-  # If identityLink.enabled=true this Release already has a Redis reachable
-  # at "redis://agent-orchestrator-redis:6379" (see that field's comment for
-  # why cross-subchart DNS just works) -- point this at the same instance to
-  # reuse it rather than standing up a second one.
-  redisUrl: ""
 
 # Per-user Claude Code OAuth `setup-token` linking (docs/adr/0027) -- lets a
 # chat user authorize claude-code-swe-agent to run as THEIR OWN Claude
 # subscription/Enterprise seat instead of a shared ANTHROPIC_API_KEY, mirroring
 # identityLink above but for the Anthropic credential. Requires
-# identityLink.enabled=true (reuses its Redis/encryption-key/bearer-token
-# config -- no separate secret) AND sessionPage.publicBaseUrl to be set (the
+# identityLink.enabled=true (reuses its encryption-key/bearer-token config
+# and its Secret-backed credential store -- no separate secret) AND sessionPage.publicBaseUrl to be set (the
 # page link handed back needs a reachable host) -- the chart fails to render
 # if this is enabled without both. Also requires the `claude` CLI to actually
 # be present in this image (see the Dockerfile) -- harmless if left disabled.

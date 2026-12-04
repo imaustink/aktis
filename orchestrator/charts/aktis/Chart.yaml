@@ -3,8 +3,8 @@ name: aktis
 description: >-
   The Aktis system chart: the parent orchestrator (RAG skill/tool
   selection + ToolRun launcher), the core-controller operator (Tool/Skill/
-  Agent/ToolRun/AgentRun/LocalTool CRDs), and optional infra (Redis session
-  store, Qdrant vector store, NATS, Open WebUI chat front-end) -- each a
+  Agent/ToolRun/AgentRun/LocalTool CRDs), and optional infra (Qdrant vector
+  store, Open WebUI chat front-end) -- each a
   subchart so they can be enabled/disabled independently while deploying as
   one release. Install the community-components chart afterward to populate
   the catalog with Tool/Skill/Agent CRs.
@@ -81,19 +81,11 @@ dependencies:
     version: "15.2.0"
     repository: https://helm.openwebui.com/
     condition: openwebui.enabled
-  # Optional NATS JetStream server: the channel between the temporal-engine
-  # and delegated agent pods (and tools' NatsSink results).
-  # Official chart: https://github.com/nats-io/k8s/tree/main/helm/charts/nats
-  - name: nats
-    version: "2.14.2"
-    repository: https://nats-io.github.io/k8s/helm/charts/
-    condition: nats.enabled
   # NOTE: optional SearXNG metasearch instance (values.yaml's `searxng` key,
   # backing community-components' web-search Tool) is deliberately NOT a
   # dependency here -- there is no maintained official SearXNG Helm chart to
   # pin to (searxng/searxng-helm-chart was archived May 2025). It's a
-  # first-party template instead: templates/searxng.yaml, same reasoning
-  # already applied to Redis (see agent-orchestrator/templates/redis.yaml).
+  # first-party template instead: templates/searxng.yaml.
   # Holds the credentials for the external systems a Connection CR names, and
   # answers the per-user authorization probes retrieval depends on (ADR 0038,
   # ADR 0040). A separate Deployment from agent-orchestrator on purpose:

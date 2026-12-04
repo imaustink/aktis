@@ -90,7 +90,6 @@ temporal-engine:
   # Common overrides live under here, e.g.:
   #   temporal: { address: temporal-frontend.temporal.svc:7233 }
   #   qdrant: { host: agent-controller-qdrant, collectionPrefix: te- }
-  #   nats: { url: nats://agent-controller-nats:4222 }
   #   attachments: { s3: { secretName: image-gen-s3 } }  # chat image uploads
 
 # ---------------------------------------------------------------------------
@@ -195,8 +194,7 @@ openwebui:
 # community-components' web-search Tool. Off by default. Hand-authored
 # templates (orchestrator/charts/aktis/templates/searxng.yaml), not a Helm
 # dependency -- there is no maintained official SearXNG Helm chart to pin to
-# (searxng/searxng-helm-chart was archived May 2025), the same reasoning
-# agent-orchestrator/templates/redis.yaml already applies to Redis.
+# (searxng/searxng-helm-chart was archived May 2025).
 #
 # ClusterIP only, never exposed via Ingress: this is meant to be called only
 # by the web-search Tool from inside the cluster. SearXNG's JSON output

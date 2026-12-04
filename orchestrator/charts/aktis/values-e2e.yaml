@@ -65,13 +65,6 @@ temporal-engine:
     # that's the same value agent-orchestrator's own tool-callback path signs
     # with.
     secretName: agent-orchestrator-secrets
-  nats:
-    # Empty by default -- `orchestrator/charts/aktis/charts/temporal-engine`'s own
-    # comment says this "disables bridged pod agents entirely, leaving the
-    # declarative loop and checkpoint-resume step tools", and the worker logs
-    # it plainly at startup ("AGENT_NATS_URL not set; bridged pod agents
-    # disabled"). The umbrella release's own NATS Service.
-    url: nats://agent-controller-nats.controller-agent.svc.cluster.local:4222
   qdrant:
     # Empty by default -- and every catalog-dependent activity (EventTrigger
     # matching, Skill/Agent/Tool retrieval, delegation) needs it: without a

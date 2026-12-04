@@ -91,20 +91,6 @@ Otherwise use config.qdrantUrl as-is (an existing/external instance).
 {{- end }}
 
 {{/*
-Redis URL: when redis.enabled, derive the in-cluster Service DNS name for the
-custom Redis Deployment + Service created by templates/redis.yaml. The Service
-is named "<fullname>-redis" (using fullnameOverride when set, so it stays
-stable regardless of release name). Otherwise use config.redisUrl as-is.
-*/}}
-{{- define "agent-orchestrator.redisUrl" -}}
-{{- if .Values.redis.enabled }}
-{{- printf "redis://%s-redis.%s.svc.cluster.local:6379" (include "agent-orchestrator.fullname" .) .Release.Namespace }}
-{{- else }}
-{{- .Values.config.redisUrl }}
-{{- end }}
-{{- end }}
-
-{{/*
 OpenTelemetry export (docs/adr/0050 §4): on when the umbrella chart's
 global.observability.enabled is, pointing at its collector. Unset, this
 process exports nothing and only forwards W3C traceparent.
