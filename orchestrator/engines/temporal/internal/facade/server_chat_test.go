@@ -386,7 +386,7 @@ func TestChatStreamingSendsHeartbeatsWhileTheTurnIsSilent(t *testing.T) {
 
 func TestChatCarriesTheChatIDHeaderAsTheSessionID(t *testing.T) {
 	engine := newFakeEngine()
-	base := serve(t, &Server{Engine: engine, Sessions: memSessions()})
+	base := serve(t, &Server{Engine: engine})
 	postChat(t, base, userMessages("extract https://example.com"), map[string]string{"x-openwebui-chat-id": "chat-42"})
 	postChat(t, base, userMessages("extract https://example.com"), nil)
 	require.Equal(t, []TurnInput{

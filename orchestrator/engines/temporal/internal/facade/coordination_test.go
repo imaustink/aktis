@@ -39,7 +39,7 @@ func TestEngineSignsATriggersOutcomeIntoTheDispatchNeverTheBody(t *testing.T) {
 
 func TestATriggersOutcomeIsForwardedOnTheTurnAndOnlyOnTriggerTurns(t *testing.T) {
 	engine := newFakeEngine()
-	base := serve(t, &Server{Engine: engine, Sessions: memSessions(), Triggers: triggerRegistry(t, coordinateTrigger())})
+	base := serve(t, &Server{Engine: engine, Triggers: triggerRegistry(t, coordinateTrigger())})
 
 	postInvoke(t, base, map[string]any{"event": reviewEvent()}, nil)
 	first := engine.waitInvokes(t, 1)[0]
@@ -47,10 +47,11 @@ func TestATriggersOutcomeIsForwardedOnTheTurnAndOnlyOnTriggerTurns(t *testing.T)
 	require.True(t, first.ReadOnly)
 	require.Equal(t, "coordination", first.Outcome)
 
-	// A follow-up in the same session inherits read-only, not the outcome.
+	// A follow-up in the same session does not carry the outcome. (It
+	// inherits read-only in the conversation workflow, not here:
+	// docs/adr/0064 §1.)
 	postInvoke(t, base, map[string]any{"request": "and then?", "session_id": first.SessionID}, nil)
 	second := engine.waitInvokes(t, 2)[1]
-	require.True(t, second.ReadOnly)
 	require.Empty(t, second.Outcome)
 }
 

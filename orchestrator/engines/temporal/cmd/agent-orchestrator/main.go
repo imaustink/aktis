@@ -19,7 +19,6 @@ import (
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/qdrant/go-client/qdrant"
-	"github.com/redis/go-redis/v9"
 	"k8s.io/client-go/dynamic"
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/callertools"
@@ -123,27 +122,6 @@ func run() error {
 		log.Printf("identity-link default flow: %s -- user-code flow, no redirect URI involved", cfg.DefaultIdentityLinkFlow)
 	}
 
-	// Session store (sticky read-only flag). /invoke keeps no records: an id
-	// names its engine turn (docs/adr/0058 §1).
-	var sessions facade.SessionStore
-	var redisClient *redis.Client
-	if cfg.RedisURL != "" {
-		opts, err := redis.ParseURL(cfg.RedisURL)
-		if err != nil {
-			return fmt.Errorf("AGENT_REDIS_URL: %w", err)
-		}
-		redisClient = redis.NewClient(opts)
-		if err := retry("redis startup check", func() error { return redisClient.Ping(watchCtx).Err() }); err != nil {
-			return err
-		}
-		log.Printf("Using the Redis session store")
-		sessions = &facade.RedisSessionStore{Client: redisClient, TTL: cfg.SessionTTL}
-	} else {
-		log.Printf("No AGENT_REDIS_URL: the sticky read-only flag is in-process, so more than one replica " +
-			"may let a session's follow-up run writable.")
-		sessions = &facade.MemorySessionStore{TTL: cfg.SessionTTL, MaxEntries: cfg.SessionMaxEntries}
-	}
-
 	// Just-in-time index for consumer-supplied tools (ADR 0035), in its own
 	// collection. Retried: after a full-cluster restart this pod routinely
 	// comes up before Qdrant.
@@ -163,7 +141,6 @@ func run() error {
 
 	server := &facade.Server{
 		Engine:                  engine,
-		Sessions:                sessions,
 		TaskCompleter:           &facade.OpenAITaskCompleter{BaseURL: cfg.OpenAIBaseURL, APIKey: cfg.OpenAIAPIKey},
 		Triggers:                triggers,
 		SenderAssertionSecret:   cfg.SenderAssertionSecret,
@@ -202,9 +179,6 @@ func run() error {
 		log.Printf("in-flight requests still running after %s; closing stores anyway", cfg.ShutdownDrain)
 	}
 	cancel()
-	if redisClient != nil {
-		_ = redisClient.Close()
-	}
 	flushCtx, cancelFlush := context.WithTimeout(context.Background(), 2*time.Second)
 	_ = shutdownTracing(flushCtx)
 	cancelFlush()

@@ -49,8 +49,6 @@ type TriggerSelector interface {
 // Server is agent-orchestrator's HTTP surface.
 type Server struct {
 	Engine Engine
-	// Sessions holds the sticky read-only flag. Nil: no turn inherits it.
-	Sessions SessionStore
 	// TaskCompleter answers housekeeping requests. Nil: they get "".
 	TaskCompleter TaskCompleter
 	// Triggers is the EventTrigger table. Nil: every event is ignored.
@@ -106,8 +104,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, listModelsResponse())
 	case r.Method == http.MethodPost && path == "/v1/chat/completions":
 		s.handleChatCompletions(w, r)
-	case r.Method == http.MethodGet && path == "/sessions/live":
-		s.handleSessionLive(w, r)
 	case r.Method == http.MethodPost && path == "/events/prefilter":
 		s.handlePrefilter(w, r)
 	case r.Method == http.MethodPost && path == "/events/compile":
@@ -172,22 +168,6 @@ func (s *Server) admitCaller(w http.ResponseWriter, r *http.Request, route, forw
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": message})
 	}
 	return false
-}
-
-// handleSessionLive always answers {live:false}. The live-session tunnel
-// proxied into a Pod the removed in-process engine launched; the Temporal
-// engine owns its runs, so there is never one here. integration-gateway's
-// label reconciler must not read this as "the turn finished".
-func (s *Server) handleSessionLive(w http.ResponseWriter, r *http.Request) {
-	if bearerToken(r.Header.Get("Authorization")) == "" {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	if r.URL.Query().Get("sessionId") == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "sessionId query param is required"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"live": false})
 }
 
 // handlePrefilter answers integration-gateway's pre-sender question about a
@@ -489,7 +469,7 @@ func (s *Server) handleInvokeTraced(w http.ResponseWriter, r *http.Request, span
 	// up mid-accept cannot leave a session half set up.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), startTimeout)
 	defer cancel()
-	id, err := s.startTurn(ctx, input, sessionID, trigger != nil)
+	id, err := s.startTurn(ctx, input)
 	if err != nil {
 		// Still a 202: the caller learns of a turn that could not start the way
 		// it always has, from its poll, and runs its failure path from there.
@@ -514,15 +494,10 @@ func (s *Server) handleInvokeTraced(w http.ResponseWriter, r *http.Request, span
 // startTimeout bounds the engine accept a POST /invoke waits for.
 const startTimeout = 60 * time.Second
 
-// startTurn records the session's mode, then has the engine accept the turn.
-// The mode is written FIRST: its job is to make later turns read-only, and a
-// turn that cannot record that must not launch anything.
-func (s *Server) startTurn(ctx context.Context, input TurnInput, sessionID string, isTrigger bool) (string, error) {
-	if sessionID != "" && (input.ReadOnly || isTrigger) {
-		if err := s.setSessionReadOnly(ctx, sessionID, input.ReadOnly); err != nil {
-			return "", err
-		}
-	}
+// startTurn has the engine accept the turn. The session's read-only mode is
+// recorded by the engine's conversation workflow as the turn's first step
+// (docs/adr/0064 §1).
+func (s *Server) startTurn(ctx context.Context, input TurnInput) (string, error) {
 	engineID, err := s.Engine.Start(ctx, input)
 	if err != nil {
 		return "", err
@@ -664,25 +639,10 @@ func (s *Server) buildTurnInput(ctx context.Context, t turnRequest) TurnInput {
 		}
 		input.IdentityOverride = t.trigger.IdentityOverride
 	}
-	if t.sessionID == "" || s.Sessions == nil {
-		return input
-	}
-	if record := s.Sessions.Get(ctx, t.sessionID); record != nil && record.ReadOnly && t.trigger == nil {
-		input.ReadOnly = true
-	}
+	// A session's sticky read-only mode is the engine's to apply: the
+	// conversation workflow decides it at the head of the turn's update,
+	// before anything launches (docs/adr/0064 §1).
 	return input
-}
-
-// setSessionReadOnly records a turn's mode on its session before it runs.
-func (s *Server) setSessionReadOnly(ctx context.Context, sessionID string, readOnly bool) error {
-	if s.Sessions == nil {
-		return nil
-	}
-	existing := s.Sessions.Get(ctx, sessionID)
-	if (existing != nil && existing.ReadOnly) == readOnly {
-		return nil
-	}
-	return s.Sessions.Set(ctx, sessionID, readOnly)
 }
 
 // resolveCallerToolTurn validates tools/tool_choice and decides which reach

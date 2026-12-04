@@ -2,7 +2,6 @@ package facade
 
 import (
 	"net/http"
-	"net/url"
 	"testing"
 	"time"
 
@@ -19,24 +18,6 @@ import (
 // accept-phase identity check and trace context.
 
 // ── /sessions/live after docs/adr/0053 ─────────────────────────────────────
-
-func TestSessionsLiveAnswersAConfirmedNotLive(t *testing.T) {
-	base := serve(t, &Server{Engine: newFakeEngine()})
-	res := do(t, http.MethodGet, base+"/sessions/live?sessionId="+url.QueryEscape("github:acme/widgets#7"), nil, withAuth(nil))
-	require.Equal(t, http.StatusOK, res.StatusCode)
-	require.Equal(t, map[string]any{"live": false}, decode[map[string]any](t, res))
-}
-
-func TestSessionsLive401sWithoutABearerToken(t *testing.T) {
-	base := serve(t, &Server{Engine: newFakeEngine()})
-	require.Equal(t, http.StatusUnauthorized, do(t, http.MethodGet, base+"/sessions/live?sessionId=s1", nil, nil).StatusCode)
-	require.Equal(t, http.StatusUnauthorized, do(t, http.MethodGet, base+"/sessions/live?sessionId=s1", nil, map[string]string{"authorization": "Basic x"}).StatusCode)
-}
-
-func TestSessionsLive400sWithoutASessionID(t *testing.T) {
-	base := serve(t, &Server{Engine: newFakeEngine()})
-	require.Equal(t, http.StatusBadRequest, do(t, http.MethodGet, base+"/sessions/live", nil, withAuth(nil)).StatusCode)
-}
 
 func TestTheAgentRunTunnelRoutesAreGone(t *testing.T) {
 	base := serve(t, &Server{Engine: newFakeEngine()})

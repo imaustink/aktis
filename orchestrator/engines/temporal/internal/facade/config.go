@@ -9,12 +9,12 @@
 //     Open WebUI talks to.
 //   - POST /events/prefilter — the CEL integration-gateway needs before a
 //     webhook's sender is resolved (docs/event-triggers.md §8).
-//   - GET /sessions/live — always {live:false} (see handleSessionLive).
 //
-// Every turn runs on the engine. What stays here is request parsing, trigger
-// selection, consumer-supplied tools (ADR 0035), the sticky read-only session
-// flag, and the per-user identity this process verifies and signs across the
-// hop.
+// Every turn runs on the engine, which also keeps all conversation state --
+// the sticky read-only flag included (docs/adr/0064 §1). What stays here is
+// request parsing, trigger selection, consumer-supplied tools (ADR 0035), and
+// the per-user identity this process verifies and signs across the hop. This
+// process keeps no state of its own.
 package facade
 
 import (
@@ -64,10 +64,7 @@ type Config struct {
 	// under the pod's terminationGracePeriodSeconds.
 	ShutdownDrain time.Duration
 
-	SessionTTL        time.Duration
-	SessionMaxEntries int
-	RedisURL          string
-	HTTPPort          int
+	HTTPPort int
 
 	// SenderAssertionSecret is shared with integration-gateway (which signs
 	// sender assertions with it) and the engine gateway (which verifies what
@@ -163,9 +160,6 @@ func ConfigFromEnv(getenv func(string) string) Config {
 		// engine's own wait on an agent run.
 		TurnTimeout:              seconds("AGENT_RUN_TIMEOUT_SECONDS", 28_800),
 		ShutdownDrain:            time.Duration(num("AGENT_SHUTDOWN_DRAIN_MS", 25_000)) * time.Millisecond,
-		SessionTTL:               seconds("AGENT_SESSION_TTL_SECONDS", 1_800),
-		SessionMaxEntries:        int(num("AGENT_SESSION_MAX_ENTRIES", 1_000)),
-		RedisURL:                 getenv("AGENT_REDIS_URL"),
 		HTTPPort:                 int(num("AGENT_HTTP_PORT", 8081)),
 		SenderAssertionSecret:    getenv("AGENT_SENDER_ASSERTION_SECRET"),
 		IdentityLinkGatewayURL:   getenv("IDENTITY_LINK_GATEWAY_URL"),
