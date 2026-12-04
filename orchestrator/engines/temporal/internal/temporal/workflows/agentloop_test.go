@@ -70,8 +70,15 @@ type loopEnv struct {
 	// answers GetAgentRunPhase (default: a started, running pod).
 	agentRunStops  []string
 	agentRunStatus func() toolrun.Status
-	// agentRunAttaches records AttachAgentRun calls (a re-attach while quiet).
+	// agentRunAttaches records AttachAgentRun calls (a re-attach while quiet,
+	// only on the pre-0064 NATS path).
 	agentRunAttaches []string
+	// agentOutbox is the run's outbox as readOutbox last read it;
+	// agentRunTraces records RecordAgentRunTrace calls, and
+	// agentRunTraceparent is what LaunchAgentRun reports (docs/adr/0064).
+	agentOutbox         []agentrun.DownMessage
+	agentRunTraces      []agentrun.RunTrace
+	agentRunTraceparent string
 	// agentTools is what ResolveAgentTools returns for a child agent's own
 	// declared toolRefs (ADR 0028).
 	agentTools []catalog.ToolDescriptor

@@ -26,8 +26,8 @@ func bridgedAgent() catalog.AgentDescriptor {
 }
 
 // deliverUp plays the agent's part once its AgentRun exists, rescheduling in
-// virtual time until it does. Routed to the CHILD workflow, exactly as the real
-// bridge routes by the workflow id it was attached with.
+// virtual time until it does. Routed to the CHILD workflow, exactly as the
+// gateway routes by the workflow id in the run's callback URL.
 func (le *loopEnv) deliverUp(msg agentrun.UpMessage, at time.Duration) {
 	var attempt func()
 	attempt = func() {
@@ -40,6 +40,25 @@ func (le *loopEnv) deliverUp(msg agentrun.UpMessage, at time.Duration) {
 		_ = le.env.SignalWorkflowByID(launch.WorkflowID, agentrun.UpSignalPrefix+launch.RunID, msg)
 	}
 	le.env.RegisterDelayedCallback(attempt, at)
+}
+
+// readOutbox reads the run's outbox at `at`, exactly as the gateway's down
+// poll does, into le.agentOutbox. The run must still be going then.
+func (le *loopEnv) readOutbox(t *testing.T, at time.Duration) {
+	le.env.RegisterDelayedCallback(func() {
+		require.NotEmpty(t, le.agentRunLaunches, "no run to read")
+		launch := le.agentRunLaunches[0]
+		value, err := le.env.QueryWorkflowByID(launch.WorkflowID, agentrun.DownQuery, 0)
+		require.NoError(t, err)
+		var msgs []agentrun.DownMessage
+		require.NoError(t, value.Get(&msgs))
+		le.agentOutbox = msgs
+	}, at)
+}
+
+// legacyNATS makes the run replay as one started before docs/adr/0064.
+func (le *loopEnv) legacyNATS() {
+	le.env.OnGetVersion("agent-http-channel", workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
 }
 
 // runBridgedTurnWithOutcome drives one bridged-agent turn to a final reply
@@ -199,6 +218,7 @@ func TestBridgedAgentQuestionSpansTurns(t *testing.T) {
 
 	// The human answers on the NEXT chat turn; the agent is still running.
 	le.sendTurn(t, "turn-2", "fix the race", &second, 4*time.Second)
+	le.readOutbox(t, 5*time.Second)
 	le.deliverUp(agentrun.UpMessage{
 		Seq: 3, Type: agentrun.UpReply, Final: true, Message: "Fixed the race; PR #43.",
 	}, 6*time.Second)
@@ -214,9 +234,12 @@ func TestBridgedAgentQuestionSpansTurns(t *testing.T) {
 	// One AgentRun for the whole episode — the answer went down as a prompt
 	// rather than starting a second run.
 	require.Len(t, le.agentRunLaunches, 1)
-	require.Contains(t, le.agentDownMessages, activities.AgentDownInput{
-		RunID: le.agentRunLaunches[0].RunID, Type: agentrun.DownPrompt, Message: "fix the race",
-	})
+	require.Len(t, le.agentOutbox, 1)
+	require.Equal(t, agentrun.DownPrompt, le.agentOutbox[0].Type)
+	require.Equal(t, "fix the race", le.agentOutbox[0].Message)
+	require.Equal(t, 1, le.agentOutbox[0].Seq)
+	require.Equal(t, le.agentRunLaunches[0].RunID, le.agentOutbox[0].AgentRunID)
+	require.Empty(t, le.agentDownMessages, "no NATS activity")
 }
 
 // A second turn can arrive while the FIRST turn's own handleAgentUp call is
@@ -289,6 +312,7 @@ func TestBridgedAgentToolCall(t *testing.T) {
 		Tool: "kubectl-readonly", Input: "get pods -n prod",
 	}, 2*time.Second)
 	le.env.RegisterDelayedCallback(func() { le.signalToolSuccess(0, `"pod-a CrashLoopBackOff"`) }, 3*time.Second)
+	le.readOutbox(t, 4*time.Second)
 	le.deliverUp(agentrun.UpMessage{
 		Seq: 3, Type: agentrun.UpReply, Final: true, Message: "A pod is crash-looping.",
 	}, 5*time.Second)
@@ -301,13 +325,13 @@ func TestBridgedAgentToolCall(t *testing.T) {
 	require.Len(t, le.launches, 1)
 	require.Equal(t, "kubectl-readonly", le.launches[0].ToolRef)
 
-	// The result went back down on the correlated callId.
+	// The result went back down on the correlated callId, as a JSON string.
 	var answered bool
-	for _, down := range le.agentDownMessages {
+	for _, down := range le.agentOutbox {
 		if down.Type == agentrun.DownToolResult && down.CallID == "call_1" {
 			answered = true
-			require.True(t, down.OK)
-			require.Equal(t, "pod-a CrashLoopBackOff", down.Result)
+			require.True(t, *down.OK)
+			require.JSONEq(t, `"pod-a CrashLoopBackOff"`, string(down.Result))
 		}
 	}
 	require.True(t, answered, "the agent must get its tool_result")
@@ -330,6 +354,7 @@ func TestBridgedAgentToolCallRefusesAnUndeclaredTool(t *testing.T) {
 		Seq: 2, Type: agentrun.UpToolCall, CallID: "call_1",
 		Tool: "kubectl-readonly", Input: "delete everything",
 	}, 2*time.Second)
+	le.readOutbox(t, 2500*time.Millisecond)
 	le.deliverUp(agentrun.UpMessage{
 		Seq: 3, Type: agentrun.UpReply, Final: true, Message: "I couldn't do that.",
 	}, 3*time.Second)
@@ -341,10 +366,10 @@ func TestBridgedAgentToolCallRefusesAnUndeclaredTool(t *testing.T) {
 	require.Empty(t, le.launches, "an undeclared tool is never launched")
 
 	var refused bool
-	for _, down := range le.agentDownMessages {
+	for _, down := range le.agentOutbox {
 		if down.Type == agentrun.DownToolResult && down.CallID == "call_1" {
 			refused = true
-			require.False(t, down.OK)
+			require.False(t, *down.OK)
 			require.Contains(t, down.Error, "not available")
 		}
 	}
@@ -433,15 +458,9 @@ func TestBridgedAgentNeverReadyFailsFast(t *testing.T) {
 
 	require.Contains(t, result.Reply, "never became ready")
 
-	// And it was told to stop, so the pod is not left running.
-	var cancelled bool
-	for _, down := range le.agentDownMessages {
-		if down.Type == agentrun.DownCancel {
-			cancelled = true
-		}
-	}
-	require.True(t, cancelled)
-	// And deleted: a cancel reaches only an agent already listening.
+	// And deleted, so the pod is not left running. (A cancel is queued too,
+	// but the workflow ends with it, and a polling agent then gets 410 --
+	// which its runtime treats as cancel -- either way.)
 	require.Len(t, le.agentRunStops, 1)
 }
 
@@ -547,6 +566,10 @@ func TestBridgedAgentIdleTimeoutIsConfigurableAndReportsMilliseconds(t *testing.
 	require.Contains(t, result.Reply, "went silent for 30000ms")
 }
 
+// The re-attach tests below cover a run started before docs/adr/0064, which
+// replays the NATS path: over HTTP there is nothing to re-attach
+// (TestBridgedAgentOverHTTPNeverReattaches).
+//
 // aktis#392's fix run: the engine worker rolled 40s after launching the agent,
 // the replacement worker had no subscription to the run's messages, and the
 // agent's heartbeats went nowhere until "went silent for 600000ms". A quiet
@@ -554,6 +577,7 @@ func TestBridgedAgentIdleTimeoutIsConfigurableAndReportsMilliseconds(t *testing.
 // agent's next heartbeat) finish the turn.
 func TestBridgedAgentReattachesWhenQuiet(t *testing.T) {
 	le := newLoopEnv(t)
+	le.legacyNATS()
 	agent := bridgedAgent()
 	le.agents = []catalog.AgentDescriptor{agent}
 	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
@@ -577,6 +601,7 @@ func TestBridgedAgentReattachesWhenQuiet(t *testing.T) {
 // every message.
 func TestBridgedAgentThatHeartbeatsIsNotReattached(t *testing.T) {
 	le := newLoopEnv(t)
+	le.legacyNATS()
 	agent := bridgedAgent()
 	le.agents = []catalog.AgentDescriptor{agent}
 	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
@@ -600,6 +625,7 @@ func TestBridgedAgentThatHeartbeatsIsNotReattached(t *testing.T) {
 // (at 1m, 3m and 7m of the 10m window).
 func TestBridgedAgentStillTimesOutAfterReattaching(t *testing.T) {
 	le := newLoopEnv(t)
+	le.legacyNATS()
 	agent := bridgedAgent()
 	le.agents = []catalog.AgentDescriptor{agent}
 	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
@@ -618,6 +644,7 @@ func TestBridgedAgentStillTimesOutAfterReattaching(t *testing.T) {
 // 2m more (attach), a heartbeat, then quiet 1m (attach) before the reply.
 func TestBridgedAgentReattachBackoffResetsWhenHeard(t *testing.T) {
 	le := newLoopEnv(t)
+	le.legacyNATS()
 	agent := bridgedAgent()
 	le.agents = []catalog.AgentDescriptor{agent}
 	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
@@ -643,6 +670,7 @@ func TestBridgedAgentReattachBacksOffUnderALongIdleTimeout(t *testing.T) {
 	t.Cleanup(func() { workflows.BridgedIdleTimeout = original })
 
 	le := newLoopEnv(t)
+	le.legacyNATS()
 	agent := bridgedAgent()
 	le.agents = []catalog.AgentDescriptor{agent}
 	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
@@ -657,13 +685,18 @@ func TestBridgedAgentReattachBacksOffUnderALongIdleTimeout(t *testing.T) {
 	require.Len(t, le.agentRunAttaches, 11)
 }
 
-// registerAgentRunActivities fakes the bridge's activity surface.
+// registerAgentRunActivities fakes the pod-agent activity surface, the
+// pre-0064 NATS stubs included.
 func registerAgentRunActivities(le *loopEnv) {
 	reg := func(name string, fn any) {
 		le.env.RegisterActivityWithOptions(fn, registerOpts(name))
 	}
-	reg(activities.LaunchAgentRunActivityName, func(_ context.Context, in activities.LaunchAgentRunInput) error {
+	reg(activities.LaunchAgentRunActivityName, func(_ context.Context, in activities.LaunchAgentRunInput) (activities.LaunchedAgentRun, error) {
 		le.agentRunLaunches = append(le.agentRunLaunches, in)
+		return activities.LaunchedAgentRun{Traceparent: le.agentRunTraceparent}, nil
+	})
+	reg(activities.RecordAgentRunTraceName, func(_ context.Context, t agentrun.RunTrace) error {
+		le.agentRunTraces = append(le.agentRunTraces, t)
 		return nil
 	})
 	reg(activities.SendAgentDownActivityName, func(_ context.Context, in activities.AgentDownInput) error {
@@ -740,4 +773,152 @@ func TestForcedBridgedAgentFailureBeforeTheChangeIsAReply(t *testing.T) {
 	require.True(t, le.env.IsWorkflowCompleted())
 	require.NoError(t, le.env.GetWorkflowError())
 	require.Contains(t, result.Reply, "it broke")
+}
+
+// Over HTTP any gateway replica carries any message, so a quiet agent is just
+// quiet: no re-attach, and the silence bound is the whole window on one timer.
+func TestBridgedAgentOverHTTPNeverReattaches(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Message: "pushed the fix", Final: true}, 150*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Contains(t, result.Reply, "pushed the fix")
+	require.Empty(t, le.agentRunAttaches)
+	require.Empty(t, le.agentDownMessages)
+}
+
+// docs/adr/0064 §3: an agent that lost the gateway's answer re-sends, so any
+// message can arrive twice. A repeated tool_call must not run the tool twice.
+func TestBridgedAgentActsOnARepeatedMessageOnce(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	agent.ToolRefs = []string{"kubectl-readonly"}
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+	le.agentTools = []catalog.ToolDescriptor{kubectlTool()}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "why is the deploy stuck?", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	call := agentrun.UpMessage{Seq: 2, Type: agentrun.UpToolCall, CallID: "call_1", Tool: "kubectl-readonly", Input: "get pods"}
+	le.deliverUp(call, 2*time.Second)
+	le.deliverUp(call, 2500*time.Millisecond)
+	le.env.RegisterDelayedCallback(func() { le.signalToolSuccess(0, `"ok"`) }, 3*time.Second)
+	le.readOutbox(t, 4*time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Final: true, Message: "Fine."}, 5*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Equal(t, "Fine.", result.Reply)
+	require.Len(t, le.launches, 1, "the tool ran once")
+	require.Len(t, le.agentOutbox, 1, "one tool_result")
+}
+
+// The outbox numbers its messages from 1 and keeps them all, so a poll that
+// lost its answer simply asks again for what follows the seq it has.
+func TestBridgedAgentOutboxIsOrderedAndComplete(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var first, second, third workflows.TurnResult
+	le.sendTurn(t, "turn-1", "start", &first, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Message: "Which repo?"}, 2*time.Second)
+	le.sendTurn(t, "turn-2", "acme/widgets", &second, 3*time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Message: "Which branch?"}, 4*time.Second)
+	le.sendTurn(t, "turn-3", "main", &third, 5*time.Second)
+	le.readOutbox(t, 6*time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 4, Type: agentrun.UpReply, Final: true, Message: "Done."}, 7*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Equal(t, "Done.", third.Reply)
+	require.Len(t, le.agentOutbox, 2)
+	require.Equal(t, []int{1, 2}, []int{le.agentOutbox[0].Seq, le.agentOutbox[1].Seq})
+	require.Equal(t, "acme/widgets", le.agentOutbox[0].Message)
+	require.Equal(t, "main", le.agentOutbox[1].Message)
+}
+
+// docs/adr/0050 §3b: once the run is over its trace record goes to the
+// recording activity, parented to the launch and carrying no message text.
+func TestBridgedAgentRecordsItsTraceWhenTheRunEnds(t *testing.T) {
+	le := newLoopEnv(t)
+	le.agentRunTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "do it", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpProgress, Stage: "clone", Message: "cloning"}, 2*time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Final: true, Message: "done"}, 3*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Len(t, le.agentRunTraces, 1)
+	trace := le.agentRunTraces[0]
+	require.Equal(t, le.agentRunTraceparent, trace.Parent)
+	require.Equal(t, le.agentRunLaunches[0].RunID, trace.RunID)
+	require.Equal(t, agent.ID, trace.AgentRef)
+	require.False(t, trace.End.Before(trace.Start))
+	require.Len(t, trace.Events, 2)
+	require.Equal(t, "clone", trace.Events[0].Stage)
+}
+
+// An untraced launch records nothing.
+func TestBridgedAgentWithoutATraceRecordsNothing(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "do it", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Final: true, Message: "done"}, 2*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.Empty(t, le.agentRunTraces)
+}
+
+// A run started before docs/adr/0064 replays the NATS path: its down-message
+// goes to the (now stubbed) activity, never to an outbox.
+func TestBridgedAgentStartedBeforeTheChangeKeepsTheNATSPath(t *testing.T) {
+	le := newLoopEnv(t)
+	le.legacyNATS()
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var first, second workflows.TurnResult
+	le.sendTurn(t, "turn-1", "fix the flaky test", &first, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Message: "Skip or fix?"}, 2*time.Second)
+	le.sendTurn(t, "turn-2", "fix", &second, 4*time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Final: true, Message: "Fixed."}, 6*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Equal(t, "Fixed.", second.Reply)
+	require.Contains(t, le.agentDownMessages, activities.AgentDownInput{
+		RunID: le.agentRunLaunches[0].RunID, Type: agentrun.DownPrompt, Message: "fix",
+	})
+	require.Empty(t, le.agentRunTraces)
 }

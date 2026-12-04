@@ -65,6 +65,15 @@ func main() {
 		}
 		workflows.BridgedIdleTimeout = time.Duration(seconds) * time.Second
 	}
+	// How long an idle conversation keeps its state (docs/adr/0064 §1). Same
+	// once-at-startup discipline as AGENT_IDLE_TIMEOUT_SECONDS above.
+	if raw := os.Getenv("CONVERSATION_IDLE_TIMEOUT_SECONDS"); raw != "" {
+		seconds, err := strconv.Atoi(raw)
+		if err != nil || seconds <= 0 {
+			log.Fatalf("CONVERSATION_IDLE_TIMEOUT_SECONDS must be a positive integer, got %q", raw)
+		}
+		workflows.ConversationIdleTimeout = time.Duration(seconds) * time.Second
+	}
 
 	w := worker.New(c, cfg.TaskQueue, worker.Options{})
 	w.RegisterWorkflowWithOptions(workflows.ConversationWorkflow, workflow.RegisterOptions{
@@ -272,17 +281,13 @@ func main() {
 		log.Printf("QDRANT_HOST not set; retrieval activities disabled")
 	}
 
-	// Bridged pod agents (D2): an unmodified upstream AgentRun driven over the
-	// existing NATS protocol, with this workflow holding the durable half.
-	// Optional — without NATS, only the declarative loop and checkpoint-resume
-	// step tools are available.
-	if natsURL := os.Getenv("AGENT_NATS_URL"); natsURL != "" {
-		conn, closeConn, err := agentrun.Dial(natsURL)
-		if err != nil {
-			log.Fatalf("connect to nats: %v", err)
-		}
-		defer closeConn()
-
+	// Bridged pod agents (D2): an unmodified AgentRun, with this workflow
+	// holding the durable half of the conversation. The agent talks to it over
+	// the gateway's callback listener (docs/adr/0064 §3), so all this needs is
+	// that listener's address and a way to create AgentRuns. Without
+	// CALLBACK_BASE_URL only the declarative loop and checkpoint-resume step
+	// tools are available.
+	if callbackBaseURL := os.Getenv("CALLBACK_BASE_URL"); callbackBaseURL != "" {
 		kubeCfg, err := kubeconfig.Load()
 		if err != nil {
 			log.Fatalf("load kube config for AgentRun launches: %v", err)
@@ -290,10 +295,6 @@ func main() {
 		dynamicClient, err := dynamic.NewForConfig(kubeCfg)
 		if err != nil {
 			log.Fatalf("build dynamic client for AgentRun launches: %v", err)
-		}
-		callbackBaseURL := os.Getenv("CALLBACK_BASE_URL")
-		if callbackBaseURL == "" {
-			log.Fatal("CALLBACK_BASE_URL is required when AGENT_NATS_URL is set (the AgentRun CRD requires a callback)")
 		}
 
 		agentRuns := &activities.AgentRunActivities{
@@ -309,18 +310,20 @@ func main() {
 					Key:  getenv("CALLBACK_SECRET_KEY", "AGENT_CALLBACK_SECRET"),
 				},
 			),
-			Bridge:          agentrun.NewBridge(conn, c, os.Getenv("AGENT_NATS_SUBJECT_PREFIX")),
 			CallbackBaseURL: callbackBaseURL,
 		}
 		w.RegisterActivityWithOptions(agentRuns.LaunchAgentRun, activity.RegisterOptions{Name: activities.LaunchAgentRunActivityName})
 		w.RegisterActivityWithOptions(agentRuns.GetAgentRunPhase, activity.RegisterOptions{Name: activities.GetAgentRunPhaseActivityName})
+		w.RegisterActivityWithOptions(agentRuns.StopAgentRun, activity.RegisterOptions{Name: activities.StopAgentRunActivityName})
+		w.RegisterActivityWithOptions(agentRuns.RecordAgentRunTrace, activity.RegisterOptions{Name: activities.RecordAgentRunTraceName})
+		// Stubs for runs started over NATS, before docs/adr/0064 (see
+		// activities.SendAgentDown). Remove one release after it.
 		w.RegisterActivityWithOptions(agentRuns.SendAgentDown, activity.RegisterOptions{Name: activities.SendAgentDownActivityName})
 		w.RegisterActivityWithOptions(agentRuns.DetachAgentRun, activity.RegisterOptions{Name: activities.DetachAgentRunActivityName})
-		w.RegisterActivityWithOptions(agentRuns.StopAgentRun, activity.RegisterOptions{Name: activities.StopAgentRunActivityName})
 		w.RegisterActivityWithOptions(agentRuns.AttachAgentRun, activity.RegisterOptions{Name: activities.AttachAgentRunActivityName})
-		log.Printf("bridged pod agents enabled: nats=%s", natsURL)
+		log.Printf("bridged pod agents enabled: channel=%s", callbackBaseURL)
 	} else {
-		log.Printf("AGENT_NATS_URL not set; bridged pod agents disabled")
+		log.Printf("CALLBACK_BASE_URL not set; bridged pod agents disabled")
 	}
 
 	// Tool execution: TOOLRUN_MODE=k8s creates real ToolRun CRs;
