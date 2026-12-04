@@ -84,7 +84,7 @@ turn or reads it after; the workflow's `applyReadOnly` is the only place it is
 decided. That keeps 0048's guarantee: the update records the mode before
 `runAgentTurn` launches anything, and the update is durable.
 
-### 2. A session page is a `sessionPage` workflow
+### 2. A session page is a `SessionPage` workflow
 
 Each page is one long-lived workflow on integration-gateway's worker, id
 `<taskQueue>/session-page:<sessionId>`. This is the entity pattern 0058 §2
@@ -99,7 +99,15 @@ already uses for a Corpus.
 - **A turn's outcome** is a signal.
 - **The page itself** is a query.
 - The workflow completes after 30 idle days, the TTL the Redis entries had, and
-  continues as new every 500 turns.
+  continues as new every 200 turns.
+- It keeps its latest 50 turns, numbered from the session's first, and caps
+  each request, result and error at 8 KiB. Its state is carried across
+  continue-as-new and returned by every query, so it has to stay well under
+  Temporal's payload limit; the full result is in the issue comment anyway.
+
+The in-memory store stays, for tests only. A committed history of the page
+workflow is replayed by the package's tests, as 0057 §7 does for the run
+workflows.
 
 **The token is `<base64url session id>.<32 random bytes, base64url>`.** The
 random half is generated once, in the workflow, and stored in its state. A
@@ -148,7 +156,11 @@ replica can answer any agent, so there is nothing to re-attach.
 **The agent's half is an `HttpChannel` in `@aktis/agent-runtime`,** which
 replaces `NatsChannel` behind the existing `AgentChannel` interface:
 
-- `publishUp` posts and throws on anything but 2xx.
+- `publishUp` posts, and retries a network error, 429 or 5xx with back-off
+  for up to two minutes, so a gateway rollout delays a message rather than
+  failing the run (NATS used to buffer across a reconnect; plain HTTP would
+  otherwise have regressed that). It throws on any other non-2xx, or once the
+  budget is spent.
 - A 2xx for a concluding message (`reply` or `failed`) is delivered to the
   runtime as that `seq`'s `reply_ack`. 0033's hold therefore becomes a plain
   delivery retry: the runtime re-sends every `AGENT_REPLY_ACK_RETRY_MS` until
@@ -246,7 +258,15 @@ next wait.
     lost, exactly as it would have been without this change.
 - **e2e changes:**
   - `identity-redis-restart` tested a Redis that no longer exists and is
-    deleted.
-  - The bridged-agent and resilience specs drive the stub agent over HTTP.
-  - `resilience-rollout` restarts the engine worker and gateway instead of
-    bouncing NATS.
+    deleted; credential durability is covered by the Secret-backed store.
+  - Specs that reset a session by deleting its Redis key now end the
+    conversation workflow (`e2e/support/temporal.ts`), which also clears the
+    state the Redis key never did.
+  - The stub agent runs on the runtime's `HttpChannel` unchanged, so the
+    bridged-agent and resilience specs keep their assertions.
+  - `resilience-rollout` restarts the engine's gateway and worker mid-turn
+    (previously a skipped NATS-bounce test) and expects the run to finish.
+  - The e2e values keep conversations to 30 idle minutes, because many specs
+    pick an issue number from the clock and must not land on an earlier run's
+    conversation.
+  - The cluster specs need the `temporal` CLI on the PATH.
