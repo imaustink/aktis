@@ -61,7 +61,7 @@ export class HttpChannelError extends Error {
  *   (network error, 429, 5xx) is retried with back-off for up to
  *   `upRetryBudgetMs`, so a gateway rollout costs a delay, not the run; the
  *   workflow acts on each seq once. Any other non-2xx, or a failure past the
- *   budget, throws. A 2xx for a
+ *   budget, throws. Up-messages go one at a time, in publish order. A 2xx for a
  *   concluding message (`reply`/`failed`) means Temporal has it, so it is
  *   delivered to the runtime as that seq's `reply_ack` (ADR 0033): the gateway
  *   never sends one itself.
@@ -89,6 +89,14 @@ export class HttpChannel implements AgentChannel {
   private cancelled = false;
   private readonly stop = new AbortController();
   private loop: Promise<void> | undefined;
+  /**
+   * Tail of the up-message queue. Up-messages are POSTed one at a time, in
+   * the order they were published: concurrent POSTs (and per-message
+   * retries) could land signal N+1 at the workflow before signal N, and the
+   * workflow de-duplicates by seq but never reorders, so streamed text would
+   * reach the chat garbled.
+   */
+  private upQueue: Promise<void> = Promise.resolve();
 
   constructor(
     callbackUrl: string,
@@ -125,7 +133,22 @@ export class HttpChannel implements AgentChannel {
     return new HttpChannel(config.callbackUrl, config.callbackSecret, config.runId, opts);
   }
 
-  async publishUp(msg: AgentUpMessage): Promise<void> {
+  /**
+   * Sends `msg` once every message published before it has had its final
+   * answer (2xx, 410, a rejection or an exhausted retry budget). The returned
+   * promise settles for this message alone; one message failing does not
+   * hold back or fail the ones queued behind it.
+   */
+  publishUp(msg: AgentUpMessage): Promise<void> {
+    const sent = this.upQueue.then(() => this.sendUp(msg));
+    this.upQueue = sent.then(
+      () => undefined,
+      () => undefined,
+    );
+    return sent;
+  }
+
+  private async sendUp(msg: AgentUpMessage): Promise<void> {
     if (this.cancelled) return; // the run is over; nobody is listening
     const body = JSON.stringify(msg);
     const deadline = Date.now() + this.upRetryBudgetMs;

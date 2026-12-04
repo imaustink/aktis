@@ -157,6 +157,31 @@ describe("HttpChannel", () => {
     expect(got.some((m) => m.type === "reply_ack")).toBe(false);
   });
 
+  it("delivers up-messages one at a time in publish order, even when an earlier POST is slow", async () => {
+    let first = true;
+    // Holds the first /up POST back so a concurrent second POST would overtake it.
+    const slowFirst: typeof fetch = async (input, init) => {
+      if (first && String(input).endsWith("/up")) {
+        first = false;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return fetch(input, init);
+    };
+    const ch = await open({ fetchImpl: slowFirst });
+    await Promise.all([1, 2, 3].map((seq) => ch.publishUp(up(seq, { type: "progress", message: `delta ${seq}` }))));
+    expect(gw.ups().map((m) => m.seq)).toEqual([1, 2, 3]);
+  });
+
+  it("settles each queued up-message on its own: a rejected one does not fail or hold back the next", async () => {
+    const ch = await open();
+    gw.up = (m) => (m.seq === 1 ? 400 : 202);
+    const a = ch.publishUp(up(1, { type: "progress", message: "a" }));
+    const b = ch.publishUp(up(2, { type: "progress", message: "b" }));
+    await expect(a).rejects.toBeInstanceOf(HttpChannelError);
+    await expect(b).resolves.toBeUndefined();
+    expect(gw.ups().map((m) => m.seq)).toEqual([1, 2]);
+  });
+
   it("treats a 410 on /up as cancel", async () => {
     const ch = await open();
     const got: AgentDownMessage[] = [];
