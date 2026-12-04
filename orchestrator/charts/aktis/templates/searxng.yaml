@@ -60,6 +60,12 @@ metadata:
     helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
     app.kubernetes.io/managed-by: {{ .Release.Service }}
     app.kubernetes.io/component: searxng
+  {{- if (.Values.global).reloadOnChange }}
+  {{- /* Restarted when a Secret/ConfigMap it uses changes, if a Stakater
+  Reloader watches this namespace (the `reloader` dependency, or your own). */}}
+  annotations:
+    reloader.stakater.com/auto: "true"
+  {{- end }}
 spec:
   replicas: 1
   selector:

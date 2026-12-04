@@ -34,6 +34,42 @@ global:
     # knowledge base or MCP tool. The engine's own planner calls are always
     # metadata. Raise it only with Langfuse access restricted accordingly.
     contentCapture: metadata
+  # Annotate this chart's own Deployments/StatefulSets with
+  # `reloader.stakater.com/auto: "true"`, so a Stakater Reloader watching the
+  # namespace restarts them when a Secret or ConfigMap they use changes (a
+  # value rotated in the secret store, say). Harmless without a Reloader. The
+  # third-party subcharts (openwebui, its Redis, nats-box, and the optional
+  # Langfuse web/worker) can't read this switch: they get the same annotation
+  # from their own values, below; remove it there to opt them out. The bundled
+  # qdrant and the NATS StatefulSet get none: their charts already apply their
+  # own ConfigMap changes (see agent-orchestrator and nats below).
+  reloadOnChange: true
+
+# ---------------------------------------------------------------------------
+# Optional Stakater Reloader (dependency `reloader`, chart
+# stakater/reloader). Off by default: turn it on when nothing else in the
+# cluster restarts workloads on Secret/ConfigMap changes. If your cluster
+# already runs a Reloader that watches this namespace, leave this off: the
+# annotations above work with it. Upstream values pass through under
+# `reloader.reloader`.
+# ---------------------------------------------------------------------------
+reloader:
+  enabled: false
+  reloader:
+    # Only the release namespace: a namespaced Role, no ClusterRole.
+    watchGlobally: false
+    # Only workloads that opt in (the annotations above), not everything.
+    autoReloadAll: false
+    # Agent and tool runs are Jobs: never restart them.
+    ignoreJobs: true
+    ignoreCronJobs: true
+    # Restart by bumping a pod-template annotation rather than injecting an
+    # env var, so GitOps tools (Argo CD's server-side diff) don't see drift.
+    reloadStrategy: annotations
+    deployment:
+      resources:
+        requests: { cpu: 10m, memory: 32Mi }
+        limits: { memory: 128Mi }
 
 # ---------------------------------------------------------------------------
 # Parent orchestrator (charts/agent-orchestrator). Bundles an optional Qdrant
@@ -60,6 +96,10 @@ agent-orchestrator:
   #   qdrant: { enabled: true }
   #   secrets: { existingSecret: agent-orchestrator-secrets }
   #   config: { staticIdentities: "..." }
+  # The bundled qdrant gets no Reloader opt-in: it uses only its own
+  # ConfigMap, which its chart already rolls the pod on (checksum/config), and
+  # the chart's only annotation hook (additionalAnnotations) would land on
+  # every object it renders.
 
 # ---------------------------------------------------------------------------
 # Core-controller operator (charts/core-controller). Installs the Tool/Skill/
@@ -189,6 +229,29 @@ openwebui:
       value: "http://localhost:8080/oauth/google/login/callback"
     - name: ENABLE_FORWARD_USER_INFO_HEADERS
       value: "true"
+  # The Reloader opt-in (global.reloadOnChange) for the upstream chart's
+  # StatefulSet and its websocket Redis, which can't read the global.
+  annotations:
+    reloader.stakater.com/auto: "true"
+  websocket:
+    redis:
+      annotations:
+        reloader.stakater.com/auto: "true"
+
+# ---------------------------------------------------------------------------
+# NATS (upstream nats chart; `nats.enabled: false` to leave it out). Only the Reloader
+# opt-in (global.reloadOnChange) for its nats-box Deployment is set here: the
+# upstream chart can't read the global. The NATS StatefulSet gets none: its
+# only ConfigMap is hot-reloaded by the chart's own config-reloader sidecar
+# (`nats.reloader`, unrelated to Stakater Reloader), so a restart is unneeded.
+# ---------------------------------------------------------------------------
+nats:
+  natsBox:
+    deployment:
+      merge:
+        metadata:
+          annotations:
+            reloader.stakater.com/auto: "true"
 
 # ---------------------------------------------------------------------------
 # Optional SearXNG metasearch instance (https://docs.searxng.org/), backing
@@ -360,6 +423,18 @@ observability:
 langfuse:
   enabled: false
   langfuse:
+    # The Reloader opt-in (global.reloadOnChange) for the web and worker
+    # Deployments, which the upstream chart can't read the global for. They
+    # read the same keys Secret as the otel-collector. (The chart also copies
+    # these onto their PodDisruptionBudgets, where Reloader ignores them.)
+    web:
+      deployment:
+        annotations:
+          reloader.stakater.com/auto: "true"
+    worker:
+      deployment:
+        annotations:
+          reloader.stakater.com/auto: "true"
     # Headless init: create the org/project and its API keys from the shared
     # Secret on first boot. Must match observability.langfuse.keysSecretRef.
     additionalEnv:
