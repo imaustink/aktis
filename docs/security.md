@@ -136,6 +136,13 @@ request — a potential SSRF/exfil vector of its own. It is constrained
 - Each request carries an `Idempotency-Key` (`job_id:seq`) so at-least-once
   retries are safe to dedupe.
 
+A pod agent's two-way channel uses the same URL and secret
+([messaging.md](messaging.md#agents-in-a-cluster)), and there the secret is
+required: the gateway refuses an unsigned or mis-signed `up` or `down` with
+401, so knowing a run's id is not enough to speak for its agent or read its
+prompts and tool results. The secret is the gateway's one callback secret,
+shared by every run it launches, not a per-run key.
+
 See [docs/messaging.md](messaging.md#http-callback-security) for the full
 callback contract.
 
@@ -159,7 +166,7 @@ addition specific to it:
 - Requests target a single fixed host (`MEALIE_BASE_URL`) with
   `redirect: "error"` — no redirects are ever followed.
 - **The `mealie-slug` update marker is a recipe-identity token, now round-tripped
-  through the orchestrator's session store, not chat history.** Since
+  through the conversation workflow's state, not chat history.** Since
   2026-07-04, recipe-publisher is an upsert: a `<!-- continuation: <slug> -->`
   marker prefixed onto its input causes it to `PATCH` (overwrite) that
   existing recipe instead of creating a new one. Previously that marker
@@ -171,10 +178,10 @@ addition specific to it:
   slug. [ADR 0017](adr/0017-continuation-tokens-via-session-store.md) closed
   that off: the engine's tool dispatch now strips the marker from the tool's
   result before it ever reaches the transcript, storing the slug
-  server-side (`SessionRecord.toolContinuations`, keyed by tool id) and
+  server-side (the conversation workflow's `ToolContinuations`, keyed by tool id) and
   re-injecting it directly into the tool's next-turn input — the value never
   passes through anything the LLM planner reads or writes. Blast radius, if
-  the session store itself were compromised, remains bounded to recipes
+  the workflow's state were compromised, remains bounded to recipes
   within the same authenticated Mealie account/group (`MEALIE_API_TOKEN`
   can't reach other tenants).
 
@@ -317,7 +324,7 @@ Copilot-CLI-based `copilot-swe`/`copilot-swe-agent` (see
   the Job to GitHub + Anthropic hosts is a recommended additional control
   (tool/agent Jobs currently have none).
 - **The former `swe` marker is repo/branch/PR identity, now round-tripped
-  through the orchestrator's session store instead of chat history.**
+  through the conversation workflow's state instead of chat history.**
   Continuing the same PR across separate coding-task turns needs this
   agent's repo/branch/PR/session to survive between `AgentRun` episodes.
   Originally (ADR 0013, ADR 0016) this rode as a `<!-- swe: repo=… branch=…
@@ -327,12 +334,12 @@ Copilot-CLI-based `copilot-swe`/`copilot-swe-agent` (see
   conversation could in principle redirect work to a different repo/branch.
   [ADR 0017](adr/0017-continuation-tokens-via-session-store.md) replaced
   this: the agent now returns the encoded marker as `reply.result`, a
-  structured field on the NATS `reply` message
+  structured field on the agent protocol's `reply` message
   (`framework/messaging/src/agent-protocol.ts`) that is never part of the chat
-  `message` text. The orchestrator stores it server-side
-  (`SessionRecord.agentContinuations`, keyed by agent id) and re-injects it as
+  `message` text. The orchestrator stores it server-side (the conversation
+  workflow's `AgentContinuations`, keyed by agent id) and re-injects it as
   a goal prefix on the next episode — the value never appears in anything the
-  user or the LLM planner reads. Blast radius, if the session store itself
+  user or the LLM planner reads. Blast radius, if the workflow's state
   were compromised, remains bounded to the App's installed repositories.
 
 ## LocalTool: registry code execution inside the orchestrator pod (ADR 0014)

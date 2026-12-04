@@ -5,38 +5,56 @@ the same parent-facing protocol, so a conversation cannot tell them apart.
 
 | | When to use it |
 | - | -------------- |
-| **Bridged** (`durable-agents.dev/bridged: "true"`) | An **existing** upstream agent — `claude-code-swe-agent`, `opencode-swe-agent`. Launched as the ordinary `AgentRun` it always was, driven over the existing bidirectional NATS protocol, image untouched. |
+| **Bridged** (`durable-agents.dev/bridged: "true"`) | An **existing** upstream agent — `claude-code-swe-agent`, `opencode-swe-agent`. Launched as the ordinary `AgentRun` it always was, driven over its bidirectional agent protocol, carried over HTTP. |
 | **Checkpoint-resume** (`durable-agents.dev/step-tool`) | A **new** agent, where no pod need exist while a human thinks. The rest of this document. |
 
 ## Bridged: an unmodified upstream agent
 
-`BridgedAgentWorkflow` creates the `AgentRun` CR, and a worker-side bridge
-translates the NATS up/down protocol into workflow signals. The agent's image,
-its protocol and its CR are all unchanged — the only thing that changes is
-which side of the conversation is durable.
+`BridgedAgentWorkflow` creates the `AgentRun` CR, and the agent talks to the
+workflow over HTTP on the engine gateway's callback listener
+([ADR 0064](../../../../docs/adr/0064-remove-nats-and-redis.md) §3,
+[`internal/gateway/agentchannel.go`](../internal/gateway/agentchannel.go)).
+The channel reuses the run's `RECIPE_CALLBACK_URL`
+(`<base>/callback/<workflowId>/<runId>`) and `RECIPE_CALLBACK_SECRET`, which
+every `AgentRun` already gets, so the controller injects nothing new:
 
-That difference shows up in one place. Upstream's ADR 0033 makes an agent
-**hold** its concluding `reply`, re-offering every 10s until acked, because the
-orchestrator holding the wait can be rolled away mid-turn and core NATS
-discards a message nobody is subscribed to. A workflow does not get rolled
-away, so the bridge acks on receipt — which ADR 0033 names as its own exit
-condition.
+- **Up:** the agent POSTs each message to `<callbackUrl>/up`, HMAC-signed like
+  a tool event. The gateway validates it against the wire contract and
+  signals the workflow (`agent-run-up::<runId>`). It answers 202 once Temporal
+  has the signal, 410 if the workflow is gone, 401 for a bad signature, 400
+  for a contract violation and 502 if the signal could not be delivered.
+- **Down:** the workflow appends down-messages (`prompt`, `cancel`,
+  `tool_result`) to an outbox in its own state and serves it from the
+  `agent-down` query. The agent long-polls `<callbackUrl>/down` with the
+  signed body `{"after": <highest seq it has>}`; the gateway queries the
+  outbox every 500 ms and answers as soon as there is something newer, or with
+  an empty list after 25 s. Queries write no history, so an idle agent costs
+  the workflow nothing.
 
-The hold is not pointless, though, and the ack ordering is the reason: the
-bridge process is **not** the workflow. The ack is sent only *after* Temporal
-accepts the signal, so a bridge crash in between leaves the agent still
-holding, which is the recoverable state. Re-offers reuse their original `seq`,
-so a duplicate is recognisable and is re-acked rather than re-delivered.
+Because the workflow owns both sides, any gateway replica can carry any
+message and a rollout strands nothing: there is no subscription to re-attach.
 
-Enable with `AGENT_NATS_URL` on the worker.
+Upstream's ADR 0033 makes an agent **hold** its concluding `reply` (or
+`failed`), re-offering it until acked. Over HTTP the 2xx for that POST *is*
+the ack: `@aktis/agent-runtime`'s `HttpChannel` delivers it to the runtime as
+the `reply_ack`, and since the gateway answers only after Temporal accepted
+the signal, a gateway crash in between leaves the agent still holding, which
+is the recoverable state. The hold is now just a delivery retry against a
+gateway that is briefly unreachable. The workflow de-duplicates **every**
+up-message by `seq`, since an HTTP retry after a lost response could otherwise
+repeat a `tool_call` and run the tool twice.
+
+The worker needs only `CALLBACK_BASE_URL`, which tool runs already require.
+A ready agent that goes silent for `AGENT_IDLE_TIMEOUT_SECONDS` (default 10
+minutes) is given up on and its `AgentRun` stopped.
 
 ## Checkpoint-resume: the contract for new agents
 
 Heavyweight agents that need a real container environment (opencode-swe-agent
 running git + a coding CLI) don't fit the declarative `AgentWorkflow` loop.
-In Aktis they ran as long-lived `AgentRun` Jobs holding a
-bidirectional NATS conversation — including idling alive while a human
-answered `session.ask()`. Here they become **checkpoint-resume Jobs**:
+As bridged agents they run as long-lived `AgentRun` Jobs holding a
+bidirectional conversation — including idling alive while a human
+answers `session.ask()`. Here they become **checkpoint-resume Jobs**:
 
 - Each work step is one ordinary tool Job (a `ToolRun`), launched by
   `PodAgentWorkflow` and reported over the ordinary HMAC event stream.
@@ -112,11 +130,11 @@ pointing at Aktis's integration-gateway. Dev fallback:
 
 ## Adapting opencode-swe-agent (upstream follow-ups)
 
-The current image speaks `@aktis/agent-runtime` (NATS). The
+The current image speaks `@aktis/agent-runtime`'s two-way channel. The
 adapter change: replace `runAgent(handler)` with the tool contract —
 `extractContinuationToken(argv[1])` (already exists as `marker.ts` +
 `continuation.ts` logic), run one opencode step, and emit the envelope via
-the existing `@aktis/messaging` CallbackSink instead of a NATS
+the existing `@aktis/messaging` CallbackSink instead of a channel
 reply. `session.ask()` becomes "return a question envelope and exit."
 
 Known upstream gaps:
@@ -126,7 +144,7 @@ Known upstream gaps:
    authorization pre-flight resolves the token and writes it to the per-run
    Secret the step Job references. End to end, no gap left.
 2. ~~**opencode image adaptation**~~ — **no longer required.** ADR 0002's D2
-   keeps the NATS `AgentRun` channel alongside checkpoint-resume, so
+   keeps the bridged `AgentRun` channel alongside checkpoint-resume, so
    `opencode-swe-agent` and `claude-code-swe-agent` run unchanged via the
    bridge. Adapting an image to the step contract is now an optimisation (no
    pod idles on a human), not a precondition for anything.

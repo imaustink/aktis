@@ -137,6 +137,16 @@ helm upgrade agent-controller orchestrator/charts/aktis -n controller-agent \
   NetworkPolicy) — a hand-applied Helm-templated object has no
   `meta.helm.sh/release-name` annotations and fails the next `helm upgrade`'s
   ownership check. See the example block in [values.yaml](values.yaml).
+- **No NATS or Redis of its own.** Temporal holds every conversation, session
+  page and agent channel ([ADR 0064](../../../docs/adr/0064-remove-nats-and-redis.md)).
+  When upgrading, drop these keys from override files; Helm ignores them, so a
+  leftover does nothing: `nats.*`, `temporal-engine.nats.*`,
+  `core-controller.nats.*`, `agent-orchestrator.redis.*`,
+  `agent-orchestrator.config.redisUrl`,
+  `integration-gateway.identityLink.redisUrl` and
+  `integration-gateway.sessionPage.redisUrl`. How long an idle conversation
+  keeps its state is `temporal-engine.conversationIdleTimeoutSeconds`
+  (default 7 days). Langfuse's and Open WebUI's own Redis are unaffected.
 - **CRDs are never removed by Helm.** Uninstalling this release leaves the
   CRDs (and thus any surviving `community-components` CRs) in place; delete
   them explicitly if you want a full teardown.

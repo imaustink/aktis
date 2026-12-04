@@ -118,8 +118,8 @@ is allowed to run against, so the allowed list is hardcoded
 (`e2e/support/guard.ts`) and this file is the single, deliberate way to add one
 more. Do not point it at a cluster you care about.
 
-A cluster used this way needs a default StorageClass (qdrant, NATS and Redis
-claim volumes) and nodes that can run `linux/arm64` or `linux/amd64` images
+A cluster used this way needs a default StorageClass (qdrant claims a
+volume) and nodes that can run `linux/arm64` or `linux/amd64` images
 matching your machine.
 
 ## Adding a provider

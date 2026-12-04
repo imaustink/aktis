@@ -1,6 +1,6 @@
 # 0026. Live opencode session, tunneled over the existing NATS channel
 
-Status: accepted
+Status: accepted. Superseded by [ADR 0064](0064-remove-nats-and-redis.md), which removed the tunnel.
 
 ## Context
 

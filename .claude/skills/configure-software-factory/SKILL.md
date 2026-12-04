@@ -51,7 +51,7 @@ Collect these, and ask for anything you can't discover:
 
 ## Phase 2: Audit prerequisites (read-only)
 
-Run the checks in doc §3 (P1–P7) and report a table: requirement, status,
+Run the checks in doc §3 (P1–P6) and report a table: requirement, status,
 evidence. Common gaps and what to do about them:
 
 - **CRDs too old** (`kubectl explain eventtrigger.spec.onComplete.serialize`
@@ -86,7 +86,7 @@ evidence. Common gaps and what to do about them:
 - **`pollTimeoutMs` below the agent run timeout** (chart default 15 min vs an 8h
   run): set it to `"29100000"`.
 
-Check: every P1–P7 item is green, or the human has signed off on the gap.
+Check: every P1–P6 item is green, or the human has signed off on the gap.
 
 ## Phase 3: GitHub App and secrets
 

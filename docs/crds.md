@@ -111,7 +111,7 @@ directly, so the controller owns all Job creation and RBAC
 - **Key spec fields:**
   - `toolRef` (string, **required**) — the `Tool` to launch.
   - `args` ([]string) — appended after the Tool's static args.
-  - `callback` (**required**) — exactly one delivery mode: HTTP (`url` + HMAC `secretRef`) or NATS (`natsSubject` + `natsUrl`).
+  - `callback` (**required**) — the HTTP event callback: `url` plus the HMAC `secretRef`. `natsSubject` and `natsUrl` are deprecated and stay in the schema only so old objects decode; a run that sets either fails with reason `NATSTransportRemoved` and gets no Job ([ADR 0064](adr/0064-remove-nats-and-redis.md)).
   - `secretEnv` ([]SecretEnvVar) — per-invocation secrets, merged over the Tool's (run entry wins on a name clash) — e.g. a per-user token.
   - `timeoutSeconds` (int32, default 300).
 - **Status:** `phase` (enum `Pending;Running;Succeeded;Failed`, derived from the owned Job), `jobName`, `startTime`, `completionTime`, `message`, `conditions`.
@@ -154,7 +154,7 @@ mirrors `Tool` so agents join the same RBAC-scoped retrieval
 natural-language `goal` and the target is an `Agent`.
 
 - **Authored by:** system — created by the orchestrator (or another caller).
-- **Key spec fields:** `agentRef` (**required**), `goal` (string, **required**), `callback` (**required**, reuses the ToolRun HMAC/NATS protocol), `secretEnv` (merged over the Agent's), `timeoutSeconds`, `readOnly` (`AGENT_READ_ONLY`), `params` (`AGENT_PARAMS`), `identityMode` (`AGENT_IDENTITY_MODE`: the mode the engine decided, describing the credentials actually given), `contentCapture` (`content` → `AGENT_TRACE_CONTENT=true`; ADR 0050 §5), `launch` (immutable launch audit record: entry point, launcher, sender, trigger, requested mode and source, per-provider read/write credential owner, target repository, and the `traceId`/`traceparent` of the launching turn; [ADR 0049](adr/0049-configurable-agent-identity-mode.md) §3, [ADR 0050](adr/0050-agent-observability-with-langfuse.md) §1).
+- **Key spec fields:** `agentRef` (**required**), `goal` (string, **required**), `callback` (**required**, the ToolRun HMAC callback; the agent also uses its URL and secret as its two-way channel to the workflow, [messaging.md](messaging.md#agents-in-a-cluster)), `secretEnv` (merged over the Agent's), `timeoutSeconds`, `readOnly` (`AGENT_READ_ONLY`), `params` (`AGENT_PARAMS`), `identityMode` (`AGENT_IDENTITY_MODE`: the mode the engine decided, describing the credentials actually given), `contentCapture` (`content` → `AGENT_TRACE_CONTENT=true`; ADR 0050 §5), `launch` (immutable launch audit record: entry point, launcher, sender, trigger, requested mode and source, per-provider read/write credential owner, target repository, and the `traceId`/`traceparent` of the launching turn; [ADR 0049](adr/0049-configurable-agent-identity-mode.md) §3, [ADR 0050](adr/0050-agent-observability-with-langfuse.md) §1).
 - **Status:** same shape as `ToolRun` — `phase`, `jobName`, timings, `message`, `conditions`.
 - **Acted on by:** `agentrun_controller.go` (owns a `batch/v1` Job).
 - **Sample:** `config/samples/tool_v1alpha1_agentrun.yaml`.

@@ -87,16 +87,12 @@ the same container code runs everywhere.
 | `stdout` (default) | `StdoutSink`   | final recipe envelope only     | legacy/back-compat, local dev     |
 | `events`           | `StdoutSink`   | NDJSON (one event per line)    | local dev with full stream        |
 | `file`             | `FileSink`     | NDJSON appended to a file      | mounted volume, durable, no broker|
-| `callback`         | `CallbackSink` | one HTTP POST per event        | async notification / serverless   |
-| `nats`             | `NatsSink`     | one NATS publish per event     | in-cluster, no shared HMAC secret |
+| `callback`         | `CallbackSink` | one HTTP POST per event        | in-cluster runs, async notification |
 | (in-process)       | `MemorySink`   | none: events kept in memory    | tests, embedding a tool           |
 
-`NatsSink` loads the NATS client only when it first emits, so importing
-`@aktis/messaging` never loads it (ADR 0047). A tool on any other
-transport, or code that only needs the protocol schemas, doesn't carry it.
-
-Planned: a durable broker sink (JetStream or Redis Streams) for replayable,
-at-least-once delivery with a cancel backchannel — see Roadmap.
+In a cluster, core-controller always sets `callback`: the engine's gateway
+turns each signed POST into a signal to the workflow that launched the run
+([ADR 0064](adr/0064-remove-nats-and-redis.md)). There is no broker.
 
 ## Running without infrastructure
 
@@ -124,7 +120,35 @@ console.log(await outcome); // { status: "replied", message, result }
 ```
 
 The same handler runs unchanged in a cluster, where `runAgent()` reads its
-config from the environment and talks NATS.
+config from the environment and talks to its workflow over HTTP (see
+[Agents in a cluster](#agents-in-a-cluster)).
+
+## Agents in a cluster
+
+A pod agent's conversation with its workflow is two-way, but it rides the
+same callback URL and secret a tool run gets (`RECIPE_CALLBACK_URL`,
+`<base>/callback/<workflowId>/<runId>`, and `RECIPE_CALLBACK_SECRET`), so
+core-controller injects nothing agent-specific. `HttpChannel` in
+[`@aktis/agent-runtime`](../framework/agent-runtime/src/channel.ts) is the
+runtime's side; the engine gateway's
+[agentchannel.go](../orchestrator/engines/temporal/internal/gateway/agentchannel.go)
+is the other ([ADR 0064](adr/0064-remove-nats-and-redis.md) §3).
+
+- **Up:** `POST <callbackUrl>/up`, the agent message as the body, signed
+  `x-signature: sha256=<hmac>` like a tool event. The gateway validates it and
+  signals the workflow; a 2xx means Temporal has the message. For a `reply` or
+  `failed`, that 2xx is the `reply_ack`, so the runtime re-sends a concluding
+  message until it gets one (`AGENT_REPLY_ACK_RETRY_MS`, up to
+  `AGENT_REPLY_ACK_TIMEOUT_MS`).
+- **Down:** a long poll, `POST <callbackUrl>/down` with the signed body
+  `{"after": <highest down seq received>}`. The gateway answers with the
+  workflow's newer outbox messages as soon as there are any, or an empty list
+  after about 25 s. Failed polls back off from 1 s to 10 s.
+- **410** from either means the workflow is gone. The run is over, and the
+  runtime treats it as a `cancel`.
+
+The workflow de-duplicates every up-message by `seq`, so a retry after a lost
+response is harmless.
 
 ## HTTP callback security
 
@@ -165,10 +189,7 @@ since they may echo untrusted extracted content.
 
 ## Roadmap
 
-- **BrokerSink** (NATS/JetStream or Redis Streams): durable, ordered,
-  at-least-once delivery on `jobs.<job_id>.events`; late attach/replay; cancel
-  via a `jobs.<job_id>.control` backchannel.
 - **Artifact object store** (MinIO/S3): upload large/binary payloads and emit
   `ArtifactRef { uri, sha256, bytes, content_type }`; prefer parent-minted
   pre-signed PUT URLs (least privilege).
-- **Local dev compose** (NATS + MinIO) and a parent consumer reference.
+- **Local dev compose** (MinIO) and a parent consumer reference.

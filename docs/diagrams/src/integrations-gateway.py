@@ -4,7 +4,7 @@ from iso import Scene
 def build():
     s = Scene(unit=24)
     s.legend = [("purple", "external callers"), ("gold", "Aktis services"), ("green", "run CRs"),
-                ("red", "session store")]
+                ("red", "session state")]
     z = 0.4
 
     # where events come from, and where replies go back to
@@ -27,7 +27,7 @@ def build():
     s.block(42.5, 1.6, z, 5.2, 3.2, 1.4, "gold", label="agent-orchestrator", sub="/invoke · /v1/chat/completions", top=True)
     s.block(43, 9.6, z, 3.6, 2.6, 0.8, "green", label="ToolRun")
     s.block(43, 15.6, z, 3.6, 2.6, 0.8, "green", label="AgentRun")
-    s.cylinder(45.1, -6.2, z, 1.3, 1.4, "red", label="SessionStore", sub="Redis / in-memory")
+    s.cylinder(45.1, -6.2, z, 1.3, 1.4, "red", label="Conversation", sub="Temporal workflow")
 
     # in: every adapter into the same pipeline
     for y in rows:

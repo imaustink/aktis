@@ -279,9 +279,10 @@ Since ADR 0012 this facade is also where **conversation sessions** attach:
 when the request carries Open WebUI's `X-OpenWebUI-Chat-Id` header (sent when
 its deployment sets `ENABLE_FORWARD_USER_INFO_HEADERS=true`; `/invoke`
 accepts an equivalent optional `session_id` body field), the turn's selected
-skill id is remembered in an in-memory session store (sliding TTL) and
-offered to the graph's `checkActiveSkill` node on the conversation's next
-turn. No conversation id → fully stateless per-turn selection, exactly as
+skill id is remembered in the conversation's `ConversationWorkflow` and
+offered to the skill-continuity check on the conversation's next turn. The
+workflow stays open between turns for `CONVERSATION_IDLE_TIMEOUT_SECONDS`
+(default 7 days, ADR 0064 §1), so any facade replica serves the next turn. No conversation id → fully stateless per-turn selection, exactly as
 before. The record is bound to the resolved identity subject and stores only
 the skill *id* — content is re-fetched RBAC-filtered every turn. Separately,
 a bounded window of the prior conversation (both roles, char-capped) is
@@ -368,11 +369,6 @@ existing SSRF/prompt-injection mitigations:
   there is no server-side conversation store: anything outside that bounded
   window (or that the chat client doesn't resend) is gone, same underlying
   gap as ADR 0007's "no multi-turn memory."
-- Session store scale-out: the ADR 0012 session store is in-memory and
-  assumes the chart's default single replica — with multiple replicas,
-  sessions fragment across pods (harmless: turns fall back to per-turn
-  selection). A shared store (e.g. Redis) behind the same `SessionStore`
-  port is the follow-up if the HPA is ever enabled.
 
 ## Related
 

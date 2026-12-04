@@ -162,7 +162,6 @@ Check each one before installing triggers. The commands are read-only.
 | P4 | A **GitHub App** installed on the target repositories ([§4.1](#41-github-app)) | App settings page, "Install App" |
 | P5 | A SWE **Agent** CR is enabled (`claude-code-swe-agent` or `opencode-swe-agent`, from the community-components chart), using the same GitHub App's credentials | `kubectl get agents -n <ns>` lists it, Ready |
 | P6 | Sender-assertion secret set on **both** sides: `GATEWAY_SENDER_ASSERTION_SECRET` (gateway, and temporal-engine `senderAssertion`) equals `AGENT_SENDER_ASSERTION_SECRET` (agent-orchestrator). Without it, agent-orchestrator fails Temporal-mode trigger turns rather than send them unsigned | both Secrets have the key with the same value |
-| P7 | Redis for the orchestrator/gateway (the chart's bundled `agent-orchestrator.redis.enabled: true` is fine) | `kubectl get pods -n <ns> \| grep redis` |
 
 ## 4. Setup, step by step
 
@@ -279,7 +278,7 @@ integration-gateway:
     pollTimeoutMs: "29100000"
     # runEventMaxDepth: 12      # global hop cap; per-trigger caps live in CEL
   sessionPage:
-    publicBaseUrl: "https://<gateway host>"   # optional: live session link in ack comments
+    publicBaseUrl: "https://<gateway host>"   # optional: session page link in ack comments
 ```
 
 ### 4.6 Render and install the triggers

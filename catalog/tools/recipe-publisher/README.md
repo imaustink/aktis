@@ -189,14 +189,14 @@ directly.
 - **The update marker no longer round-trips through chat history** (see
   [docs/adr/0017](../../../docs/adr/0017-continuation-tokens-via-session-store.md)):
   the orchestrator strips it from this tool's own output before it reaches
-  the transcript and re-injects it directly from its session store on the
+  the transcript and re-injects it directly from the conversation workflow on the
   next call for the same recipe (keyed by source URL, not just tool id, so
   distinct recipes in one conversation can't collide). Previously the marker
   survived in the visible chat reply and was carried forward by the model,
   which was a documented, accepted risk (a sufficiently effective prompt
   injection could in principle cause the assistant to echo back a different
-  slug); that surface is now closed. Blast radius, if the session store
-  itself were compromised, remains bounded to recipes within the same
+  slug); that surface is now closed. Blast radius, if the workflow's state
+  were compromised, remains bounded to recipes within the same
   authenticated Mealie account/group (`MEALIE_API_TOKEN` can't reach other
   tenants).
 
@@ -209,10 +209,11 @@ directly.
 - Equipment/tool matching is name-based (case-insensitive exact match) — near
   duplicates ("stand mixer" vs "stand-mixer") will create separate tools
   rather than being merged.
-- Update-in-place relies on the orchestrator's session store still holding
+- Update-in-place relies on the conversation workflow still holding
   this recipe's continuation token (or, when calling the tool directly,
   on the caller correctly carrying the marker forward verbatim) — losing it
-  (session TTL/eviction, or a direct caller dropping it) results in a
+  (the conversation idling past `CONVERSATION_IDLE_TIMEOUT_SECONDS`, default
+  7 days, or a direct caller dropping it) results in a
   duplicate recipe being created instead of the existing one being updated.
 
 ## Project layout

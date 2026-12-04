@@ -1,6 +1,6 @@
 # 0025. Triage agent improvements: upfront "starting work" comment + session page
 
-Status: accepted
+Status: accepted. Superseded in part by [ADR 0064](0064-remove-nats-and-redis.md): session pages are Temporal workflows, not Redis or in-memory entries.
 
 ## Context
 
