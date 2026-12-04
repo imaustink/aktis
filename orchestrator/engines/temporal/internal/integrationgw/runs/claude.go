@@ -14,6 +14,8 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/integrationgw/claudeauth"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/integrationgw/credstore"
@@ -286,7 +288,7 @@ func (t *TemporalClaudeCredentials) Refresh(ctx context.Context, subject string,
 	defer cancel()
 	var result ClaudeCredentialRefreshResult
 	if err := run.Get(waitCtx, &result); err != nil {
-		if waitCtx.Err() != nil && ctx.Err() == nil {
+		if ctx.Err() == nil && (waitCtx.Err() != nil || isWaitCut(err)) {
 			return "", fmt.Errorf("the refresh did not finish within %dms", wait.Milliseconds())
 		}
 		return "", err
@@ -298,6 +300,19 @@ func (t *TemporalClaudeCredentials) Refresh(ctx context.Context, subject string,
 		return "", nil
 	}
 	return credstore.DecryptField(t.Key, result.SealedCredentialsJSON)
+}
+
+// isWaitCut reports whether err is the result fetch being cut short by a
+// deadline or a cancellation. While the caller's ctx is live, the only such
+// source is the Wait timeout, and the long poll can surface it -- as a gRPC
+// DeadlineExceeded, or a stream reset (Canceled) -- a moment before waitCtx
+// itself reports done.
+func isWaitCut(err error) bool {
+	var deadline *serviceerror.DeadlineExceeded
+	var canceled *serviceerror.Canceled
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.As(err, &deadline) || errors.As(err, &canceled) ||
+		grpcstatus.Code(err) == codes.DeadlineExceeded || grpcstatus.Code(err) == codes.Canceled
 }
 
 // EnsureSweep makes sure the one sweep runs; one already running is left
