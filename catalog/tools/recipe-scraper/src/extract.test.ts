@@ -32,7 +32,7 @@ beforeEach(() => {
 describe("extract (web)", () => {
   it("reads the archived copy when the site answers with a bot check", async () => {
     vi.mocked(extractWeb).mockRejectedValue(blocked);
-    vi.mocked(extractArchived).mockResolvedValue(archived);
+    vi.mocked(extractArchived).mockResolvedValue({ extraction: archived });
     const onArchiveFallback = vi.fn(async () => {});
 
     await expect(extract("web", safe, { archiveFallback: true, onArchiveFallback })).resolves.toBe(archived);
@@ -40,11 +40,20 @@ describe("extract (web)", () => {
     expect(onArchiveFallback).toHaveBeenCalledOnce();
   });
 
-  it("rethrows the bot check when the archive has no usable copy", async () => {
+  it("reports the bot check, and why the archive didn't help, when it has no usable copy", async () => {
     vi.mocked(extractWeb).mockRejectedValue(blocked);
-    vi.mocked(extractArchived).mockResolvedValue(null);
+    vi.mocked(extractArchived).mockResolvedValue({ reason: "archive index: HTTP 429" });
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 
-    await expect(extract("web", safe, { archiveFallback: true })).rejects.toBe(blocked);
+    const err = await extract("web", safe, { archiveFallback: true }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SiteBlockedError);
+    expect(err).toMatchObject({ host: "www.nestle.com" });
+    const { code, message } = toPipelineError(err);
+    expect(code).toBe("site_blocked");
+    expect(message).toContain("Cloudflare bot check; no archived copy could be read: archive index: HTTP 429");
+    expect(message).toContain("paste the recipe text");
+    expect(stderr).toHaveBeenCalledWith("archive fallback failed: archive index: HTTP 429\n");
+    stderr.mockRestore();
   });
 
   it("doesn't ask the archive when the fallback is turned off", async () => {

@@ -165,9 +165,13 @@ doesn't try to get past it. It asks the Internet Archive for its most recent
 successful capture of the URL ([src/extractors/archive.ts](src/extractors/archive.ts))
 and reads that instead, adding a warning with the snapshot's date. The
 rendered recipe says so too: a note naming the snapshot's date, and an
-`[Archived copy](…)` link next to `[Source](…)`. With no usable capture
-(none exists, or archive.org is unreachable or doesn't answer within
-`RECIPE_FETCH_TIMEOUT_MS`), the job fails with `site_blocked`.
+`[Archived copy](…)` link next to `[Source](…)`. The capture is looked up in
+the CDX index first and, if that fails or finds nothing, through the
+availability API on archive.org; a network error, 429 or 5xx gets one retry,
+and the whole fallback shares one `RECIPE_ARCHIVE_TIMEOUT_MS` budget. With no
+usable capture, the job fails with `site_blocked`, and its message (and
+stderr) says why the archive didn't help, e.g. `no archived copy could be
+read: archive index: HTTP 429; availability API: timed out after 60s`.
 
 ## Output contract
 
@@ -240,6 +244,7 @@ All configuration is via environment variables ([src/config.ts](src/config.ts)).
 | `RECIPE_FETCH_TIMEOUT_MS` | `30000` | guarded fetch timeout |
 | `RECIPE_MAX_REDIRECTS` | `5` | max redirects for guarded fetch |
 | `RECIPE_USER_AGENT` | unset | UA override for fetches & the browser. Unset, the browser reports its real Chrome version and plain fetches use a generic Chrome UA |
+| `RECIPE_ARCHIVE_TIMEOUT_MS` | `60000` | budget for the whole archive fallback (lookups, retries and the snapshot download) |
 | `RECIPE_ARCHIVE_FALLBACK` | `true` | when a web page answers with a bot check, read the Internet Archive's most recent copy instead; this sends the full URL to archive.org (`false` to turn off, e.g. where URLs may be private) |
 
 ### Video

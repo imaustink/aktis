@@ -38,6 +38,11 @@ export interface AppConfig {
    * this off).
    */
   archiveFallback: boolean;
+  /**
+   * Budget for the whole archive fallback (index lookups, retries and the
+   * snapshot download together), `RECIPE_ARCHIVE_TIMEOUT_MS`.
+   */
+  archiveTimeoutMs: number;
   /** Message-passing transport for events (see ../../docs/messaging.md and src/messaging/index.ts). */
   transport: "stdout" | "events" | "file" | "callback" | "nats";
   /** Correlation id for this tool call; generated if not provided. */
@@ -104,6 +109,7 @@ export const config: AppConfig = {
   maxRedirects: num(process.env.RECIPE_MAX_REDIRECTS, 5),
   userAgent: process.env.RECIPE_USER_AGENT || undefined,
   archiveFallback: process.env.RECIPE_ARCHIVE_FALLBACK !== "false",
+  archiveTimeoutMs: num(process.env.RECIPE_ARCHIVE_TIMEOUT_MS, 60_000),
   transport: transport(process.env.RECIPE_TRANSPORT),
   jobId: process.env.RECIPE_JOB_ID ?? randomUUID(),
   eventsPath: process.env.RECIPE_EVENTS_PATH ?? "/tmp/recipe-events.ndjson",

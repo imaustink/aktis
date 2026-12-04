@@ -41,11 +41,17 @@ export async function extract(
         } catch (err) {
           if (!(err instanceof SiteBlockedError) || !archiveFallback) throw err;
           // The site refused us; its archived copy is the next best thing.
-          // No copy (or no archive) leaves the original site_blocked report.
+          // No copy (or no archive) leaves the site_blocked report, with why
+          // the archive didn't help: in the job's message, where it outlives
+          // the pod, and on stderr.
           await options.onArchiveFallback?.();
           const archived = await extractArchived(safe.url, err.detail);
-          if (!archived) throw err;
-          return archived;
+          if ("extraction" in archived) return archived.extraction;
+          process.stderr.write(`archive fallback failed: ${archived.reason}\n`);
+          throw new SiteBlockedError(
+            err.host,
+            `${err.detail}; no archived copy could be read: ${archived.reason}`,
+          );
         }
       case "tiktok_photo":
         return await extractTikTokPhoto(safe);
