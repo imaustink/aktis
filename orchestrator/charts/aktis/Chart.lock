@@ -26,5 +26,8 @@ dependencies:
 - name: langfuse
   repository: https://langfuse.github.io/langfuse-k8s
   version: 2.2.4
-digest: sha256:8d96d9518d0038275b27d0bd82df5d4619f660da49213580dfc98c74d5321fdd
-generated: "2026-11-11T15:17:50.882966-07:00"
+- name: reloader
+  repository: https://stakater.github.io/stakater-charts
+  version: 2.2.20
+digest: sha256:da5fdd266bb456843e0fb4597336b537e1654784f27021f663c6510811243c40
+generated: "2026-12-04T06:32:16.869881-08:00"

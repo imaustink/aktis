@@ -10,6 +10,7 @@ independently:
 | `core-controller` | The Go/kubebuilder operator + the Tool/Skill/ToolRun/Agent/AgentRun/LocalTool CRDs (from its `crds/` dir) | on |
 | `openwebui` | Optional [Open WebUI](https://github.com/open-webui/open-webui) chat UI in front of the orchestrator's OpenAI-compatible facade | off |
 | `nats` | Optional NATS JetStream server for the queue-based tool-result channel | off |
+| `reloader` | Optional [Stakater Reloader](https://github.com/stakater/Reloader), scoped to the release namespace: restarts the chart's workloads when a Secret or ConfigMap they use changes | off |
 
 The Tool/Skill/Agent **catalog** (the actual custom resources tools/skills/
 agents are registered as) is a separate top-level chart —
@@ -138,6 +139,17 @@ helm upgrade agent-controller orchestrator/charts/aktis -n controller-agent \
   NetworkPolicy) — a hand-applied Helm-templated object has no
   `meta.helm.sh/release-name` annotations and fails the next `helm upgrade`'s
   ownership check. See the example block in [values.yaml](values.yaml).
+- **Restart on Secret/ConfigMap changes (Reloader).** Every long-running
+  Deployment/StatefulSet carries `reloader.stakater.com/auto: "true"`
+  (`global.reloadOnChange`, on by default; the upstream openwebui, its Redis,
+  nats and nats-box get it from their own values in [values.yaml](values.yaml)).
+  The annotation does nothing by itself: a
+  [Stakater Reloader](https://github.com/stakater/Reloader) watching the
+  namespace acts on it. If your cluster already runs one, that's all you need.
+  Otherwise set `reloader.enabled: true` for one scoped to this namespace
+  (a Role, no ClusterRole; opt-in workloads only; Jobs and CronJobs never
+  restarted). The bundled qdrant has no annotation: it only uses its own
+  ConfigMap, which its chart already rolls the pod on.
 - **CRDs are never removed by Helm.** Uninstalling this release leaves the
   CRDs (and thus any surviving `community-components` CRs) in place; delete
   them explicitly if you want a full teardown.
