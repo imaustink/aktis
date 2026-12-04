@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -93,18 +94,41 @@ type runJobParams struct {
 	timeoutSeconds int32
 }
 
+// errNATSTransportRemoved is returned by buildRunJob for a run whose callback
+// still asks for the NATS transport. NATS was removed (docs/adr/0064); the
+// fields stay in the CRD only so existing objects decode. Failing the run is
+// deliberate: falling back to HTTP silently would hide a caller that still
+// expects NATS delivery.
+var errNATSTransportRemoved = errors.New("the NATS callback transport was removed (docs/adr/0064); use callback.url and callback.secretRef")
+
+// natsTransportRemovedReason is the Ready condition reason for a run rejected
+// with errNATSTransportRemoved.
+const natsTransportRemovedReason = "NATSTransportRemoved"
+
+// invalidRunReason picks the Ready condition reason for a run buildRunJob
+// rejected: a specific one for the removed NATS transport, fallback otherwise.
+func invalidRunReason(err error, fallback string) string {
+	if errors.Is(err, errNATSTransportRemoved) {
+		return natsTransportRemovedReason
+	}
+	return fallback
+}
+
 // buildRunJob builds the hardened one-shot Job every run kind launches
-// (ADR 0010). Supports two result-delivery modes:
-//   - HTTP callback (callback.URL set): injects RECIPE_TRANSPORT=callback,
-//     RECIPE_CALLBACK_URL, and RECIPE_CALLBACK_SECRET (secretKeyRef).
-//   - NATS (callback.NatsSubject set): injects RECIPE_TRANSPORT=nats,
-//     RECIPE_NATS_SUBJECT, and RECIPE_NATS_URL. No HMAC secret required.
+// (ADR 0010). Results go over the HMAC HTTP callback: it injects
+// RECIPE_TRANSPORT=callback, RECIPE_CALLBACK_URL and RECIPE_CALLBACK_SECRET
+// (secretKeyRef). Pod agents use the same URL and secret for their channel to
+// the workflow (docs/adr/0064).
 //
-// Exactly one of the two modes must be configured; an error is returned if
-// neither URL nor NatsSubject is non-empty.
+// An error is returned when the deprecated callback.natsSubject or
+// callback.natsUrl is set (errNATSTransportRemoved), or when callback.url is
+// empty.
 func buildRunJob(p runJobParams) (*batchv1.Job, error) {
-	if p.callback.URL == "" && p.callback.NatsSubject == "" {
-		return nil, fmt.Errorf("job %s/%s: callback must set either url or natsSubject", p.namespace, p.jobName)
+	if p.callback.NatsSubject != "" || p.callback.NatsUrl != "" { //nolint:staticcheck // deprecated fields, read only to reject them
+		return nil, fmt.Errorf("job %s/%s: %w", p.namespace, p.jobName, errNATSTransportRemoved)
+	}
+	if p.callback.URL == "" {
+		return nil, fmt.Errorf("job %s/%s: callback.url is required", p.namespace, p.jobName)
 	}
 
 	timeout := defaultTimeoutSeconds
@@ -113,30 +137,19 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 	}
 
 	env := toCoreEnv(p.staticEnv, p.secretEnv, 3)
-
-	if p.callback.NatsSubject != "" {
-		// NATS delivery mode: no HMAC secret needed; subject is the capability.
-		env = append(env,
-			corev1.EnvVar{Name: "RECIPE_TRANSPORT", Value: "nats"},
-			corev1.EnvVar{Name: "RECIPE_NATS_SUBJECT", Value: p.callback.NatsSubject},
-			corev1.EnvVar{Name: "RECIPE_NATS_URL", Value: p.callback.NatsUrl},
-		)
-	} else {
-		// HTTP callback mode (backward-compatible default).
-		env = append(env,
-			corev1.EnvVar{Name: "RECIPE_TRANSPORT", Value: "callback"},
-			corev1.EnvVar{Name: "RECIPE_CALLBACK_URL", Value: p.callback.URL},
-			corev1.EnvVar{
-				Name: "RECIPE_CALLBACK_SECRET",
-				ValueFrom: &corev1.EnvVarSource{
-					SecretKeyRef: &corev1.SecretKeySelector{
-						LocalObjectReference: corev1.LocalObjectReference{Name: p.callback.SecretRef.Name},
-						Key:                  p.callback.SecretRef.Key,
-					},
+	env = append(env,
+		corev1.EnvVar{Name: "RECIPE_TRANSPORT", Value: "callback"},
+		corev1.EnvVar{Name: "RECIPE_CALLBACK_URL", Value: p.callback.URL},
+		corev1.EnvVar{
+			Name: "RECIPE_CALLBACK_SECRET",
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: p.callback.SecretRef.Name},
+					Key:                  p.callback.SecretRef.Key,
 				},
 			},
-		)
-	}
+		},
+	)
 
 	resources, err := toCoreResourceRequirements(p.resources)
 	if err != nil {

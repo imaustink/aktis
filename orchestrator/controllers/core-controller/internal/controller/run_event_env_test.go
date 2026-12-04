@@ -36,7 +36,10 @@ import (
 var _ = Describe("Run event env", func() {
 	ctx := context.Background()
 
-	callback := toolv1alpha1.ToolRunCallback{NatsSubject: "callbacks.event-env"}
+	callback := toolv1alpha1.ToolRunCallback{
+		URL:       "http://callback.test:8080/callback/wf/run",
+		SecretRef: toolv1alpha1.SecretKeySelector{Name: "callback-secret", Key: "secret"},
+	}
 
 	envOf := func(job *batchv1.Job) map[string]string {
 		out := map[string]string{}

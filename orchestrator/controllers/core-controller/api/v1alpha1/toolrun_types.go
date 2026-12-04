@@ -35,35 +35,35 @@ type SecretKeySelector struct {
 	Key string `json:"key"`
 }
 
-// ToolRunCallback describes where/how the launched Job reports results.
-// Exactly one delivery mode must be configured per ToolRun: HTTP callback
-// (set url + secretRef) or NATS (set natsSubject + natsUrl). When
-// natsSubject is non-empty the NATS path is used and url/secretRef are
-// ignored; when natsSubject is empty the HTTP callback path is used and
-// url/secretRef are required.
+// ToolRunCallback describes where/how the launched Job reports results: the
+// HMAC-signed HTTP callback (url + secretRef). An AgentRun's pod agent uses
+// the same callback for its channel to its workflow (docs/adr/0064).
 type ToolRunCallback struct {
 	// url is the in-cluster HTTP callback receiver endpoint, e.g.
 	// http://agent-orchestrator-callback.controller-agent.svc.cluster.local:8080
-	// Required when natsSubject is empty.
+	// The controller fails a run that leaves it empty.
 	// +optional
 	URL string `json:"url,omitempty"`
 
 	// secretRef selects the HMAC signing secret injected as RECIPE_CALLBACK_SECRET
 	// into the Job container's environment via secretKeyRef — never copied into
 	// the ToolRun spec/status in plaintext.
-	// Required when natsSubject is empty.
 	// +optional
 	SecretRef SecretKeySelector `json:"secretRef,omitempty"`
 
-	// natsSubject is the NATS subject the Job should publish its result events to,
-	// e.g. "callbacks.550e8400-e29b-41d4-a716-446655440000". When set, the Job
-	// uses RECIPE_TRANSPORT=nats instead of the HTTP callback path.
+	// natsSubject is no longer supported.
+	//
+	// Deprecated: the NATS callback transport was removed (docs/adr/0064). The
+	// field is kept only so existing objects still decode; a run that sets it
+	// fails with reason NATSTransportRemoved. Use url instead.
 	// +optional
 	NatsSubject string `json:"natsSubject,omitempty"`
 
-	// natsUrl is the NATS server URL the Job should connect to, e.g.
-	// "nats://nats.controller-agent.svc.cluster.local:4222". Required when
-	// natsSubject is set.
+	// natsUrl is no longer supported.
+	//
+	// Deprecated: the NATS callback transport was removed (docs/adr/0064). The
+	// field is kept only so existing objects still decode; a run that sets it
+	// fails with reason NATSTransportRemoved. Use url instead.
 	// +optional
 	NatsUrl string `json:"natsUrl,omitempty"`
 }

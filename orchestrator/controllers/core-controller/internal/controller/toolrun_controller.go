@@ -106,7 +106,7 @@ func (r *ToolRunReconciler) createJob(ctx context.Context, run *toolv1alpha1.Too
 
 	job, err := buildJob(run, &tool)
 	if err != nil {
-		return r.markFailed(ctx, run, "InvalidToolRun", err.Error())
+		return r.markFailed(ctx, run, invalidRunReason(err, "InvalidToolRun"), err.Error())
 	}
 
 	if err := controllerutil.SetControllerReference(run, job, r.Scheme); err != nil {
