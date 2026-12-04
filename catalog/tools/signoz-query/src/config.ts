@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
 
 export interface AppConfig {
-  transport: "stdout" | "events" | "file" | "callback" | "nats";
+  transport: "stdout" | "events" | "file" | "callback";
   jobId: string;
   eventsPath: string;
   callbackUrl: string | undefined;
   callbackSecret: string | undefined;
   callbackAllowedHosts: string[];
   callbackMaxRetries: number;
-  natsUrl: string | undefined;
-  natsSubject: string | undefined;
   /** Fixed, operator-configured SigNoz Query Service base URL. Never derived
    * from caller input -- this tool has no SSRF surface because of that. */
   signozBaseUrl: string;
@@ -44,7 +42,6 @@ function transport(raw: string | undefined): AppConfig["transport"] {
     case "events":
     case "file":
     case "callback":
-    case "nats":
       return raw;
     default:
       return "stdout";
@@ -59,8 +56,6 @@ export const config: AppConfig = {
   callbackSecret: process.env.SIGNOZ_CALLBACK_SECRET,
   callbackAllowedHosts: list(process.env.SIGNOZ_CALLBACK_ALLOWED_HOSTS),
   callbackMaxRetries: num(process.env.SIGNOZ_CALLBACK_MAX_RETRIES, 3),
-  natsUrl: process.env.SIGNOZ_NATS_URL,
-  natsSubject: process.env.SIGNOZ_NATS_SUBJECT,
   signozBaseUrl: process.env.SIGNOZ_BASE_URL ?? "",
   signozApiKey: process.env.SIGNOZ_API_KEY,
   maxLookbackMs: num(process.env.SIGNOZ_MAX_LOOKBACK_MS, 24 * 60 * 60 * 1000),

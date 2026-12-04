@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
  * `buildRunJob` (orchestrator/controllers/core-controller/internal/controller/run_job.go)
  * injects into every ToolRun-launched Job's container regardless of the
  * tool's own name. Every tool in this repo wired up as a production ToolRun
- * reads these same names so the callback/NATS result-delivery plumbing works
+ * reads these same names so the callback result-delivery plumbing works
  * end-to-end (see catalog/tools/github/src/config.ts's note on this).
  */
 export interface AppConfig {
@@ -31,7 +31,7 @@ export interface AppConfig {
   /** Timeout for a single Glyph API request. */
   fetchTimeoutMs: number;
   /** Message-passing transport for events (see ../../docs/messaging.md and src/messaging/index.ts). */
-  transport: "stdout" | "events" | "file" | "callback" | "nats";
+  transport: "stdout" | "events" | "file" | "callback";
   /** Correlation id for this tool call; generated if not provided. */
   jobId: string;
   /** File path for the `file` transport (NDJSON, append-only). */
@@ -47,10 +47,6 @@ export interface AppConfig {
   callbackAllowedHosts: string[];
   /** Delivery retry attempts for the callback transport. */
   callbackMaxRetries: number;
-  /** NATS server URL for the `nats` transport, e.g. nats://nats.svc:4222 */
-  natsUrl: string | undefined;
-  /** NATS subject to publish tool events to for the `nats` transport. */
-  natsSubject: string | undefined;
 }
 
 function num(raw: string | undefined, fallback: number): number {
@@ -72,7 +68,6 @@ function transport(raw: string | undefined): AppConfig["transport"] {
     case "events":
     case "file":
     case "callback":
-    case "nats":
       return raw;
     default:
       return "stdout";
@@ -95,6 +90,4 @@ export const config: AppConfig = {
   callbackSecret: process.env.RECIPE_CALLBACK_SECRET,
   callbackAllowedHosts: list(process.env.RECIPE_CALLBACK_ALLOWED_HOSTS),
   callbackMaxRetries: num(process.env.RECIPE_CALLBACK_MAX_RETRIES, 3),
-  natsUrl: process.env.RECIPE_NATS_URL,
-  natsSubject: process.env.RECIPE_NATS_SUBJECT,
 };

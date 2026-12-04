@@ -14,9 +14,15 @@ option go_package = "github.com/imaustink/aktis/framework/protocol/go/aktis/prot
 //   up   (agent -> orchestrator): AgentUpMessage
 //   down (orchestrator -> agent): AgentDownMessage
 //
-// Transport-agnostic: messages are plain JSON. The reference carrier is NATS,
-// one subject per direction keyed by the agent run id (`<prefix>.<id>.up` and
-// `<prefix>.<id>.down`, prefix `agent` by default).
+// Transport-agnostic: messages are plain JSON. The reference carrier is HTTP
+// on the engine gateway's callback port (ADR 0064), reusing the run's callback
+// URL and secret: up-messages go as `POST <callbackUrl>/up`, down-messages are
+// long-polled with `POST <callbackUrl>/down`, and every body is HMAC-signed
+// (`x-signature: sha256=<hmac>`) like a tool event.
+//
+// The types opencode_event, opencode_response, opencode_request,
+// session_idle and session_ended are unused since ADR 0064 and kept only for
+// wire compatibility.
 //
 // Human-in-the-loop has no dedicated ask/answer pair: an agent asks a question
 // by sending a `reply` with `final: false`, and the answer arrives as the next
@@ -128,20 +134,23 @@ message AgentUpMessage {
   optional string code = 10 [json_name = "code"];
 
   // opencode_event: one raw event from the agent's local session server,
-  // forwarded verbatim for a live viewer. Best-effort.
+  // forwarded verbatim for a live viewer. Best-effort. Unused; kept for wire
+  // compatibility (ADR 0064).
   google.protobuf.Value event = 11 [json_name = "event"];
 
   // opencode_response: the reply to a down `opencode_request`, correlated by
-  // requestId.
+  // requestId. Unused; kept for wire compatibility (ADR 0064).
   optional string request_id = 12 [json_name = "requestId"];
   optional int32 status = 13 [json_name = "status"];
   google.protobuf.Value body = 14 [json_name = "body"];
 
   // session_idle: the agent has replied but stays resident (and tunnelable)
-  // until this ISO 8601 time unless it sees more activity first.
+  // until this ISO 8601 time unless it sees more activity first. Unused; kept
+  // for wire compatibility (ADR 0064).
   optional string live_until = 15 [json_name = "liveUntil"];
 
-  // session_ended: the agent is about to exit.
+  // session_ended: the agent is about to exit. Unused; kept for wire
+  // compatibility (ADR 0064).
   optional string reason = 16 [json_name = "reason"];
 
   // tool_call: the agent's own loop calling a tool it was granted. Answered
@@ -225,6 +234,7 @@ message AgentDownMessage {
 
   // opencode_request: an HTTP call to forward into the agent's local session
   // server; answered by an up `opencode_response` with the same requestId.
+  // Unused; kept for wire compatibility (ADR 0064).
   optional string request_id = 9 [json_name = "requestId"];
   optional string method = 10 [json_name = "method"];
   optional string path = 11 [json_name = "path"];
@@ -232,8 +242,10 @@ message AgentDownMessage {
 
   // reply_ack: confirms the up `reply`/`failed` with this seq was received.
   // The agent holds its concluding message, re-offering it, until acked, so a
-  // lost publish (fire-and-forget transport, receiver restarting) does not
-  // lose the turn's outcome. Narration is deliberately never acked.
+  // lost delivery does not lose the turn's outcome. Over HTTP the
+  // agent-runtime's channel synthesizes it locally when the gateway answers
+  // 2xx for a concluding message, so the hold is a delivery retry. Narration
+  // is deliberately never acked.
   optional uint32 ack_seq = 13 [json_name = "ackSeq"];
 
   // tool_result: the answer to an up `tool_call` with the same callId.

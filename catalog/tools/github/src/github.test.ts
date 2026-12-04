@@ -52,8 +52,6 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     callbackSecret: undefined,
     callbackAllowedHosts: [],
     callbackMaxRetries: 3,
-    natsUrl: undefined,
-    natsSubject: undefined,
     githubToken: "ghp_testtoken0123456789abcdef",
     githubAppId: "",
     githubAppPrivateKey: "",

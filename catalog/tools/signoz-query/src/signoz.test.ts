@@ -11,8 +11,6 @@ const cfg: AppConfig = {
   callbackSecret: undefined,
   callbackAllowedHosts: [],
   callbackMaxRetries: 3,
-  natsUrl: undefined,
-  natsSubject: undefined,
   signozBaseUrl: "http://signoz.example",
   signozApiKey: undefined,
   maxLookbackMs: 24 * 60 * 60 * 1000,

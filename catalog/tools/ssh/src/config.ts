@@ -14,7 +14,7 @@ import type { Target } from "./target.js";
  * `buildRunJob` (orchestrator/controllers/core-controller/internal/controller/run_job.go)
  * injects into every ToolRun-launched Job's container regardless of the
  * tool's own name. Every tool in this repo that is actually wired up as a
- * production ToolRun with callback/NATS delivery (recipe-scraper,
+ * production ToolRun with callback delivery (recipe-scraper,
  * recipe-publisher, github) reads these same names; this tool follows suit
  * rather than inventing an `SSH_*` prefix for them (contrast
  * catalog/tools/kubectl-readonly's `KUBECTL_*` names, which only work with the
@@ -22,7 +22,7 @@ import type { Target } from "./target.js";
  */
 export interface AppConfig {
   /** Message-passing transport for events (see docs/messaging.md). */
-  transport: "stdout" | "events" | "file" | "callback" | "nats";
+  transport: "stdout" | "events" | "file" | "callback";
   /** Correlation id for this tool call; generated if not provided. */
   jobId: string;
   /** File path for the `file` transport (NDJSON, append-only). */
@@ -35,10 +35,6 @@ export interface AppConfig {
   callbackAllowedHosts: string[];
   /** Delivery retry attempts for the callback transport. */
   callbackMaxRetries: number;
-  /** NATS server URL for the `nats` transport. */
-  natsUrl: string | undefined;
-  /** NATS subject to publish tool events to for the `nats` transport. */
-  natsSubject: string | undefined;
   /**
    * Optional restriction on which resolved user@host:port targets may be
    * dialed at all -- from `SSH_ALLOWED_HOSTS`, a comma-separated
@@ -100,7 +96,6 @@ function transport(raw: string | undefined): AppConfig["transport"] {
     case "events":
     case "file":
     case "callback":
-    case "nats":
       return raw;
     default:
       return "stdout";
@@ -167,8 +162,6 @@ export const config: AppConfig = {
   callbackSecret: process.env.RECIPE_CALLBACK_SECRET,
   callbackAllowedHosts: list(process.env.RECIPE_CALLBACK_ALLOWED_HOSTS),
   callbackMaxRetries: num(process.env.RECIPE_CALLBACK_MAX_RETRIES, 3),
-  natsUrl: process.env.RECIPE_NATS_URL,
-  natsSubject: process.env.RECIPE_NATS_SUBJECT,
   allowedHosts: parseAllowedHosts(process.env.SSH_ALLOWED_HOSTS),
   sshConfig: sshConfigRaw,
   sshConfigEntries: parseSshConfig(sshConfigRaw),
