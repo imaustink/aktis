@@ -51,6 +51,7 @@ import {
 import { clip } from "./security/redact.js";
 import { settleAfterVerdict } from "./reviewSettle.js";
 import { draftAfterWrite, finishStackAfterVerdict } from "./phases.js";
+import { startHeartbeat } from "./heartbeat.js";
 
 const toolConfig = loadToolConfig();
 
@@ -466,6 +467,9 @@ async function handler(session: AgentSession): Promise<AgentReply> {
   const events = new AbortController();
   const stopEvents = (): void => events.abort();
   session.signal.addEventListener("abort", stopEvents, { once: true });
+  // Only some opencode events are narrated; without this a long quiet tool
+  // call would trip the workflow's silence timeout mid-work.
+  const heartbeat = startHeartbeat((message) => void session.progress(message, { stage: "agent" }));
   try {
     await server.waitForHealth();
 
@@ -478,7 +482,9 @@ async function handler(session: AgentSession): Promise<AgentReply> {
       server.auth,
       (event) => {
         const narrated = narrateOpencodeEvent(event);
-        if (narrated) void session.progress(clip(narrated.message, 500), { stage: narrated.stage }).catch(() => {});
+        if (!narrated) return;
+        heartbeat.touch();
+        void session.progress(clip(narrated.message, 500), { stage: narrated.stage }).catch(() => {});
       },
       events.signal,
     );
@@ -516,6 +522,7 @@ async function handler(session: AgentSession): Promise<AgentReply> {
       ...(outcome.outcome ? { outcome: outcome.outcome } : {}),
     };
   } finally {
+    heartbeat.stop();
     session.signal.removeEventListener("abort", stopEvents);
     events.abort();
     server.kill();
