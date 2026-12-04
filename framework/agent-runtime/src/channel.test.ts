@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentDownMessage, AgentUpMessage } from "@aktis/messaging";
-import { HttpChannel, HttpChannelError } from "./channel.js";
+import { HttpChannel, HttpChannelError, type HttpChannelOptions } from "./channel.js";
 import { runAgent } from "./runtime.js";
 
 const SECRET = "test-secret";
@@ -94,10 +94,10 @@ const until = async (cond: () => boolean, ms = 2000): Promise<void> => {
 let gw: FakeGateway;
 let channel: HttpChannel | undefined;
 
-const open = async (): Promise<HttpChannel> => {
+const open = async (opts: HttpChannelOptions = {}): Promise<HttpChannel> => {
   gw = new FakeGateway();
   await gw.start();
-  channel = new HttpChannel(gw.url, SECRET, RUN, { minBackoffMs: 5, maxBackoffMs: 20 });
+  channel = new HttpChannel(gw.url, SECRET, RUN, { minBackoffMs: 5, maxBackoffMs: 20, ...opts });
   return channel;
 };
 
@@ -128,12 +128,32 @@ describe("HttpChannel", () => {
     expect(got.filter((m) => m.type === "reply_ack").map((m) => (m as { ackSeq: number }).ackSeq)).toEqual([2, 3]);
   });
 
-  it("throws on a non-2xx /up so the runtime re-offers, without acking", async () => {
+  it("throws on a rejected /up (4xx) at once, without acking", async () => {
     const ch = await open();
     const got: AgentDownMessage[] = [];
     ch.onDown((m) => got.push(m));
-    gw.up = () => 502;
+    gw.up = () => 400;
     await expect(ch.publishUp(up(4, { type: "reply", message: "done", final: true }))).rejects.toBeInstanceOf(HttpChannelError);
+    expect(gw.received.filter((r) => r.path.endsWith("/up"))).toHaveLength(1);
+    expect(got.some((m) => m.type === "reply_ack")).toBe(false);
+  });
+
+  it("retries an /up through transient failures (a gateway rolling), then delivers it", async () => {
+    const ch = await open();
+    let calls = 0;
+    gw.up = () => (++calls <= 2 ? 503 : 202);
+    await ch.publishUp(up(5, { type: "progress", message: "still here" }));
+    expect(calls).toBe(3);
+    expect(new Set(gw.received.map((r) => r.body)).size).toBe(1);
+  });
+
+  it("gives up on a transient /up failure past its retry budget, without acking", async () => {
+    const ch = await open({ upRetryBudgetMs: 50 });
+    const got: AgentDownMessage[] = [];
+    ch.onDown((m) => got.push(m));
+    gw.up = () => 502;
+    await expect(ch.publishUp(up(6, { type: "reply", message: "done", final: true }))).rejects.toBeInstanceOf(HttpChannelError);
+    expect(gw.received.filter((r) => r.path.endsWith("/up")).length).toBeGreaterThan(1);
     expect(got.some((m) => m.type === "reply_ack")).toBe(false);
   });
 

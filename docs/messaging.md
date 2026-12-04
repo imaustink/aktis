@@ -136,10 +136,12 @@ is the other ([ADR 0064](adr/0064-remove-nats-and-redis.md) §3).
 
 - **Up:** `POST <callbackUrl>/up`, the agent message as the body, signed
   `x-signature: sha256=<hmac>` like a tool event. The gateway validates it and
-  signals the workflow; a 2xx means Temporal has the message. For a `reply` or
-  `failed`, that 2xx is the `reply_ack`, so the runtime re-sends a concluding
-  message until it gets one (`AGENT_REPLY_ACK_RETRY_MS`, up to
-  `AGENT_REPLY_ACK_TIMEOUT_MS`).
+  signals the workflow; a 2xx means Temporal has the message. A network
+  error, 429 or 5xx (a gateway pod rolling) is retried with back-off for up to
+  two minutes before the post fails, so a rollout delays a message rather than
+  failing the run. For a `reply` or `failed`, that 2xx is the `reply_ack`, so
+  the runtime re-sends a concluding message until it gets one
+  (`AGENT_REPLY_ACK_RETRY_MS`, up to `AGENT_REPLY_ACK_TIMEOUT_MS`).
 - **Down:** a long poll, `POST <callbackUrl>/down` with the signed body
   `{"after": <highest down seq received>}`. The gateway answers with the
   workflow's newer outbox messages as soon as there are any, or an empty list

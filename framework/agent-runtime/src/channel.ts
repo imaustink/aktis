@@ -29,8 +29,15 @@ export interface HttpChannelOptions {
   upTimeoutMs?: number;
   /** First back-off after a failed poll (default 1 s); doubles up to {@link maxBackoffMs}. */
   minBackoffMs?: number;
-  /** Back-off ceiling for failed polls (default 10 s). */
+  /** Back-off ceiling for failed polls and up retries (default 10 s). */
   maxBackoffMs?: number;
+  /**
+   * How long one up-message is retried through transient failures (a
+   * network error, 429 or 5xx -- a gateway pod rolling) before
+   * {@link HttpChannel.publishUp} gives up and throws (default 120 s).
+   * Retrying is safe: the workflow acts on each seq once.
+   */
+  upRetryBudgetMs?: number;
 }
 
 /** Thrown by {@link HttpChannel.publishUp} when the gateway does not accept a message. */
@@ -50,8 +57,11 @@ export class HttpChannelError extends Error {
  * is also its channel:
  *
  * - **Up:** `POST <callbackUrl>/up` with the message's wire JSON, signed
- *   `x-signature: sha256=<hmac-sha256(secret, body)>`. Anything but 2xx
- *   throws, so the runtime's hold re-offers the message. A 2xx for a
+ *   `x-signature: sha256=<hmac-sha256(secret, body)>`. A transient failure
+ *   (network error, 429, 5xx) is retried with back-off for up to
+ *   `upRetryBudgetMs`, so a gateway rollout costs a delay, not the run; the
+ *   workflow acts on each seq once. Any other non-2xx, or a failure past the
+ *   budget, throws. A 2xx for a
  *   concluding message (`reply`/`failed`) means Temporal has it, so it is
  *   delivered to the runtime as that seq's `reply_ack` (ADR 0033): the gateway
  *   never sends one itself.
@@ -71,6 +81,7 @@ export class HttpChannel implements AgentChannel {
   private readonly upTimeoutMs: number;
   private readonly minBackoffMs: number;
   private readonly maxBackoffMs: number;
+  private readonly upRetryBudgetMs: number;
   private downHandler: ((msg: AgentDownMessage) => void) | undefined;
   /** Highest down seq delivered; the next poll's `after`. */
   private after = 0;
@@ -103,6 +114,7 @@ export class HttpChannel implements AgentChannel {
     this.upTimeoutMs = opts.upTimeoutMs ?? 30_000;
     this.minBackoffMs = opts.minBackoffMs ?? 1_000;
     this.maxBackoffMs = opts.maxBackoffMs ?? 10_000;
+    this.upRetryBudgetMs = opts.upRetryBudgetMs ?? 120_000;
   }
 
   /** Builds the channel from a loaded runtime config. */
@@ -115,7 +127,27 @@ export class HttpChannel implements AgentChannel {
 
   async publishUp(msg: AgentUpMessage): Promise<void> {
     if (this.cancelled) return; // the run is over; nobody is listening
-    const res = await this.post(this.upUrl, JSON.stringify(msg), this.upTimeoutMs);
+    const body = JSON.stringify(msg);
+    const deadline = Date.now() + this.upRetryBudgetMs;
+    let backoff = this.minBackoffMs;
+    let res: Response;
+    for (;;) {
+      let failure: string;
+      try {
+        res = await this.post(this.upUrl, body, this.upTimeoutMs);
+        if (!(res.status === 429 || res.status >= 500)) break;
+        failure = `HTTP ${res.status}`;
+      } catch (err) {
+        if (this.closed) throw err;
+        failure = err instanceof Error ? err.message : String(err);
+      }
+      if (this.closed || this.cancelled || Date.now() + backoff > deadline) {
+        throw new HttpChannelError(undefined, `agent channel: POST /up (${msg.type}, seq ${msg.seq}) failed: ${failure}`);
+      }
+      console.error(`[agent-runtime] POST /up (${msg.type}, seq ${msg.seq}) failed (${failure}); retrying in ${backoff}ms`);
+      await this.sleep(backoff);
+      backoff = Math.min(backoff * 2, this.maxBackoffMs);
+    }
     if (res.status === 410) {
       this.deliverCancel("the run is over (the gateway answered 410)");
       return;
