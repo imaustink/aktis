@@ -16,8 +16,9 @@ name: Build, Publish & Release
 # means everything below is pinned to the same `github.sha`.
 #
 # There is no deploy job: production is GitOps. `release` gives the platform
-# images a :<commit> tag and moves the `production` branch; the homelab's
-# Argo CD deploys from it (see the job's comment).
+# images a :<commit> tag and moves the `production` branch; `publish-charts`
+# then publishes both charts with those images pinned, and Argo CD (balsa's
+# `aktis` component) installs the published charts (see the jobs' comments).
 
 on:
   push:
@@ -30,13 +31,12 @@ permissions:
 jobs:
   changes:
     # Cheap, network-light job: figures out which images actually need a
-    # rebuild, and whether orchestrator/charts/ changed, so downstream jobs only do work
-    # when relevant. Runs on a GitHub-hosted runner since it doesn't touch
-    # the internal registry or cluster.
+    # rebuild, so downstream jobs only do work when relevant. Runs on a
+    # GitHub-hosted runner since it doesn't touch the internal registry or
+    # cluster.
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.matrix.outputs.result }}
-      charts: ${{ steps.filter.outputs.charts }}
     steps:
       - uses: actions/checkout@v4
 
@@ -129,12 +129,6 @@ jobs:
               - 'orchestrator/engines/temporal/**'
             localtool-executor:
               - 'orchestrator/sidecars/localtool-executor/**'
-            charts:
-              - 'orchestrator/charts/**'
-              # The publish path itself lives in this file, so a change to it
-              # must run publish-charts too (otherwise a fix here only takes
-              # effect on the next unrelated chart change).
-              - '.github/workflows/release.yml'
 
       - name: Compute image matrix
         id: matrix
@@ -351,148 +345,18 @@ jobs:
             exit 1
           fi
 
-  publish-charts:
-    # Publishes the two Helm charts (orchestrator/charts/aktis,
-    # orchestrator/charts/community-components) as OCI artifacts to ghcr.io whenever
-    # something under orchestrator/charts/, or this workflow, changes on main. Runs on a GitHub-hosted
-    # runner, like the image jobs above -- it only needs outbound internet to
-    # ghcr.io and a GITHUB_TOKEN, not access to the internal cluster (only
-    # `deploy` needs that, which is why it alone stays self-hosted).
-    #
-    # OCI chart tags are MUTABLE: pushing the same Chart.yaml `version` again
-    # overwrites that tag, and Argo (pinned to it) then caches the first render
-    # and never re-applies later template changes -- the stale-ClusterRole
-    # crashloop from PR #257. To make a reused tag impossible, this job bumps
-    # each chart's patch version, commits it back to main (the version stays the
-    # source of truth, in git, as clean sequential semver), and publishes THAT.
-    #
-    # Install with:
-    #   helm install agent-controller oci://ghcr.io/imaustink/charts/aktis --version <version>
-    #   helm install community-components oci://ghcr.io/imaustink/charts/community-components --version <version>
-    needs: changes
-    runs-on: ubuntu-latest
-    # Guard so a fork that somehow re-targets this job cannot publish under our package namespace.
-    if: github.repository == 'imaustink/aktis' && needs.changes.outputs.charts == 'true'
-    # contents: write to push the version bump back to main; packages: write to
-    # push the chart to GHCR (this job's override replaces the workflow default).
-    permissions:
-      contents: write
-      packages: write
-    # Serialize release runs so two can't read the same version and both bump to
-    # it. Queue rather than cancel, so no release is dropped.
-    concurrency:
-      group: chart-release
-      cancel-in-progress: false
-    steps:
-      # ref: main (not the triggering SHA) + full history so the bump is computed
-      # from, and pushed onto, the current branch tip -- a fast-forward under the
-      # concurrency serialization above.
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Bump chart patch versions
-        # Edit only here; the commit + push happens after packaging has
-        # validated the build (below), and before the OCI push.
-        run: |
-          set -euo pipefail
-          for chart in orchestrator/charts/aktis orchestrator/charts/community-components; do
-            f="$chart/Chart.yaml"
-            base=$(awk '/^version:/{print $2; exit}' "$f")
-            major=${base%%.*}; rest=${base#*.}; minor=${rest%%.*}; patch=${rest#*.}
-            case "$patch" in
-              *[!0-9]* | "") echo "::error::$f version '$base' is not X.Y.Z"; exit 1 ;;
-            esac
-            new="${major}.${minor}.$((patch + 1))"
-            sed -i "s/^version:.*/version: ${new}/" "$f"
-            echo "${chart#orchestrator/charts/}: ${base} -> ${new}"
-          done
-
-      - name: Sync core-controller CRDs into the Helm chart
-        # orchestrator/charts/aktis/charts/core-controller/crds/*.yaml is
-        # generated (not committed, see its README.md) -- Helm's crds/
-        # convention needs the files physically present before `helm
-        # dependency update`/`helm package` will pick them up.
-        run: cp orchestrator/controllers/core-controller/config/crd/bases/*.yaml orchestrator/charts/aktis/charts/core-controller/crds/
-
-      - name: Set up Helm
-        uses: azure/setup-helm@v4
-        with:
-          version: v3.18.4
-
-      - name: Helm login to GHCR
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io \
-            -u "${{ github.actor }}" --password-stdin
-
-      - name: Fetch aktis chart dependencies
-        # Retried: the upstream charts (qdrant, langfuse, ...) download from
-        # GitHub release assets, which intermittently refuse runners
-        # (`failed to fetch .../<chart>.tgz : 618`), a different chart each time.
-        run: |
-          fetch() {
-            for attempt in 1 2 3 4 5; do
-              helm dependency update "$1" && return 0
-              sleep $(( attempt * 10 + RANDOM % 10 ))
-            done
-            return 1
-          }
-          # Helm doesn't recurse into file:// subchart dependencies, so the
-          # agent-orchestrator subchart's own qdrant dependency needs its own
-          # `dependency update` before the parent chart's.
-          fetch orchestrator/charts/aktis/charts/agent-orchestrator
-          fetch orchestrator/charts/aktis
-
-      - name: Package charts
-        # Uses the bumped versions now in each Chart.yaml. Done before the git
-        # push so a chart that fails to build aborts the job without having
-        # committed a version to main.
-        run: |
-          mkdir -p /tmp/charts
-          helm package orchestrator/charts/aktis -d /tmp/charts
-          helm package orchestrator/charts/community-components -d /tmp/charts
-
-      - name: Commit the version bump back to main
-        # git BEFORE the OCI push: the version is claimed in git first, so a
-        # push that loses a race fails the job before any tag is written — a
-        # reused/overwritten OCI tag (the bug this prevents) is impossible. A
-        # failure AFTER this leaves an unpublished version (a harmless gap in the
-        # sequence), never an overwrite.
-        #
-        # [skip ci] so this commit — which only touches Chart.yaml under orchestrator/charts/
-        # — does not re-trigger this workflow and loop.
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add orchestrator/charts/aktis/Chart.yaml orchestrator/charts/community-components/Chart.yaml
-          git commit -m "chore(release): bump chart versions [skip ci]"
-          git push origin HEAD:main
-
-      - name: Push charts to GHCR
-        run: |
-          for tgz in /tmp/charts/*.tgz; do
-            helm push "$tgz" oci://ghcr.io/imaustink/charts
-          done
-
   release:
-    # Production is GitOps: the homelab's Argo CD Applications (imaustink/homelab
-    # kubernetes/argocd/apps/aktis*.yaml) track this repo's `production` branch.
-    # They render orchestrator/charts/aktis and community-components with their
-    # values-production.yaml at that commit, run the platform images tagged
-    # :<that commit>, and apply the core-controller CRDs from
-    # orchestrator/controllers/core-controller/config/crd/bases. This job never
-    # touches the cluster:
+    # Production is GitOps: balsa's `aktis` component
+    # (https://github.com/imaustink/balsa/tree/main/components/aktis) installs
+    # the charts publish-charts publishes after this job, which pin the platform
+    # images to :<this commit>. This job never touches the cluster:
     #   1. wait for older runs of this workflow, so their images are published;
     #   2. give every platform image a :<this commit> tag
     #      (scripts/release-tag-images.sh: built here, or aliased from the newest
     #      ancestor that built it);
     #   3. fast-forward `production` to this commit (never forced).
-    # Argo CD then syncs: CRDs, charts, rolling updates. Pods restart for changed
-    # Secrets/ConfigMaps via Reloader (homelab), not a scripted restart. Nothing
-    # rolls back on its own: a failed sync alerts to ntfy (ArgoCDSyncFailed);
-    # roll back by force-pushing an older commit to `production`.
+    # publish-charts then publishes the charts. `production` marks the last
+    # released commit; nothing deploys from it.
     needs: [changes, build-images, publish-images]
     runs-on: ubuntu-latest
     if: |
@@ -552,3 +416,162 @@ jobs:
 
       - name: Fast-forward production to this commit
         run: git push origin "$GITHUB_SHA:refs/heads/production"
+
+  publish-charts:
+    # Publishes the two Helm charts (orchestrator/charts/aktis,
+    # orchestrator/charts/community-components) as OCI artifacts to
+    # ghcr.io/imaustink/charts after every release, built from the released
+    # commit. The aktis chart's values pin the platform images to that commit's
+    # :<sha> tags (the ones `release` just made), so one chart version is one
+    # matching set of images. Its CRDs ship in the core-controller subchart's
+    # crds/. balsa's `aktis` component installs these charts with Argo CD.
+    #
+    # OCI chart tags are MUTABLE: pushing the same Chart.yaml `version` again
+    # overwrites that tag, and Argo (pinned to it) then caches the first render
+    # and never re-applies later template changes -- the stale-ClusterRole
+    # crashloop from PR #257. To make a reused tag impossible, this job bumps
+    # each chart's patch version on main, commits it back (the version stays the
+    # source of truth, in git, as clean sequential semver), and publishes THAT.
+    #
+    # Install with:
+    #   helm install agent-controller oci://ghcr.io/imaustink/charts/aktis --version <version>
+    #   helm install community-components oci://ghcr.io/imaustink/charts/community-components --version <version>
+    needs: release
+    runs-on: ubuntu-latest
+    # Guard so a fork that somehow re-targets this job cannot publish under our
+    # package namespace. always(): build-images is skipped when no image
+    # changed, and a skipped job anywhere upstream would skip this one too.
+    if: |
+      always() &&
+      github.repository == 'imaustink/aktis' &&
+      needs.release.result == 'success'
+    # contents: write to push the version bump back to main; packages: write to
+    # push the chart to GHCR (this job's override replaces the workflow default).
+    permissions:
+      contents: write
+      packages: write
+    # Serialize so two runs can't read the same version and both bump to it,
+    # and so releases publish in order. Queue rather than cancel.
+    concurrency:
+      group: chart-release
+      cancel-in-progress: false
+    steps:
+      # The released commit (github.sha), not main's tip: the charts must match
+      # the images `release` tagged. Full history to reach main for the bump.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Bump chart patch versions
+        # The next version comes from main's Chart.yaml (it may have moved past
+        # this commit). Written into this checkout to package, and into a
+        # worktree of main to commit after packaging succeeds.
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git worktree add /tmp/main origin/main
+          for chart in orchestrator/charts/aktis orchestrator/charts/community-components; do
+            f="$chart/Chart.yaml"
+            base=$(awk '/^version:/{print $2; exit}' "/tmp/main/$f")
+            major=${base%%.*}; rest=${base#*.}; minor=${rest%%.*}; patch=${rest#*.}
+            case "$patch" in
+              *[!0-9]* | "") echo "::error::$f version '$base' is not X.Y.Z"; exit 1 ;;
+            esac
+            new="${major}.${minor}.$((patch + 1))"
+            sed -i "s/^version:.*/version: ${new}/" "$f" "/tmp/main/$f"
+            sed -i "s/^appVersion:.*/appVersion: \"${GITHUB_SHA}\"/" "$f"
+            echo "${chart#orchestrator/charts/}: ${base} -> ${new}"
+          done
+
+      - name: Pin the platform images to this commit
+        # The images release-tag-images.sh tags :<commit> (keep the two lists in
+        # sync). A cluster's own values can still override a tag.
+        run: |
+          set -euo pipefail
+          v=orchestrator/charts/aktis/values.yaml
+          for key in \
+            '"agent-orchestrator".image.tag' \
+            '"core-controller".image.tag' \
+            '"integration-gateway".image.tag' \
+            '"temporal-engine".worker.image.tag' \
+            '"temporal-engine".gateway.image.tag' \
+            '"temporal-engine".catalogSync.image.tag'; do
+            yq -i ".${key} = strenv(GITHUB_SHA)" "$v"
+          done
+          git diff --stat
+
+      - name: Sync core-controller CRDs into the Helm chart
+        # orchestrator/charts/aktis/charts/core-controller/crds/*.yaml is
+        # generated (not committed, see its README.md) -- Helm's crds/
+        # convention needs the files physically present before `helm
+        # dependency update`/`helm package` will pick them up.
+        #
+        # Each CRD is marked never-prune/never-delete for Argo CD: deleting a
+        # CRD deletes every object of its kind (the whole catalog, linked
+        # accounts). Helm itself never deletes crds/ either.
+        run: |
+          set -euo pipefail
+          d=orchestrator/charts/aktis/charts/core-controller/crds
+          cp orchestrator/controllers/core-controller/config/crd/bases/*.yaml "$d/"
+          for f in "$d"/*.yaml; do
+            yq -i '.metadata.annotations."argocd.argoproj.io/sync-options" = "Prune=false,Delete=false"' "$f"
+          done
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.18.4
+
+      - name: Helm login to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io \
+            -u "${{ github.actor }}" --password-stdin
+
+      - name: Fetch aktis chart dependencies
+        # Retried: the upstream charts (qdrant, langfuse, ...) download from
+        # GitHub release assets, which intermittently refuse runners
+        # (`failed to fetch .../<chart>.tgz : 618`), a different chart each time.
+        run: |
+          fetch() {
+            for attempt in 1 2 3 4 5; do
+              helm dependency update "$1" && return 0
+              sleep $(( attempt * 10 + RANDOM % 10 ))
+            done
+            return 1
+          }
+          # Helm doesn't recurse into file:// subchart dependencies, so the
+          # agent-orchestrator subchart's own qdrant dependency needs its own
+          # `dependency update` before the parent chart's.
+          fetch orchestrator/charts/aktis/charts/agent-orchestrator
+          fetch orchestrator/charts/aktis
+
+      - name: Package charts
+        # Done before the git push so a chart that fails to build aborts the
+        # job without having committed a version to main.
+        run: |
+          mkdir -p /tmp/charts
+          helm package orchestrator/charts/aktis -d /tmp/charts
+          helm package orchestrator/charts/community-components -d /tmp/charts
+
+      - name: Commit the version bump back to main
+        # git BEFORE the OCI push: the version is claimed in git first, so a
+        # push that loses a race fails the job before any tag is written — a
+        # reused/overwritten OCI tag (the bug this prevents) is impossible. A
+        # failure AFTER this leaves an unpublished version (a harmless gap in the
+        # sequence), never an overwrite. Only the two `version:` lines change.
+        #
+        # [skip ci] so this commit does not re-trigger this workflow and loop.
+        working-directory: /tmp/main
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add orchestrator/charts/aktis/Chart.yaml orchestrator/charts/community-components/Chart.yaml
+          git commit -m "chore(release): bump chart versions [skip ci]"
+          git push origin HEAD:main
+
+      - name: Push charts to GHCR
+        run: |
+          for tgz in /tmp/charts/*.tgz; do
+            helm push "$tgz" oci://ghcr.io/imaustink/charts
+          done

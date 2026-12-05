@@ -74,14 +74,15 @@ helm dependency update orchestrator/charts/aktis                             # o
 
 ## Production
 
-The homelab runs this chart through Argo CD, not `helm install`
-(imaustink/homelab, `kubernetes/argocd/apps/aktis.yaml`): it renders the chart
-at this repo's `production` branch with `values-production.yaml`, as release
-`agent-controller` in namespace `aktis`, with the platform images tagged
-`:<that commit>`. `.github/workflows/release.yml` moves `production` once
-every platform image has that tag (`scripts/release-tag-images.sh`). The
-core-controller CRDs come from `orchestrator/controllers/core-controller/
-config/crd/bases` (Argo CD app `aktis-crds`), not this chart's `crds/`.
+The homelab runs the published chart through Argo CD, not `helm install`, as
+[balsa](https://github.com/imaustink/balsa/tree/main/components/aktis)'s `aktis` component: release `agent-controller` in namespace
+`aktis`, following the newest published version, with its own values (in
+imaustink/homelab). `.github/workflows/release.yml` gives every platform image
+a `:<commit>` tag (`scripts/release-tag-images.sh`), then publishes the chart
+with those tags set in its `values.yaml` and `appVersion` set to the commit.
+The core-controller CRDs ship in the core-controller subchart's `crds/`; the
+published copies carry `argocd.argoproj.io/sync-options: Prune=false,Delete=false`,
+since deleting a CRD deletes every object of its kind.
 
 ## Install
 
@@ -95,8 +96,8 @@ Then install the catalog on top: see
 
 ### Installing the published chart
 
-This chart is also published as an OCI artifact to GHCR on every merge to
-`main` that touches `orchestrator/charts/**`:
+This chart is also published as an OCI artifact to GHCR after every release
+(`.github/workflows/release.yml`), from the released commit:
 
 ```bash
 helm install agent-controller oci://ghcr.io/imaustink/charts/aktis \

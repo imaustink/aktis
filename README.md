@@ -242,8 +242,7 @@ controller launches them as one-shot Jobs via `ToolRun`/`AgentRun` CRs.
 > [docs/aktis-migration.md](docs/aktis-migration.md) **before** upgrading,
 > or the new release starts with an empty catalog and no linked accounts.
 
-Production (the homelab) runs both charts through Argo CD from this repo's
-`production` branch; see [orchestrator/charts/aktis/README.md](orchestrator/charts/aktis/README.md#production).
+Production (the homelab) runs the published charts through Argo CD; see [orchestrator/charts/aktis/README.md](orchestrator/charts/aktis/README.md#production).
 From a local checkout:
 
 ```bash
@@ -252,9 +251,10 @@ helm install community-components orchestrator/charts/community-components -n co
 ```
 
 Both charts are also published as OCI artifacts to GitHub Container Registry
-on every merge to `main` that touches `orchestrator/charts/**` (see
-[.github/workflows/release.yml](.github/workflows/release.yml)),
-so you can install without cloning the repo:
+after every release (see
+[.github/workflows/release.yml](.github/workflows/release.yml)), with the
+platform images pinned to that release's commit, so you can install without
+cloning the repo:
 
 ```bash
 helm install agent-controller oci://ghcr.io/imaustink/charts/aktis --version 0.1.0 \
