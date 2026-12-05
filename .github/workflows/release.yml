@@ -505,7 +505,17 @@ jobs:
         # generated (not committed, see its README.md) -- Helm's crds/
         # convention needs the files physically present before `helm
         # dependency update`/`helm package` will pick them up.
-        run: cp orchestrator/controllers/core-controller/config/crd/bases/*.yaml orchestrator/charts/aktis/charts/core-controller/crds/
+        #
+        # Each CRD is marked never-prune/never-delete for Argo CD: deleting a
+        # CRD deletes every object of its kind (the whole catalog, linked
+        # accounts). Helm itself never deletes crds/ either.
+        run: |
+          set -euo pipefail
+          d=orchestrator/charts/aktis/charts/core-controller/crds
+          cp orchestrator/controllers/core-controller/config/crd/bases/*.yaml "$d/"
+          for f in "$d"/*.yaml; do
+            yq -i '.metadata.annotations."argocd.argoproj.io/sync-options" = "Prune=false,Delete=false"' "$f"
+          done
 
       - name: Set up Helm
         uses: azure/setup-helm@v4

@@ -80,7 +80,9 @@ The homelab runs the published chart through Argo CD, not `helm install`, as
 imaustink/homelab). `.github/workflows/release.yml` gives every platform image
 a `:<commit>` tag (`scripts/release-tag-images.sh`), then publishes the chart
 with those tags set in its `values.yaml` and `appVersion` set to the commit.
-The core-controller CRDs ship in the core-controller subchart's `crds/`.
+The core-controller CRDs ship in the core-controller subchart's `crds/`; the
+published copies carry `argocd.argoproj.io/sync-options: Prune=false,Delete=false`,
+since deleting a CRD deletes every object of its kind.
 
 ## Install
 
