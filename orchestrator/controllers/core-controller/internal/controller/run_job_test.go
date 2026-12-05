@@ -17,9 +17,11 @@ limitations under the License.
 package controller
 
 import (
+	"errors"
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 
 	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
 )
@@ -57,7 +59,7 @@ func TestBuildRunJobAnnotations(t *testing.T) {
 		namespace:   "default",
 		annotations: map[string]string{SessionIDAnnotation: "chat-42"},
 		image:       "example/tool:latest",
-		callback:    toolv1alpha1.ToolRunCallback{NatsSubject: "callbacks.abc"},
+		callback:    testHTTPCallback,
 	})
 	if err != nil {
 		t.Fatalf("buildRunJob: %v", err)
@@ -78,7 +80,7 @@ func TestBuildRunJobSkills(t *testing.T) {
 		jobName:   "agentrun-abc",
 		namespace: "default",
 		image:     "example/agent:latest",
-		callback:  toolv1alpha1.ToolRunCallback{NatsSubject: "callbacks.abc"},
+		callback:  testHTTPCallback,
 		initContainers: []toolv1alpha1.InitContainer{
 			{Name: "seed", Image: "example/agent:latest"},
 		},
@@ -240,4 +242,77 @@ func TestMergeSecretEnv(t *testing.T) {
 			t.Errorf("expected override-only entry NPM_TOKEN present, got %+v", byName["NPM_TOKEN"])
 		}
 	})
+}
+
+// testHTTPCallback is a valid HTTP callback for buildRunJob unit tests.
+var testHTTPCallback = toolv1alpha1.ToolRunCallback{
+	URL:       "http://callback.test:8080/callback/wf/run",
+	SecretRef: toolv1alpha1.SecretKeySelector{Name: "callback-secret", Key: "secret"},
+}
+
+// TestBuildRunJobCallbackEnv: the HTTP callback reaches the run container as
+// RECIPE_CALLBACK_URL plus a secretKeyRef RECIPE_CALLBACK_SECRET, the channel
+// pod agents use to talk to their workflow (docs/adr/0064).
+func TestBuildRunJobCallbackEnv(t *testing.T) {
+	job, err := buildRunJob(runJobParams{
+		jobName:   "agentrun-abc",
+		namespace: "default",
+		image:     "example/agent:latest",
+		callback:  testHTTPCallback,
+	})
+	if err != nil {
+		t.Fatalf("buildRunJob: %v", err)
+	}
+	env := map[string]corev1.EnvVar{}
+	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e
+	}
+	if got := env["RECIPE_TRANSPORT"].Value; got != "callback" {
+		t.Errorf("RECIPE_TRANSPORT = %q, want callback", got)
+	}
+	if got := env["RECIPE_CALLBACK_URL"].Value; got != testHTTPCallback.URL {
+		t.Errorf("RECIPE_CALLBACK_URL = %q, want %q", got, testHTTPCallback.URL)
+	}
+	sec := env["RECIPE_CALLBACK_SECRET"].ValueFrom
+	if sec == nil || sec.SecretKeyRef == nil || sec.SecretKeyRef.Name != "callback-secret" || sec.SecretKeyRef.Key != "secret" {
+		t.Errorf("RECIPE_CALLBACK_SECRET = %+v, want secretKeyRef callback-secret/secret", env["RECIPE_CALLBACK_SECRET"])
+	}
+}
+
+// TestBuildRunJobRejectsNATS: a run that still sets the deprecated NATS
+// callback fields is rejected with errNATSTransportRemoved rather than
+// silently falling back to HTTP (docs/adr/0064).
+func TestBuildRunJobRejectsNATS(t *testing.T) {
+	cases := map[string]toolv1alpha1.ToolRunCallback{
+		"natsSubject only":      {NatsSubject: "callbacks.abc"},                                                                   //nolint:staticcheck // deprecated on purpose
+		"natsUrl only":          {NatsUrl: "nats://nats:4222"},                                                                    //nolint:staticcheck // deprecated on purpose
+		"nats alongside an url": {URL: testHTTPCallback.URL, SecretRef: testHTTPCallback.SecretRef, NatsSubject: "callbacks.abc"}, //nolint:staticcheck // deprecated on purpose
+		"both nats fields":      {NatsSubject: "callbacks.abc", NatsUrl: "nats://nats:4222"},                                      //nolint:staticcheck // deprecated on purpose
+	}
+	for name, cb := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := buildRunJob(runJobParams{jobName: "toolrun-abc", namespace: "default", image: "example/tool:latest", callback: cb})
+			if !errors.Is(err, errNATSTransportRemoved) {
+				t.Fatalf("err = %v, want errNATSTransportRemoved", err)
+			}
+			if got := invalidRunReason(err, "InvalidToolRun"); got != natsTransportRemovedReason {
+				t.Errorf("invalidRunReason = %q, want %q", got, natsTransportRemovedReason)
+			}
+		})
+	}
+}
+
+// TestBuildRunJobRequiresURL: with NATS gone, an empty callback.url is an
+// invalid run under the generic reason.
+func TestBuildRunJobRequiresURL(t *testing.T) {
+	_, err := buildRunJob(runJobParams{jobName: "toolrun-abc", namespace: "default", image: "example/tool:latest"})
+	if err == nil {
+		t.Fatal("buildRunJob accepted a callback with no url")
+	}
+	if errors.Is(err, errNATSTransportRemoved) {
+		t.Errorf("err = %v, should not be errNATSTransportRemoved", err)
+	}
+	if got := invalidRunReason(err, "InvalidToolRun"); got != "InvalidToolRun" {
+		t.Errorf("invalidRunReason = %q, want InvalidToolRun", got)
+	}
 }

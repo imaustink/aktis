@@ -19,7 +19,7 @@ import {
   seedAllClaudeCredentials,
   seedGithubLink,
 } from "../support/credential-store.js";
-import { deleteSessionRecords } from "../support/redis.js";
+import { terminateConversations } from "../support/temporal.js";
 import { issueLabeledPayload, postGithubWebhook } from "../support/webhook.js";
 import { fakeGithubRequests, resetFakeGithub, webhookSecret } from "../support/fixtures.js";
 import { E2E_USER_LOCK, holdLock } from "../support/locks.js";
@@ -27,8 +27,7 @@ import { E2E_USER_LOCK, holdLock } from "../support/locks.js";
 requireLocalClusterContext();
 
 // Shares github:e2e-user, and asserts on every GitHub login request, with
-// repo-read-gate.e2e.ts; see E2E_USER_LOCK. (The Redis-restart describe that
-// lived here is identity-redis-restart.e2e.ts, in the exclusive phase.)
+// repo-read-gate.e2e.ts; see E2E_USER_LOCK.
 holdLock(E2E_USER_LOCK);
 
 const GATEWAY_PORT = 18092;
@@ -45,8 +44,8 @@ const SHARED_SERVICE_SUBJECT = "client-integration-gateway";
  * Issue numbers are unique per RUN, not fixed constants.
  *
  * A GitHub issue number is the session key for the whole triage flow
- * (`sess:github:<owner>/<repo>#<n>` in the orchestrator, plus the gateway's
- * own session-page record). Reusing a fixed number means the second run of a
+ * (`github:<owner>/<repo>#<n>`: the engine's conversation workflow, plus the
+ * gateway's own session-page workflow). Reusing a fixed number means the second run of a
  * spec inherits the first run's session state -- an active agent run, a
  * continuation -- and the turn takes a different path instead of launching
  * fresh. That produced a spec that passed once and then timed out on re-runs
@@ -65,13 +64,13 @@ const issueNo = (offset: number): number => {
 const SESSION_PREFIX = "e2e-identity-keying-";
 
 /**
- * Clears this file's own facade session records: its chat sessions, and the
- * `github:<repo>#<n>` session of every issue it has used (which a vitest retry
- * of a test reuses). Never `sess:*` -- other spec files run concurrently and
- * their parked turns live there too.
+ * Ends the conversation workflow (the session, docs/adr/0064) of every issue
+ * this file has used, which a vitest retry of a test reuses. Its chat session
+ * ids are unique per call (`session` below), so they need no reset. Exact ids
+ * only -- other spec files run concurrently and their sessions are theirs.
  */
 async function resetOwnSessions(): Promise<void> {
-  await deleteSessionRecords(`${SESSION_PREFIX}*`, ...[...issuesUsed].map((n) => `github:e2e-org/e2e-repo#${n}`));
+  await terminateConversations(...[...issuesUsed].map((n) => `github:e2e-org/e2e-repo#${n}`));
 }
 
 /**

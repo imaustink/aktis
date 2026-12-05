@@ -4,7 +4,7 @@ Date: 2026-07-26
 
 ## Status
 
-Accepted
+Accepted. Superseded in part by [ADR 0064](0064-remove-nats-and-redis.md): the agent channel is HTTP, and the hold is a delivery retry acked by the gateway's 2xx.
 
 Completes the fix begun in "Fix agent turns failing on orchestrator rollout, not
 on any timeout" (`55b0e4b`), which made the failure honest but did not remove it.

@@ -219,42 +219,6 @@ type PrefilterResult struct {
 	Sender     map[string]CelResult
 }
 
-// LiveProbe statuses (ADR 0026).
-const (
-	// LiveYes: a real 200 saying the run is resident/tunnelable.
-	LiveYes = "live"
-	// LiveNo: a real 200 saying it is NOT -- a positive terminal signal.
-	LiveNo = "not-live"
-	// LiveUnknown: unreachable or not ok (network error, 5xx, any non-ok,
-	// unparseable body). "Couldn't determine", NOT "confirmed terminal".
-	LiveUnknown = "unknown"
-)
-
-// LiveProbe is ProbeLive's answer.
-type LiveProbe struct {
-	Status     string
-	AgentRunID string
-}
-
-// LiveStatus is CheckLive's answer.
-type LiveStatus struct {
-	Live       bool
-	AgentRunID string
-}
-
-// OpencodeRequest is one call proxied into a run's opencode server.
-type OpencodeRequest struct {
-	Method string `json:"method"`
-	Path   string `json:"path"`
-	Body   any    `json:"body,omitempty"`
-}
-
-// OpencodeForwardResult is a forwarded opencode call's result.
-type OpencodeForwardResult struct {
-	Status int             `json:"status"`
-	Body   json.RawMessage `json:"body,omitempty"`
-}
-
 func (c *Client) do(ctx context.Context, method, path string, body any, headers map[string]string) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
@@ -290,80 +254,6 @@ func readBody(res *http.Response) string {
 
 func ok(res *http.Response) bool { return res.StatusCode >= 200 && res.StatusCode <= 299 }
 
-// CheckLive reports whether sessionID's most recent agent run is resident and
-// tunnelable right now (GET /sessions/live, a real-time probe on the
-// orchestrator's end). It collapses "confirmed not-live" and "couldn't
-// determine" into Live=false -- right for the live-session tunnel, which only
-// decides whether to render a live badge. A caller that must not mistake a
-// blip for a terminal run uses ProbeLive.
-func (c *Client) CheckLive(ctx context.Context, sessionID string) LiveStatus {
-	p := c.ProbeLive(ctx, sessionID)
-	if p.Status == LiveYes {
-		return LiveStatus{Live: true, AgentRunID: p.AgentRunID}
-	}
-	return LiveStatus{}
-}
-
-// ProbeLive is CheckLive, distinguishing a confirmed not-live 200 from an
-// indeterminate answer. Only LiveNo is a terminal signal.
-func (c *Client) ProbeLive(ctx context.Context, sessionID string) LiveProbe {
-	res, err := c.do(ctx, http.MethodGet, "/sessions/live?sessionId="+EncodeURIComponent(sessionID), nil, nil)
-	if err != nil {
-		return LiveProbe{Status: LiveUnknown}
-	}
-	text := readBody(res)
-	if !ok(res) {
-		return LiveProbe{Status: LiveUnknown}
-	}
-	var body struct {
-		Live       bool   `json:"live"`
-		AgentRunID string `json:"agentRunId"`
-	}
-	if json.Unmarshal([]byte(text), &body) != nil {
-		return LiveProbe{Status: LiveUnknown}
-	}
-	if body.Live {
-		return LiveProbe{Status: LiveYes, AgentRunID: body.AgentRunID}
-	}
-	return LiveProbe{Status: LiveNo}
-}
-
-// OpenEventStream opens GET /agent-runs/:runId/events (SSE, ADR 0026) and
-// returns the raw response so the caller can pipe it straight through --
-// proxying, not buffering. The caller closes the body.
-func (c *Client) OpenEventStream(ctx context.Context, runID, sessionID string) (*http.Response, error) {
-	return c.do(ctx, http.MethodGet,
-		"/agent-runs/"+EncodeURIComponent(runID)+"/events?sessionId="+EncodeURIComponent(sessionID),
-		nil, map[string]string{"accept": "text/event-stream"})
-}
-
-// ForwardOpencode forwards an HTTP call into runID's local opencode server via
-// POST /agent-runs/:runId/opencode (ADR 0026).
-func (c *Client) ForwardOpencode(ctx context.Context, runID, sessionID string, r OpencodeRequest) (OpencodeForwardResult, error) {
-	res, err := c.do(ctx, http.MethodPost,
-		"/agent-runs/"+EncodeURIComponent(runID)+"/opencode?sessionId="+EncodeURIComponent(sessionID), r, nil)
-	if err != nil {
-		return OpencodeForwardResult{}, err
-	}
-	text := readBody(res)
-	if !ok(res) {
-		return OpencodeForwardResult{}, fmt.Errorf("forwardOpencode failed: %d %s", res.StatusCode, text)
-	}
-	var out OpencodeForwardResult
-	if err := json.Unmarshal([]byte(text), &out); err != nil {
-		return OpencodeForwardResult{}, fmt.Errorf("forwardOpencode returned non-JSON: %s", text)
-	}
-	return out, nil
-}
-
-// postInvoke is the one place POST /invoke is sent.
-//
-// A transport error (connection refused/reset) is a different failure than a
-// non-ok response: the request never reached the orchestrator, which is
-// exactly what a rolling restart produces for the seconds between the old pod
-// terminating and the new one becoming Ready. Unretried, a turn landing in
-// that window was silently dropped. A non-ok response is never retried: a
-// retried 5xx could start a turn twice.
 func (c *Client) postInvoke(ctx context.Context, body map[string]any, sender *SenderClaims, traceparent string) (*http.Response, error) {
 	headers := map[string]string{}
 	// docs/adr/0050 §4: the delivery's trace, so the turn joins it.

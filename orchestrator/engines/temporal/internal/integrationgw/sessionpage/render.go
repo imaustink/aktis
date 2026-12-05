@@ -2,7 +2,6 @@ package sessionpage
 
 import (
 	"bytes"
-	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -71,25 +70,10 @@ func turnHTML(turn Turn, index int) string {
 </article>`
 }
 
-// RenderOptions tunes [Render].
-type RenderOptions struct {
-	// Live renders the live-session view (ADR 0026): a LIVE badge, an inline
-	// EventSource log, and a prompt form that posts to the live-prompt route.
-	Live bool
-}
-
 // Render returns the session page's HTML: read-only turn history plus a form
-// to send another prompt into the same session. Server-rendered; while a turn
-// is pending (and not live) the page just meta-refreshes every 5s, the same
-// "no new infra" spirit as the rest of the gateway.
-//
-// When Live is set, real-time streaming genuinely needs client JS -- the one
-// deliberate exception to that spirit -- a small inline EventSource that
-// appends each raw opencode event as one JSON line, deliberately NOT parsed
-// into rich message/tool-call rendering (ADR 0026's "stays minimal" v1 scope),
-// so it never breaks on an opencode event shape this code didn't anticipate.
-// The log is written with textContent, so event data is never parsed as HTML.
-func Render(entry Entry, opts RenderOptions) string {
+// to send another prompt into the same session. Server-rendered, with no
+// script: while a turn is pending the page meta-refreshes every 5s.
+func Render(entry Entry) string {
 	pending := false
 	for _, t := range entry.Turns {
 		if t.Status == TurnPending {
@@ -104,49 +88,19 @@ func Render(entry Entry, opts RenderOptions) string {
 	// a trigger's reply config ever renders something stranger.
 	issueURL := escapeHTML("https://github.com/" + entry.Owner + "/" + entry.Repo + "/issues/" + issueNumber)
 	promptAction := "/sessions/" + entry.Token + "/prompts"
-	if opts.Live {
-		promptAction = "/sessions/" + entry.Token + "/live-prompt"
-	}
 
 	refresh := ""
-	if pending && !opts.Live {
+	if pending {
 		refresh = `<meta http-equiv="refresh" content="5">`
-	}
-	badge := ""
-	if opts.Live {
-		badge = `<span class="live-badge">LIVE</span>`
 	}
 
 	turns := make([]string, len(entry.Turns))
 	for i, t := range entry.Turns {
-		turns[i] = turnHTML(t, i)
+		turns[i] = turnHTML(t, entry.FirstTurn+i)
 	}
 	history := strings.Join(turns, "\n")
 	if history == "" {
 		history = "<p>No turns yet.</p>"
-	}
-
-	live := ""
-	if opts.Live {
-		// json.Marshal escapes <, > and & as \u00XX, so the literal can never
-		// close the <script> element.
-		eventsURL, _ := json.Marshal("/sessions/" + entry.Token + "/live-events")
-		live = `<h2>Live session</h2>
-<pre id="live-log"></pre>
-<script>
-  (function () {
-    var log = document.getElementById("live-log");
-    var source = new EventSource(` + string(eventsURL) + `);
-    source.onmessage = function (e) {
-      log.textContent += e.data + "\n";
-      log.scrollTop = log.scrollHeight;
-    };
-    source.addEventListener("session_ended", function (e) {
-      log.textContent += "-- session ended: " + e.data + " --\n";
-      source.close();
-    });
-  })();
-</script>`
 	}
 
 	return `<!doctype html>
@@ -167,17 +121,14 @@ func Render(entry Entry, opts RenderOptions) string {
   .request > :first-child, .response > :first-child { margin-top: 0; }
   .request > :last-child, .response > :last-child { margin-bottom: 0; }
   .request pre, .response pre { white-space: pre-wrap; }
-  .live-badge { display: inline-block; background: #0a7a2f; color: #fff; font-size: 0.75rem; font-weight: 600; padding: 0.15rem 0.5rem; border-radius: 999px; vertical-align: middle; }
-  #live-log { white-space: pre-wrap; word-break: break-word; background: #0d1117; color: #c9d1d9; padding: 0.75rem; border-radius: 6px; max-height: 24rem; overflow-y: auto; font-family: ui-monospace, monospace; font-size: 0.85rem; }
   textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 0.5rem; }
   button { margin-top: 0.5rem; padding: 0.5rem 1.25rem; }
 </style>
 </head>
 <body>
-<h1>` + owner + `/` + repo + ` #` + issueNumber + ` ` + badge + `</h1>
+<h1>` + owner + `/` + repo + ` #` + issueNumber + ` </h1>
 <p><a href="` + issueURL + `">View issue on GitHub</a></p>
 ` + history + `
-` + live + `
 <form method="post" action="` + escapeHTML(promptAction) + `">
   <label for="prompt">Send another prompt into this session</label>
   <textarea id="prompt" name="prompt" rows="4" required></textarea>

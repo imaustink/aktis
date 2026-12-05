@@ -1,11 +1,11 @@
 // Package sessionpage is the integration gateway's server-rendered "session
-// page" (issue #81, extended by ADR 0026's live tunnel): a minimal page, scoped
-// to one session, that a trigger's ack comment links to (when the trigger
-// declares `reply.github.sessionPage`) so a caller can watch the run's turn
-// history and send follow-up prompts without posting another GitHub comment.
+// page" (issue #81): a minimal page, scoped to one session, that a trigger's
+// ack comment links to (when the trigger declares `reply.github.sessionPage`)
+// so a caller can watch the run's turn history and send follow-up prompts
+// without posting another GitHub comment.
 //
-// It holds the page store (in-memory or Redis, wire-compatible with the
-// TypeScript gateway's `sessionPage:` key space) and the HTML renderer.
+// It holds the page store -- one Temporal workflow per page (docs/adr/0064
+// §2), or in memory for tests -- and the HTML renderer.
 package sessionpage
 
 import (
@@ -19,7 +19,7 @@ import (
 // TurnStatus is the lifecycle state of one turn.
 type TurnStatus string
 
-// Turn statuses, as stored in Redis.
+// Turn statuses.
 const (
 	TurnPending   TurnStatus = "pending"
 	TurnSucceeded TurnStatus = "succeeded"
@@ -28,8 +28,7 @@ const (
 
 // Turn is one request/response pair within a session's history. Timestamps
 // are RFC 3339 strings with millisecond precision in UTC (JavaScript's
-// `Date.prototype.toISOString`), kept as strings so a stored entry round-trips
-// byte-for-byte between the Go and TypeScript gateways.
+// `Date.prototype.toISOString`).
 type Turn struct {
 	Request     string     `json:"request"`
 	Status      TurnStatus `json:"status"`
@@ -37,17 +36,6 @@ type Turn struct {
 	Error       string     `json:"error,omitempty"`
 	StartedAt   string     `json:"startedAt"`
 	CompletedAt string     `json:"completedAt,omitempty"`
-}
-
-// Live is the cached live-session tunnel info (ADR 0026), so a repeat page
-// load or prompt doesn't need to rediscover it. AgentRunID is refreshed on
-// every page load from agent-orchestrator's own real-time liveness probe;
-// OpencodeSessionID (opencode's OWN session id, e.g. "ses_abc123" -- unrelated
-// to [Entry.SessionID]) is discovered lazily, once, the first time a prompt is
-// actually submitted through the live tunnel.
-type Live struct {
-	AgentRunID        string `json:"agentRunId"`
-	OpencodeSessionID string `json:"opencodeSessionId,omitempty"`
 }
 
 // IssueRef is the GitHub issue a session's follow-ups reply to.
@@ -74,7 +62,9 @@ type Entry struct {
 	Repo        string `json:"repo"`
 	IssueNumber int    `json:"issueNumber"`
 	Turns       []Turn `json:"turns"`
-	Live        *Live  `json:"live,omitempty"`
+	// FirstTurn is the index of Turns[0]: a page keeps its latest MaxTurns
+	// turns, and numbers them from the session's first.
+	FirstTurn int `json:"firstTurn,omitempty"`
 }
 
 // Outcome is how a turn completed.
@@ -84,7 +74,8 @@ type Outcome struct {
 	Error  string
 }
 
-// AddedTurn is the entry after a turn was appended, and that turn's index.
+// AddedTurn is the entry after a turn was appended, and that turn's index
+// (absolute: Entry.FirstTurn counts the turns no longer kept).
 type AddedTurn struct {
 	Entry     Entry
 	TurnIndex int
@@ -112,9 +103,6 @@ type Store interface {
 	// CompleteTurn records a turn's outcome; a no-op for an unknown session
 	// or an out-of-range index.
 	CompleteTurn(ctx context.Context, sessionID string, turnIndex int, outcome Outcome)
-	// SetLive updates (or clears, with nil) the cached live-tunnel info of an
-	// EXISTING entry; a no-op if the entry doesn't exist.
-	SetLive(ctx context.Context, sessionID string, live *Live)
 }
 
 // generateToken returns 32 random bytes, base64url-encoded (43 chars, no
@@ -144,10 +132,6 @@ func newEntry(sessionID string, issue IssueRef) Entry {
 
 func (e Entry) clone() Entry {
 	e.Turns = append([]Turn{}, e.Turns...)
-	if e.Live != nil {
-		l := *e.Live
-		e.Live = &l
-	}
 	return e
 }
 
@@ -172,8 +156,8 @@ func complete(e *Entry, turnIndex int, outcome Outcome) bool {
 	return true
 }
 
-// MemoryStore is an in-memory [Store] -- fine for a single-replica/dev
-// deployment; all pages and history are lost on restart.
+// MemoryStore is an in-memory [Store], for tests: pages are lost on restart
+// and not shared between replicas.
 type MemoryStore struct {
 	mu          sync.Mutex
 	bySessionID map[string]*Entry
@@ -228,20 +212,4 @@ func (s *MemoryStore) CompleteTurn(_ context.Context, sessionID string, turnInde
 	if e, ok := s.bySessionID[sessionID]; ok {
 		complete(e, turnIndex, outcome)
 	}
-}
-
-// SetLive implements [Store].
-func (s *MemoryStore) SetLive(_ context.Context, sessionID string, live *Live) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e, ok := s.bySessionID[sessionID]
-	if !ok {
-		return
-	}
-	if live == nil {
-		e.Live = nil
-		return
-	}
-	l := *live
-	e.Live = &l
 }

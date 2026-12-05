@@ -6,7 +6,7 @@ namespace, and nothing else.
 
 Why this Role exists at all: linked credentials -- GitHub identity links, Claude
 Code credentials, and the per-run write-back grants -- used to live in Redis. That
-Redis runs with `--save "" --appendonly no` on an emptyDir, so when its pod
+Redis ran with `--save "" --appendonly no` on an emptyDir, so when its pod
 restarted it took every credential in the cluster with it and users who had
 linked months earlier were asked to link again. Durability of a credential is the
 platform's job, so they are Secrets now, and this is the access that requires.

@@ -176,7 +176,9 @@ describe("EventTrigger target.readOnly reaches the run", () => {
       // The ack carries the session-page link: reply.github.sessionPage, which
       // the e2e overlay re-enables on github-issue-review for this case.
       const ack = (await issueActivity(OWNER, REPO, issue)).comments.find((c) => c.text.includes(EXAMPLE_ACK_TEXT));
-      const token = /\/sessions\/([A-Za-z0-9_-]+)/.exec(ack?.text ?? "")?.[1];
+      // `<base64url session id>.<base64url secret>` (docs/adr/0064 §2): the
+      // dot is part of the token, and stopping at it keeps only the id half.
+      const token = /\/sessions\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/.exec(ack?.text ?? "")?.[1];
       expect(token, "the review's ack comment carries no session-page link").toBeTruthy();
 
       const startedAt = await runsMark();

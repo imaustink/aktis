@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/agentrun"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/audit"
@@ -19,12 +20,19 @@ const (
 	DetachAgentRunActivityName   = "DetachAgentRun"
 	StopAgentRunActivityName     = "StopAgentRun"
 	AttachAgentRunActivityName   = "AttachAgentRun"
+	RecordAgentRunTraceName      = "RecordAgentRunTrace"
 )
 
+// errNATSRemoved is what a down-message to a run started before docs/adr/0064
+// gets: that run's agent speaks NATS, and there is no NATS any more.
+var errNATSRemoved = temporal.NewNonRetryableApplicationError(
+	"the NATS agent channel was removed (docs/adr/0064); this run started before the upgrade and cannot be reached",
+	"nats_removed", nil)
+
 type LaunchAgentRunInput struct {
-	// RunID names the AgentRun CR, is the protocol's agent_run_id, and
-	// therefore determines the NATS subjects. The workflow generates it once
-	// (SideEffect) so activity retries stay idempotent.
+	// RunID names the AgentRun CR and is the protocol's agent_run_id. The
+	// workflow generates it once (SideEffect) so activity retries stay
+	// idempotent.
 	RunID          string `json:"runId"`
 	AgentRef       string `json:"agentRef"`
 	Goal           string `json:"goal"`
@@ -58,7 +66,16 @@ type LaunchAgentRunInput struct {
 	ContentEligible bool `json:"contentEligible,omitempty"`
 }
 
-// AgentDownInput sends one message down to a running agent.
+// LaunchedAgentRun is what LaunchAgentRun reports back.
+type LaunchedAgentRun struct {
+	// Traceparent is the launching activity's span (docs/adr/0050 §3b), so
+	// the run's agent_run span can hang off it when it is recorded at the end.
+	// Empty when the launch was not traced.
+	Traceparent string `json:"traceparent,omitempty"`
+}
+
+// AgentDownInput is the input of the retired SendAgentDown activity, kept so
+// histories of runs started before docs/adr/0064 still decode.
 type AgentDownInput struct {
 	RunID string `json:"runId"`
 	Type  string `json:"type"`
@@ -73,18 +90,14 @@ type AgentDownInput struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// AgentRunActivities launch pod agents and carry messages to them.
-//
-// Attach happens inside the launch activity, BEFORE the CR is created: the
-// subscription has to exist before the agent can publish `ready`, or core NATS
-// (which has no durability and no replay) drops it and the workflow waits
-// forever for something already said.
+// AgentRunActivities launch pod agents. Messages to and from a running agent
+// carry no activity: the agent posts up-messages to the gateway, which signals
+// the workflow, and long-polls the workflow's outbox (docs/adr/0064 §3).
 type AgentRunActivities struct {
 	Launcher agentrun.Launcher
-	Bridge   *agentrun.Bridge
 	// CallbackBaseURL is the gateway's callback listener as reachable from Job
-	// pods. Required by the CRD; a NATS-driven agent reports over its own
-	// channel and generally never posts to it.
+	// pods. The run's callback URL is also its channel: the agent posts to
+	// <callback>/up and polls <callback>/down.
 	CallbackBaseURL string
 	// ContentCeiling is the deployment's trace content ceiling (docs/adr/0050
 	// §5): only "content" lets an eligible run record text. Read once from
@@ -96,22 +109,15 @@ type AgentRunActivities struct {
 	OTLPEndpoint string
 }
 
-func (a *AgentRunActivities) LaunchAgentRun(ctx context.Context, in LaunchAgentRunInput) error {
+func (a *AgentRunActivities) LaunchAgentRun(ctx context.Context, in LaunchAgentRunInput) (LaunchedAgentRun, error) {
 	if in.RunID == "" || in.WorkflowID == "" {
-		return fmt.Errorf("launch requires runId and workflowId")
-	}
-
-	// Traced: the run's agent_run span opens under this activity's span
-	// (the Temporal interceptor's), so a pod agent's tool calls land in the
-	// turn's trace (docs/adr/0050 §3b).
-	if err := a.Bridge.AttachTraced(ctx, in.RunID, in.WorkflowID, in.AgentRef); err != nil {
-		return fmt.Errorf("attach bridge for %s: %w", in.RunID, err)
+		return LaunchedAgentRun{}, fmt.Errorf("launch requires runId and workflowId")
 	}
 
 	var secretEnv []toolrun.SecretEnvVar
 	for _, name := range in.CredentialEnvVars {
 		if in.CredentialSecretName == "" {
-			return fmt.Errorf("launch %s: credential env vars named without a secret", in.RunID)
+			return LaunchedAgentRun{}, fmt.Errorf("launch %s: credential env vars named without a secret", in.RunID)
 		}
 		secretEnv = append(secretEnv, toolrun.SecretEnvVar{
 			Name:      name,
@@ -137,8 +143,7 @@ func (a *AgentRunActivities) LaunchAgentRun(ctx context.Context, in LaunchAgentR
 		OwnedSecretNames: in.OwnedSecretNames,
 	})
 	if err != nil {
-		a.Bridge.Detach(in.RunID)
-		return err
+		return LaunchedAgentRun{}, err
 	}
 	if in.Launch.DecisionID != "" {
 		annotateIdentity(ctx, in.Launch, in.WorkflowID)
@@ -154,64 +159,42 @@ func (a *AgentRunActivities) LaunchAgentRun(ctx context.Context, in LaunchAgentR
 			Launch:       in.Launch,
 		})
 	}
-	return nil
+	// The run's agent_run span is recorded under this activity's span (the
+	// Temporal interceptor's) once the run is over, so a pod agent's tool
+	// calls land in the turn's trace (docs/adr/0050 §3b).
+	return LaunchedAgentRun{Traceparent: agentrun.Traceparent(ctx)}, nil
 }
 
 func (a *AgentRunActivities) GetAgentRunPhase(ctx context.Context, runID string) (toolrun.Status, error) {
 	return a.Launcher.GetStatus(ctx, runID)
 }
 
-// SendAgentDown publishes one down-message. Re-attaches first, so a worker that
-// restarted mid-episode can still reach a running agent — the subjects are
-// derived from the run id, not from any local state.
-func (a *AgentRunActivities) SendAgentDown(ctx context.Context, in AgentDownInput) error {
-	workflowID := workflowIDFromContext(ctx)
-	if workflowID != "" {
-		if err := a.Bridge.Attach(in.RunID, workflowID); err != nil {
-			return err
-		}
-	}
-
-	switch in.Type {
-	case agentrun.DownPrompt:
-		return a.Bridge.Prompt(in.RunID, in.Message)
-	case agentrun.DownCancel:
-		return a.Bridge.Cancel(in.RunID, in.Reason)
-	case agentrun.DownToolResult:
-		return a.Bridge.ToolResult(in.RunID, in.CallID, in.OK, in.Result, in.Error)
-	default:
-		return fmt.Errorf("unsupported down-message type %q", in.Type)
-	}
+// SendAgentDown, AttachAgentRun and DetachAgentRun drove the NATS bridge.
+// They stay registered for runs started before docs/adr/0064, whose histories
+// still schedule them: such a run's agent speaks NATS and cannot be reached, so
+// the down-message fails (non-retryably) and the other two do nothing. The run
+// then ends through its ordinary silence timeout, which stops the AgentRun.
+// Delete them one release after 0064.
+func (a *AgentRunActivities) SendAgentDown(context.Context, AgentDownInput) error {
+	return errNATSRemoved
 }
 
-// AttachAgentRun (re-)subscribes this worker to a running agent's up-messages,
-// for the calling workflow. Idempotent: a worker that already bridges the run
-// only rebinds it.
-//
-// The bridge's subscription lives in the worker process that launched the
-// run. A worker restarted mid-run (a rollout) has none, and nothing else would
-// make one until the workflow next sends the agent something, which a working
-// agent rarely needs. Its heartbeats then go nowhere and the run is reported
-// as having gone silent. The bridged workflow calls this whenever the agent
-// has been quiet for a while, so a replacement worker reconnects within that.
-func (a *AgentRunActivities) AttachAgentRun(ctx context.Context, runID string) error {
-	workflowID := workflowIDFromContext(ctx)
-	if runID == "" || workflowID == "" {
-		return fmt.Errorf("attach requires a runId and a calling workflow")
-	}
-	return a.Bridge.Attach(runID, workflowID)
+// AttachAgentRun: see SendAgentDown.
+func (a *AgentRunActivities) AttachAgentRun(context.Context, string) error { return nil }
+
+// DetachAgentRun: see SendAgentDown.
+func (a *AgentRunActivities) DetachAgentRun(context.Context, string) error { return nil }
+
+// RecordAgentRunTrace turns a finished run's trace record into spans
+// (docs/adr/0050 §3b). Best-effort, like all telemetry: it cannot fail.
+func (a *AgentRunActivities) RecordAgentRunTrace(_ context.Context, t agentrun.RunTrace) error {
+	agentrun.RecordRunTrace(t)
+	return nil
 }
 
 // StopAgentRun deletes a run the workflow gave up on, pod included.
 func (a *AgentRunActivities) StopAgentRun(ctx context.Context, runID string) error {
 	return a.Launcher.Stop(ctx, runID)
-}
-
-// DetachAgentRun releases a finished run's subscription. Best-effort: a leaked
-// subscription costs memory on one worker, and the run is over either way.
-func (a *AgentRunActivities) DetachAgentRun(_ context.Context, runID string) error {
-	a.Bridge.Detach(runID)
-	return nil
 }
 
 // workflowIDFromContext reads the calling workflow's id, which is where a

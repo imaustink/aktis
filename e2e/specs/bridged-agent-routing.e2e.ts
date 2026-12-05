@@ -8,7 +8,7 @@ requireLocalClusterContext();
  * The Temporal engine (docs/adr/0036) decides which workflow drives an Agent
  * purely from a CR annotation -- `durable-agents.dev/bridged: "true"` means
  * `BridgedAgentWorkflow` (an unmodified upstream pod/CLI agent, speaking the
- * real NATS protocol); its absence falls through to the declarative
+ * agent protocol over HTTP to the engine gateway, docs/adr/0064); its absence falls through to the declarative
  * `AgentWorkflow`, an LLM planner that only ever calls `Tool`s named in the
  * agent's own `toolRefs`.
  *

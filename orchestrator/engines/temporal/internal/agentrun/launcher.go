@@ -26,8 +26,9 @@ var GVR = schema.GroupVersionResource{
 
 // LaunchSpec is one pod-agent episode.
 type LaunchSpec struct {
-	// Name becomes the AgentRun CR name and the protocol's agent_run_id, so it
-	// also determines the NATS subjects. One value ties all three together.
+	// Name becomes the AgentRun CR name and the protocol's agent_run_id, and
+	// ends the run's callback URL, which is also its agent channel
+	// (docs/adr/0064 §3). One value ties all three together.
 	Name string
 	// AgentRef names the Agent CR describing the image and its environment.
 	AgentRef string

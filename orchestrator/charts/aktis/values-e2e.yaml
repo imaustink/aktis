@@ -18,6 +18,10 @@
 # planner) is created out-of-band by a human — see that script.
 
 temporal-engine:
+  # Conversations idle out after 30 minutes here, not the default 7 days:
+  # many specs pick an issue number from Date.now(), and a reused one must
+  # not land on an earlier run's conversation (and its sticky read-only mode).
+  conversationIdleTimeoutSeconds: 1800
   # Knowledge bases (docs/adr/0039), served out of the connection-broker.
   knowledgeBases:
     enabled: true
@@ -65,13 +69,6 @@ temporal-engine:
     # that's the same value agent-orchestrator's own tool-callback path signs
     # with.
     secretName: agent-orchestrator-secrets
-  nats:
-    # Empty by default -- `orchestrator/charts/aktis/charts/temporal-engine`'s own
-    # comment says this "disables bridged pod agents entirely, leaving the
-    # declarative loop and checkpoint-resume step tools", and the worker logs
-    # it plainly at startup ("AGENT_NATS_URL not set; bridged pod agents
-    # disabled"). The umbrella release's own NATS Service.
-    url: nats://agent-controller-nats.controller-agent.svc.cluster.local:4222
   qdrant:
     # Empty by default -- and every catalog-dependent activity (EventTrigger
     # matching, Skill/Agent/Tool retrieval, delegation) needs it: without a

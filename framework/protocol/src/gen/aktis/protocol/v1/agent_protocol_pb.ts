@@ -88,7 +88,8 @@ export type AgentUpMessage = Message<"aktis.protocol.v1.AgentUpMessage"> & {
 
   /**
    * opencode_event: one raw event from the agent's local session server,
-   * forwarded verbatim for a live viewer. Best-effort.
+   * forwarded verbatim for a live viewer. Best-effort. Unused; kept for wire
+   * compatibility (ADR 0064).
    *
    * @generated from field: google.protobuf.Value event = 11;
    */
@@ -96,7 +97,7 @@ export type AgentUpMessage = Message<"aktis.protocol.v1.AgentUpMessage"> & {
 
   /**
    * opencode_response: the reply to a down `opencode_request`, correlated by
-   * requestId.
+   * requestId. Unused; kept for wire compatibility (ADR 0064).
    *
    * @generated from field: optional string request_id = 12;
    */
@@ -114,14 +115,16 @@ export type AgentUpMessage = Message<"aktis.protocol.v1.AgentUpMessage"> & {
 
   /**
    * session_idle: the agent has replied but stays resident (and tunnelable)
-   * until this ISO 8601 time unless it sees more activity first.
+   * until this ISO 8601 time unless it sees more activity first. Unused; kept
+   * for wire compatibility (ADR 0064).
    *
    * @generated from field: optional string live_until = 15;
    */
   liveUntil?: string | undefined;
 
   /**
-   * session_ended: the agent is about to exit.
+   * session_ended: the agent is about to exit. Unused; kept for wire
+   * compatibility (ADR 0064).
    *
    * @generated from field: optional string reason = 16;
    */
@@ -219,6 +222,7 @@ export type AgentDownMessage = Message<"aktis.protocol.v1.AgentDownMessage"> & {
   /**
    * opencode_request: an HTTP call to forward into the agent's local session
    * server; answered by an up `opencode_response` with the same requestId.
+   * Unused; kept for wire compatibility (ADR 0064).
    *
    * @generated from field: optional string request_id = 9;
    */
@@ -242,8 +246,10 @@ export type AgentDownMessage = Message<"aktis.protocol.v1.AgentDownMessage"> & {
   /**
    * reply_ack: confirms the up `reply`/`failed` with this seq was received.
    * The agent holds its concluding message, re-offering it, until acked, so a
-   * lost publish (fire-and-forget transport, receiver restarting) does not
-   * lose the turn's outcome. Narration is deliberately never acked.
+   * lost delivery does not lose the turn's outcome. Over HTTP the
+   * agent-runtime's channel synthesizes it locally when the gateway answers
+   * 2xx for a concluding message, so the hold is a delivery retry. Narration
+   * is deliberately never acked.
    *
    * @generated from field: optional uint32 ack_seq = 13;
    */

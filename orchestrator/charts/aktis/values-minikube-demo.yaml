@@ -28,10 +28,6 @@ agent-orchestrator:
     tag: latest
   qdrant:
     enabled: true
-  # Redis-backed conversation-session store (docs/adr/0016), tested here
-  # against the chart's bundled Redis Deployment (templates/redis.yaml).
-  redis:
-    enabled: true
   secrets:
     existingSecret: agent-orchestrator-secrets
   # DEV/TEST ONLY -- maps the Open WebUI bearer token to a reader+writer
@@ -46,17 +42,6 @@ core-controller:
   enabled: true
   image:
     tag: latest
-  # Must match the umbrella's in-cluster NATS Service
-  # ("<release>-nats.<namespace>.svc.cluster.local"). Without this, AgentRun
-  # Jobs fall back to the chart default "nats://nats:4222", which doesn't
-  # resolve, and every delegated agent crashes on startup.
-  nats:
-    agentUrl: "nats://agent-controller-nats.controller-agent.svc.cluster.local:4222"
-
-# Top-level NATS server (nats subchart), used by the temporal-engine and
-# delegated agent pods.
-nats:
-  enabled: true
 
 openwebui:
   enabled: true

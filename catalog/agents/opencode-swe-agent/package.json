@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "opencode-powered software-engineering sub-agent (Anthropic Claude Sonnet 5 directly): multi-turn coding tasks with HITL clarification, launched as a k8s Job via AgentRun and communicating bidirectionally with the orchestrator over NATS.",
+  "description": "opencode-powered software-engineering sub-agent (Anthropic Claude Sonnet 5 directly): multi-turn coding tasks with HITL clarification, launched as a k8s Job via AgentRun and communicating bidirectionally with its workflow over HTTP (@aktis/agent-runtime).",
   "engines": {
     "node": ">=20"
   },

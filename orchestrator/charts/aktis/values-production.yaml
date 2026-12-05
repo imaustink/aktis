@@ -169,26 +169,6 @@ agent-orchestrator:
     resources:
       requests: { cpu: 25m, memory: 896Mi }
 
-  # Conversation sessions (docs/adr/0016) and integration-gateway's session
-  # pages. Points at "agent-orchestrator-redis"
-  # (charts/integration-gateway/values.yaml), which only exists when this
-  # chart's own templates/redis.yaml is rendered -- leaving this at its default
-  # (false) with identityLink on made integration-gateway crash-loop on
-  # ENOTFOUND agent-orchestrator-redis.
-  #
-  # Deliberately EPHEMERAL (--save "" --appendonly no, on an emptyDir): a restart
-  # costs in-flight conversations and posted session-page links, and nothing
-  # else. Credentials used to be in here too, which is what made that restart an
-  # incident -- it deleted every identity link and Claude credential in the
-  # cluster and asked already-authorized users to link again. Those are
-  # Kubernetes Secrets as of docs/adr/0034, which is why this can stay a cache.
-  # Do not move durable state back into it without giving it persistence first.
-  redis:
-    enabled: true
-    # Requests from measured usage on homelab (7-day p95, 2026-12-02). Uses ~12Mi, ~20m.
-    resources:
-      requests: { cpu: 25m, memory: 32Mi }
-
   # Requests from measured usage on homelab (7-day p95, 2026-12-02). Uses ~55Mi, ~3m.
   resources:
     requests: { cpu: 25m, memory: 96Mi }
@@ -255,11 +235,6 @@ temporal-engine:
     port: 6334
     collectionPrefix: te-
 
-  # Same NATS as core-controller.nats.agentUrl above. Without it the worker
-  # cannot drive claude-code-swe-agent at all.
-  nats:
-    url: "nats://agent-controller-nats.aktis.svc.cluster.local:4222"
-
   # Per-user credentials (docs/adr/0022/0027/0030), mirroring
   # agent-orchestrator.identityLink above. Unset, the worker falls back to an
   # in-memory fake that knows about none of the accounts already linked.
@@ -322,15 +297,6 @@ core-controller:
   # keep running that stale digest through every later push+redeploy.
   runJob:
     imagePullPolicy: Always
-
-  # Must match the actual in-cluster NATS Service (the release-name-prefixed
-  # "agent-controller-nats", not the chart's placeholder default
-  # "nats://nats:4222", which doesn't resolve to anything in this namespace).
-  # This is the URL core-controller stamps into every AgentRun Job it
-  # launches -- get it wrong and every delegated agent (opencode-swe-agent)
-  # crashes on startup trying to reach NATS.
-  nats:
-    agentUrl: "nats://agent-controller-nats.aktis.svc.cluster.local:4222"
 
   imagePullSecrets:
     - name: docker-registry-credentials
@@ -505,13 +471,9 @@ integration-gateway:
   # (the claude-auth link page needs a reachable public host the same way
   # the session page itself does), and as a side effect also turns on the
   # "starting work" comment + live turn-history page for the ai-triage
-  # trigger generally. redisUrl is left unset -- it falls back to
-  # identityLink.redisUrl (see that field's comment in
-  # orchestrator/charts/aktis/charts/integration-gateway/values.yaml).
-  #
-  # That Redis is ephemeral, so a posted page link dies with its pod. Tolerable
-  # (the link 404s) and unlike a credential, which is why only the credentials
-  # moved to Secrets in docs/adr/0034. Worth fixing separately.
+  # trigger generally. Each page is a durable `sessionPage` workflow on the
+  # gateway's Temporal worker (docs/adr/0064 §2), so a posted link survives
+  # gateway restarts and lives for 30 idle days.
   sessionPage:
     publicBaseUrl: "https://gateway.kurpuis.com"
 
@@ -791,34 +753,6 @@ openwebui:
         secretKeyRef:
           name: agent-controller-openwebui-postgres-app
           key: password
-
-# Bundled NATS server (nats subchart) backing agent delegation's channel
-# (the temporal-engine and core-controller.nats.agentUrl above both depend on
-# this actually running). Pinning explicitly rather
-# than relying on Helm's implicit "enabled if condition path is unset"
-# fallback, which is what let this stay on accidentally with no NATS wiring
-# actually pointed at it.
-nats:
-  enabled: true
-  # NATS, its config reloader and nats-box had no requests (BestEffort: first
-  # evicted under memory pressure). Peaks over 7 days on the homelab
-  # (2026-12-01): nats 20Mi, reloader 5Mi, nats-box 2Mi.
-  container:
-    merge:
-      resources:
-        requests: { cpu: 10m, memory: 32Mi }
-        limits: { memory: 128Mi }
-  reloader:
-    merge:
-      resources:
-        requests: { cpu: 5m, memory: 16Mi }
-        limits: { memory: 48Mi }
-  natsBox:
-    container:
-      merge:
-        resources:
-          requests: { cpu: 5m, memory: 16Mi }
-          limits: { memory: 48Mi }
 
 # Hand-authored SearXNG instance (chart templates/searxng.yaml, not a Helm
 # subchart) backing community-components' web-search Tool. ClusterIP only,

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AgentConfigError, loadConfig } from "./config.js";
 
 describe("loadConfig reply-ack overrides", () => {
-  const base = { AGENT_NATS_URL: "nats://x", AGENT_RUN_ID: "run-1", AGENT_GOAL: "do it" };
+  const base = { RECIPE_CALLBACK_URL: "http://gw/callback/wf/run-1", RECIPE_CALLBACK_SECRET: "s", AGENT_RUN_ID: "run-1", AGENT_GOAL: "do it" };
 
   it("omits the overrides entirely when unset, so the runtime default applies", () => {
     const cfg = loadConfig(base as NodeJS.ProcessEnv, []);
@@ -31,7 +31,7 @@ describe("loadConfig reply-ack overrides", () => {
 });
 
 describe("loadConfig readOnly / params (ADR 0048)", () => {
-  const base = { AGENT_NATS_URL: "nats://x", AGENT_RUN_ID: "run-1", AGENT_GOAL: "do it" };
+  const base = { RECIPE_CALLBACK_URL: "http://gw/callback/wf/run-1", RECIPE_CALLBACK_SECRET: "s", AGENT_RUN_ID: "run-1", AGENT_GOAL: "do it" };
   const load = (extra: Record<string, string>) => loadConfig({ ...base, ...extra } as NodeJS.ProcessEnv, []);
 
   it("defaults to not read-only with no params", () => {
@@ -59,7 +59,7 @@ describe("loadConfig readOnly / params (ADR 0048)", () => {
 
 // docs/adr/0050 §3c: telemetry config, and content only on the exact opt-in.
 describe("loadConfig telemetry", () => {
-  const base = { AGENT_NATS_URL: "nats://n", AGENT_RUN_ID: "r", AGENT_GOAL: "g" };
+  const base = { RECIPE_CALLBACK_URL: "http://gw/callback/wf/r", RECIPE_CALLBACK_SECRET: "s", AGENT_RUN_ID: "r", AGENT_GOAL: "g" };
   it("is absent without an endpoint", () => {
     expect(loadConfig(base, []).telemetry).toBeUndefined();
   });

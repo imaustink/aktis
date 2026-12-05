@@ -1,11 +1,9 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { loadConfig, NatsChannel, type AgentChannel } from "@aktis/agent-runtime";
-import type { AgentDownMessage, AgentUpMessage } from "@aktis/messaging";
+import { AgentFailure, runAgent, type AgentReply, type AgentSession } from "@aktis/agent-runtime";
 import { buildOpencodeConfig, buildPrompt, isReadOnly } from "./opencode.js";
 import {
   createSession,
-  forwardRequest,
   narrateOpencodeEvent,
   sendMessage,
   startOpencodeServer,
@@ -53,11 +51,9 @@ import {
 import { clip } from "./security/redact.js";
 import { settleAfterVerdict } from "./reviewSettle.js";
 import { draftAfterWrite, finishStackAfterVerdict } from "./phases.js";
+import { startHeartbeat } from "./heartbeat.js";
 
 const toolConfig = loadToolConfig();
-
-/** Distributive Omit so each union variant keeps its own fields (a plain Omit over a union keeps only common keys). */
-type WithoutEnvelope<T> = T extends unknown ? Omit<T, "agent_run_id" | "seq" | "ts"> : never;
 
 const OPENCODE_PORT = 4096;
 
@@ -95,11 +91,10 @@ interface TurnContext {
 
 /**
  * Runs one turn against the already-running opencode session: clones/checks
- * out the target repo (first turn of a continuation only -- later turns
- * reuse the same on-disk clone, since the Pod itself now persists across
- * turns instead of restarting per turn), sends the instruction, and applies
- * the same post-processing as before ADR 0026 (PR discovery, identity-
- * delegation finalize/revoke, co-author trailer, continuation marker).
+ * out the target repo (on the first turn, when continuing earlier work),
+ * sends the instruction, and applies the post-processing (PR discovery,
+ * identity-delegation finalize/revoke, co-author trailer, continuation
+ * marker).
  */
 async function runTurn(ctx: TurnContext, instruction: string, marker: SweMarker | null, isFirstTurn: boolean): Promise<TurnOutcome> {
   if (isFirstTurn && marker?.repo) {
@@ -327,265 +322,179 @@ async function runTurn(ctx: TurnContext, instruction: string, marker: SweMarker 
 }
 
 /**
- * Agent entry point (ADR 0026). Bypasses `runAgent()` -- its contract is
- * deliberately "one goal in, one reply out, then exit," which every other
- * agent relies on unchanged; generalizing it just for this one agent would
- * ripple everywhere. Instead this drives the lower-level primitives
- * `runAgent` itself is built on (`loadConfig()` + `NatsChannel`) directly, so
- * the process can stay resident: spawn a long-lived `opencode serve`
- * (loopback-only), run the initial goal, publish the exact same final
- * `reply`/continuation-token contract as before this ADR, then -- instead of
- * exiting -- stay up for a bounded idle window, tunneling a live viewer's
- * `opencode_request`s straight into the local server and forwarding its
- * `/event` SSE stream out as `opencode_event`s.
+ * Agent entry point, on the runtime's plain `runAgent()` contract (one goal
+ * in, one reply out, then exit; docs/adr/0064 §3). Spawns a loopback-only
+ * `opencode serve` for the run, runs the goal as one turn against it, narrates
+ * opencode's event stream as `progress`, and returns the final reply with the
+ * continuation token. The runtime holds that reply until the gateway has it.
  */
-async function main(): Promise<void> {
-  const runtimeConfig = loadConfig();
-  const channel: AgentChannel = await NatsChannel.connect(runtimeConfig);
+async function handler(session: AgentSession): Promise<AgentReply> {
+  const anthropicApiKey = toolConfig.anthropicApiKey;
+  if (!anthropicApiKey) {
+    throw new Error("ANTHROPIC_API_KEY is required — inject via secretEnv/secretKeyRef on the Agent CR");
+  }
 
-  let seq = 0;
-  // Plain `Omit` over a union collapses to only the common keys -- this
-  // distributive form (matching `framework/agent-runtime`'s own internal
-  // `WithoutEnvelope`) keeps each variant's own fields intact.
-  const publishUp = (msg: WithoutEnvelope<AgentUpMessage>): Promise<void> =>
-    channel.publishUp({
-      ...msg,
-      agent_run_id: runtimeConfig.runId,
-      seq: seq++,
-      ts: new Date().toISOString(),
-    } as AgentUpMessage);
+  await ensureDir(toolConfig.homeDir);
+  await ensureDir(toolConfig.workdir);
 
-  const abort = new AbortController();
-  let server: OpencodeServerHandle | undefined;
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  let ended = false;
+  await session.progress("Authenticating…", { stage: "authenticate" });
 
-  const endSession = async (reason: string): Promise<void> => {
-    if (ended) return;
-    ended = true;
-    if (idleTimer) clearTimeout(idleTimer);
-    abort.abort(new Error(reason));
-    await publishUp({ type: "session_ended", reason }).catch(() => {});
-    server?.kill();
-    await channel.close();
-    process.exit(0);
-  };
+  const { token: continuationToken, text: instruction } = extractContinuationToken(session.goal);
+  const marker = decodeSweContinuation(continuationToken);
+  if (!instruction.trim()) {
+    throw new Error("Goal must not be empty after removing any continuation marker");
+  }
 
-  const scheduleIdleShutdown = (): void => {
-    if (idleTimer) clearTimeout(idleTimer);
-    const liveUntil = new Date(Date.now() + toolConfig.liveIdleTimeoutMs).toISOString();
-    void publishUp({ type: "session_idle", liveUntil });
-    idleTimer = setTimeout(() => void endSession("idle timeout"), toolConfig.liveIdleTimeoutMs);
-  };
+  // Read-only comes from the structured AgentRun.spec.readOnly field
+  // (AGENT_READ_ONLY -> session.readOnly, ADR 0048), NEVER from the goal
+  // text. Drives the opencode bash deny list (buildOpencodeConfig) and a
+  // read-only GitHub token (the token resolvers), so the run cannot push or
+  // open a PR.
+  const readOnly = isReadOnly(session);
+  // Which structured outcome this run reports (docs/adr/0055): from
+  // AgentRun.spec.readOnly / spec.outcome alone, never from the goal text.
+  const report = reportedOutcome({ readOnly, ...(session.outcome ? { outcome: session.outcome } : {}) });
+  if (readOnly) {
+    await session.progress("Read-only run: enforcing (no push / PR create / merge)", { stage: "authenticate" });
+  }
 
-  channel.onDown((msg: AgentDownMessage) => {
-    switch (msg.type) {
-      case "opencode_request":
-        if (!server) {
-          void publishUp({ type: "opencode_response", requestId: msg.requestId, status: 503, body: { error: "opencode server not ready" } });
-          return;
-        }
-        // Any live-viewer activity resets the idle clock (only meaningful
-        // once we've actually gone idle; harmless no-op before that).
-        if (idleTimer) scheduleIdleShutdown();
-        forwardRequest(server.baseUrl, { method: msg.method, path: msg.path, body: msg.body }, server.auth)
-          .then((res) => publishUp({ type: "opencode_response", requestId: msg.requestId, status: res.status, body: res.body }))
-          .catch((err) =>
-            publishUp({
-              type: "opencode_response",
-              requestId: msg.requestId,
-              status: 502,
-              body: { error: err instanceof Error ? err.message : String(err) },
-            }),
-          );
-        return;
-      case "cancel":
-        void endSession(msg.reason ?? "cancelled");
-        return;
-      case "prompt":
-      case "signal":
-        // This agent never calls ask() (no pending-answer HITL), and once a
-        // final reply is sent the orchestrator no longer considers this run
-        // "active" for ordinary conversational routing -- a live viewer's
-        // follow-up prompt arrives as `opencode_request`, not `prompt`. Any
-        // `prompt` here is therefore unexpected; drop it (same discipline as
-        // `framework/agent-runtime`'s own `onDown` handler).
-        return;
-    }
-  });
+  const turnStartedAt = Date.now();
+  const apiHost = new URL(toolConfig.githubApiUrl).host === "api.github.com" ? "github.com" : new URL(toolConfig.githubApiUrl).host;
 
-  await publishUp({ type: "ready" });
-
+  // The engine decided the identity this run acts as (docs/adr/0049). Fail
+  // before any work when it can't be honoured, rather than quietly running
+  // with a different credential than the one the operator chose.
+  let mode: ReturnType<typeof identityModeOf>;
   try {
-    const anthropicApiKey = toolConfig.anthropicApiKey;
-    if (!anthropicApiKey) {
-      throw new Error("ANTHROPIC_API_KEY is required — inject via secretEnv/secretKeyRef on the Agent CR");
+    mode = identityModeOf(toolConfig);
+    if (mode === "delegated" && readOnly) {
+      // The engine narrows a read-only caller-mode run to agent mode; one
+      // still arriving as delegated would hold a user token that can write.
+      throw new IdentityModeError("a read-only run can't act fully as the caller (AGENT_IDENTITY_MODE=delegated)");
     }
-
-    await ensureDir(toolConfig.homeDir);
-    await ensureDir(toolConfig.workdir);
-
-    await publishUp({ type: "progress", message: "Authenticating…", stage: "authenticate" });
-
-    const { token: continuationToken, text: instruction } = extractContinuationToken(runtimeConfig.goal);
-    const marker = decodeSweContinuation(continuationToken);
-    if (!instruction.trim()) {
-      throw new Error("Goal must not be empty after removing any continuation marker");
-    }
-
-    // Read-only comes from the structured AgentRun.spec.readOnly field
-    // (AGENT_READ_ONLY -> runtimeConfig.readOnly, ADR 0048), NEVER from the
-    // goal text. Drives the opencode bash deny list (buildOpencodeConfig) and
-    // a read-only GitHub token (the token resolvers), so the run cannot push
-    // or open a PR.
-    const readOnly = isReadOnly(runtimeConfig);
-    // Which structured outcome this run reports (docs/adr/0055): from
-    // AgentRun.spec.readOnly / spec.outcome alone, never from the goal text.
-    const report = reportedOutcome({ readOnly, ...(runtimeConfig.outcome ? { outcome: runtimeConfig.outcome } : {}) });
-    if (readOnly) {
-      await publishUp({ type: "progress", message: "Read-only run: enforcing (no push / PR create / merge)", stage: "authenticate" });
-    }
-
-    const turnStartedAt = Date.now();
-    const apiHost = new URL(toolConfig.githubApiUrl).host === "api.github.com" ? "github.com" : new URL(toolConfig.githubApiUrl).host;
-
-    // The engine decided the identity this run acts as (docs/adr/0049). Fail
-    // before any work when it can't be honoured, rather than quietly running
-    // with a different credential than the one the operator chose.
-    let mode: ReturnType<typeof identityModeOf>;
+  } catch (err) {
+    if (err instanceof IdentityModeError) return { message: `I couldn't start: ${err.message}` };
+    throw err;
+  }
+  // hybrid: verify the human's access, write as the App (one App token here;
+  // opencode has no read/write split). delegated: the human's own token for
+  // everything, so commits and the PR are theirs. agent: the agent's own
+  // credential, exactly the pre-existing non-delegating behaviour.
+  const delegating = mode === "hybrid";
+  let token: string;
+  let attribution: { githubLogin: string; githubId?: number } | null = null;
+  if (mode === "delegated") {
+    token = toolConfig.githubToken;
+  } else if (delegating) {
     try {
-      mode = identityModeOf(toolConfig);
-      if (mode === "delegated" && readOnly) {
-        // The engine narrows a read-only caller-mode run to agent mode; one
-        // still arriving as delegated would hold a user token that can write.
-        throw new IdentityModeError("a read-only run can't act fully as the caller (AGENT_IDENTITY_MODE=delegated)");
-      }
+      const resolved = await resolveDelegatedToken(toolConfig, marker?.repo ?? null, readOnly, turnStartedAt);
+      token = resolved.token;
+      attribution = resolved.attribution;
     } catch (err) {
-      if (err instanceof IdentityModeError) {
-        await publishUp({ type: "reply", message: `I couldn't start: ${err.message}`, final: true });
-        await endSession("misconfigured");
-        return;
+      if (err instanceof AuthorizationError) {
+        return { message: `You don't have write access to \`${marker?.repo}\`: ${err.message}` };
       }
       throw err;
     }
-    // hybrid: verify the human's access, write as the App (one App token here;
-    // opencode has no read/write split). delegated: the human's own token for
-    // everything, so commits and the PR are theirs. agent: the agent's own
-    // credential, exactly the pre-existing non-delegating behaviour.
-    const delegating = mode === "hybrid";
-    let token: string;
-    let attribution: { githubLogin: string; githubId?: number } | null = null;
-    if (mode === "delegated") {
-      token = toolConfig.githubToken;
-    } else if (delegating) {
-      try {
-        const resolved = await resolveDelegatedToken(toolConfig, marker?.repo ?? null, readOnly, turnStartedAt);
-        token = resolved.token;
-        attribution = resolved.attribution;
-      } catch (err) {
-        if (err instanceof AuthorizationError) {
-          await publishUp({
-            type: "reply",
-            message: `You don't have write access to \`${marker?.repo}\`: ${err.message}`,
-            final: true,
-          });
-          await endSession("unauthorized");
-          return;
+  } else {
+    // Non-delegating (webhook) turn. Pass readOnly so a read-only run on this
+    // path -- the usual review path -- mints a read-only (contents:read)
+    // App token scoped to the target repo. Without it a review could mutate
+    // the repo through `gh api --method PUT/PATCH/POST`, which the opencode
+    // deny list does not catch. Other runs keep their prior credential.
+    token = await resolveUndelegatedToken(toolConfig, readOnly);
+  }
+
+  const xdgConfigHome = `${toolConfig.homeDir}/.config`;
+  const xdgDataHome = `${toolConfig.homeDir}/.local/share`;
+
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: toolConfig.homeDir,
+    XDG_CONFIG_HOME: xdgConfigHome,
+    XDG_DATA_HOME: xdgDataHome,
+    ANTHROPIC_API_KEY: anthropicApiKey,
+    GH_TOKEN: token,
+    GITHUB_TOKEN: token,
+    GIT_TERMINAL_PROMPT: "0",
+  };
+  // `aktis-verdict` (docs/adr/0052 §2): how a review records its decision in
+  // a runner-owned file. Set before `opencode serve` starts, since its bash
+  // tool inherits the server's environment. On PATH for every run, but only
+  // a read-only run's prompt mentions it and only its outcome reports it.
+  const verdict = await installVerdictCommand({ homeDir: toolConfig.homeDir });
+  childEnv.PATH = `${verdict.binDir}:${childEnv.PATH ?? ""}`;
+  childEnv[VERDICT_FILE_ENV] = verdict.verdictFile;
+  // `aktis-coordinate` (docs/adr/0055): the factory coordinator's decision,
+  // installed and reported the same way -- prompted for and reported only
+  // when AgentRun.spec.outcome is "coordination" (outcome.ts reportedOutcome).
+  childEnv[COORDINATE_FILE_ENV] = verdict.coordinateFile;
+  // `aktis-plan` (phased work): the planner's phase count, the same way --
+  // prompted for and reported only when AgentRun.spec.outcome is "plan".
+  childEnv[PLAN_FILE_ENV] = verdict.planFile;
+
+  const opencodeConfigDir = join(xdgConfigHome, "opencode");
+  await mkdir(opencodeConfigDir, { recursive: true });
+  await writeFile(
+    join(opencodeConfigDir, "opencode.json"),
+    JSON.stringify(
+      buildOpencodeConfig({
+        model: toolConfig.model,
+        readOnly,
+        // AI SDK spans record text, so only a content-cleared run gets them.
+        aiSdkSpans: session.telemetry?.captureContent === true,
+      }),
+      null,
+      2,
+    ),
+  );
+
+  const identity =
+    delegating && toolConfig.githubAppSlug
+      ? {
+          name: `${toolConfig.githubAppSlug}[bot]`,
+          email: `${toolConfig.githubAppId}+${toolConfig.githubAppSlug}[bot]@users.noreply.github.com`,
         }
-        throw err;
-      }
-    } else {
-      // Non-delegating (webhook) turn. Pass readOnly so a read-only run on this
-      // path -- the usual review path -- mints a read-only (contents:read)
-      // App token scoped to the target repo. Without it a review could mutate
-      // the repo through `gh api --method PUT/PATCH/POST`, which the opencode
-      // deny list does not catch. Other runs keep their prior credential.
-      token = await resolveUndelegatedToken(toolConfig, readOnly);
-    }
+      : ((await resolveGitIdentity(childEnv, session.signal)) ?? {
+          name: "opencode-swe",
+          email: "opencode-swe@users.noreply.github.com",
+        });
+  await setupGitAuth({ homeDir: toolConfig.homeDir, token, apiHost, identity });
 
-    const xdgConfigHome = `${toolConfig.homeDir}/.config`;
-    const xdgDataHome = `${toolConfig.homeDir}/.local/share`;
-
-    const childEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      HOME: toolConfig.homeDir,
-      XDG_CONFIG_HOME: xdgConfigHome,
-      XDG_DATA_HOME: xdgDataHome,
-      ANTHROPIC_API_KEY: anthropicApiKey,
-      GH_TOKEN: token,
-      GITHUB_TOKEN: token,
-      GIT_TERMINAL_PROMPT: "0",
-    };
-    // `aktis-verdict` (docs/adr/0052 §2): how a review records its decision in
-    // a runner-owned file. Set before `opencode serve` starts, since its bash
-    // tool inherits the server's environment. On PATH for every run, but only
-    // a read-only run's prompt mentions it and only its outcome reports it.
-    const verdict = await installVerdictCommand({ homeDir: toolConfig.homeDir });
-    childEnv.PATH = `${verdict.binDir}:${childEnv.PATH ?? ""}`;
-    childEnv[VERDICT_FILE_ENV] = verdict.verdictFile;
-    // `aktis-coordinate` (docs/adr/0055): the factory coordinator's decision,
-    // installed and reported the same way -- prompted for and reported only
-    // when AgentRun.spec.outcome is "coordination" (outcome.ts reportedOutcome).
-    childEnv[COORDINATE_FILE_ENV] = verdict.coordinateFile;
-    // `aktis-plan` (phased work): the planner's phase count, the same way --
-    // prompted for and reported only when AgentRun.spec.outcome is "plan".
-    childEnv[PLAN_FILE_ENV] = verdict.planFile;
-
-    const opencodeConfigDir = join(xdgConfigHome, "opencode");
-    await mkdir(opencodeConfigDir, { recursive: true });
-    await writeFile(
-      join(opencodeConfigDir, "opencode.json"),
-      JSON.stringify(
-        buildOpencodeConfig({
-          model: toolConfig.model,
-          readOnly,
-          // AI SDK spans record text, so only a content-cleared run gets them.
-          aiSdkSpans: runtimeConfig.telemetry?.captureContent === true,
-        }),
-        null,
-        2,
-      ),
-    );
-
-    const identity =
-      delegating && toolConfig.githubAppSlug
-        ? {
-            name: `${toolConfig.githubAppSlug}[bot]`,
-            email: `${toolConfig.githubAppId}+${toolConfig.githubAppSlug}[bot]@users.noreply.github.com`,
-          }
-        : ((await resolveGitIdentity(childEnv, abort.signal)) ?? {
-            name: "opencode-swe",
-            email: "opencode-swe@users.noreply.github.com",
-          });
-    await setupGitAuth({ homeDir: toolConfig.homeDir, token, apiHost, identity });
-
-    await publishUp({ type: "progress", message: "Starting opencode…" });
-    server = startOpencodeServer({ port: OPENCODE_PORT, cwd: toolConfig.workdir, env: childEnv });
+  await session.progress("Starting opencode…");
+  const server: OpencodeServerHandle = startOpencodeServer({ port: OPENCODE_PORT, cwd: toolConfig.workdir, env: childEnv });
+  // Stops the event subscription when the turn is over (or the run is cancelled).
+  const events = new AbortController();
+  const stopEvents = (): void => events.abort();
+  session.signal.addEventListener("abort", stopEvents, { once: true });
+  // Only some opencode events are narrated; without this a long quiet tool
+  // call would trip the workflow's silence timeout mid-work.
+  const heartbeat = startHeartbeat((message) => void session.progress(message, { stage: "agent" }));
+  try {
     await server.waitForHealth();
 
-    const session = await createSession(server.baseUrl, server.auth);
-    // Forward every local opencode event onto NATS for a live viewer (ADR
-    // 0026), AND narrate text-delta/tool-call events as ordinary `progress`
-    // messages so the ordinary (non-live-page) chat streaming path keeps
-    // seeing the agent's real narrative as it works -- fire-and-forget,
-    // never awaited; never load-bearing for the reply/prompt contract below.
+    const opencodeSession = await createSession(server.baseUrl, server.auth);
+    // Narrate text-delta/tool-call events as ordinary `progress` messages so
+    // the chat streaming path sees the agent's real narrative as it works --
+    // fire-and-forget, never awaited; never load-bearing for the reply.
     void subscribeEvents(
       server.baseUrl,
       server.auth,
       (event) => {
-        void publishUp({ type: "opencode_event", event });
         const narrated = narrateOpencodeEvent(event);
-        if (narrated) void publishUp({ type: "progress", message: clip(narrated.message, 500), stage: narrated.stage });
+        if (!narrated) return;
+        heartbeat.touch();
+        void session.progress(clip(narrated.message, 500), { stage: narrated.stage }).catch(() => {});
       },
-      abort.signal,
+      events.signal,
     );
 
-    await publishUp({ type: "progress", message: "Running coding agent…", stage: "agent" });
+    await session.progress("Running coding agent…", { stage: "agent" });
     const outcome = await runTurn(
       {
         serverBaseUrl: server.baseUrl,
         auth: server.auth,
-        sessionId: session.id,
+        sessionId: opencodeSession.id,
         childEnv,
         apiHost,
         token,
@@ -594,41 +503,30 @@ async function main(): Promise<void> {
         turnStartedAt,
         readOnly,
         report,
-        params: runtimeConfig.params,
+        params: session.params,
         verdictFile: verdict.verdictFile,
         coordinateFile: verdict.coordinateFile,
         planFile: verdict.planFile,
-        signal: abort.signal,
+        signal: session.signal,
       },
       instruction,
       marker,
       true,
     );
 
-    if (!outcome.succeeded) {
-      await publishUp({ type: "failed", code: "agent_error", message: outcome.reply });
-      await endSession("turn failed");
-      return;
-    }
+    if (!outcome.succeeded) throw new AgentFailure("agent_error", outcome.reply);
 
-    await publishUp({
-      type: "reply",
+    return {
       message: outcome.reply,
-      final: true,
       result: outcome.nextMarker ? encodeSweContinuation(outcome.nextMarker) : undefined,
       ...(outcome.outcome ? { outcome: outcome.outcome } : {}),
-    });
-
-    // Stay resident instead of exiting immediately -- a live viewer can keep
-    // tunneling `opencode_request`s into this same session until the idle
-    // window (reset by any such activity) elapses.
-    scheduleIdleShutdown();
-  } catch (err) {
-    if (!ended) {
-      await publishUp({ type: "failed", code: "agent_error", message: err instanceof Error ? err.message : String(err) }).catch(() => {});
-      await endSession("startup error");
-    }
+    };
+  } finally {
+    heartbeat.stop();
+    session.signal.removeEventListener("abort", stopEvents);
+    events.abort();
+    server.kill();
   }
 }
 
-void main();
+void runAgent(handler);

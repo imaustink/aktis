@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
  */
 export interface AppConfig {
   /** Message-passing transport for events (see docs/messaging.md). */
-  transport: "stdout" | "events" | "file" | "callback" | "nats";
+  transport: "stdout" | "events" | "file" | "callback";
   /** Correlation id for this tool call; generated if not provided. */
   jobId: string;
   /** File path for the `file` transport (NDJSON, append-only). */
@@ -20,10 +20,6 @@ export interface AppConfig {
   callbackAllowedHosts: string[];
   /** Delivery retry attempts for the callback transport. */
   callbackMaxRetries: number;
-  /** NATS server URL for the `nats` transport. */
-  natsUrl: string | undefined;
-  /** NATS subject to publish tool events to for the `nats` transport. */
-  natsSubject: string | undefined;
   /** Path to the projected ServiceAccount token, for in-cluster kubectl auth. */
   serviceAccountTokenPath: string;
   /** Path to the projected ServiceAccount CA cert, for in-cluster kubectl auth. */
@@ -51,7 +47,6 @@ function transport(raw: string | undefined): AppConfig["transport"] {
     case "events":
     case "file":
     case "callback":
-    case "nats":
       return raw;
     default:
       return "stdout";
@@ -66,8 +61,6 @@ export const config: AppConfig = {
   callbackSecret: process.env.KUBECTL_CALLBACK_SECRET,
   callbackAllowedHosts: list(process.env.KUBECTL_CALLBACK_ALLOWED_HOSTS),
   callbackMaxRetries: num(process.env.KUBECTL_CALLBACK_MAX_RETRIES, 3),
-  natsUrl: process.env.KUBECTL_NATS_URL,
-  natsSubject: process.env.KUBECTL_NATS_SUBJECT,
   serviceAccountTokenPath:
     process.env.KUBECTL_SA_TOKEN_PATH ?? "/var/run/secrets/kubernetes.io/serviceaccount/token",
   serviceAccountCaPath:

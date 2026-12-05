@@ -17,8 +17,8 @@ import (
 	"github.com/aktisai/orchestrator/engines/temporal/internal/temporal/activities"
 )
 
-// AgentWorkflow replaces Aktis's AgentRun pod + bidirectional
-// NATS channel: a sub-agent is a child workflow, and the up/down protocol
+// AgentWorkflow replaces an AgentRun pod and its bidirectional agent
+// channel: a sub-agent is a child workflow, and the up/down protocol
 // (ready/progress/reply/failed ↔ prompt) becomes parent↔child signals.
 // Human-in-the-loop is a durable signal wait — no pod idles on a human.
 const (
@@ -169,7 +169,7 @@ func AgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 	// toolRefs is what the operator declared this agent may call.
 	//
 	// Cheaper here than upstream by construction. There it needs a
-	// tool_call/tool_result NATS message pair, a callId-keyed pending map, an
+	// tool_call/tool_result message pair, a callId-keyed pending map, an
 	// SDK method, and a dispatch path duplicated from the parent's runTool —
 	// because the sub-agent is a separate process. A child workflow simply
 	// calls runTool, so "let an agent call a tool" is a lookup plus a merge.
@@ -448,7 +448,7 @@ func superviseChildAgent(
 // apart:
 //
 //   - step-tool annotation → checkpoint-resume Jobs (docs/pod-agents.md)
-//   - bridged annotation   → an unmodified upstream AgentRun over NATS
+//   - bridged annotation   → an unmodified upstream AgentRun over the agent channel
 //   - neither              → the declarative agent loop
 //
 // StepToolRef wins a conflict: it is a concrete statement about how the image

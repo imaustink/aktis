@@ -2,7 +2,6 @@ import {
   CallbackSink,
   FileSink,
   JobEmitter as BaseJobEmitter,
-  NatsSink,
   StdoutSink,
   type Sink,
 } from "@aktis/messaging";
@@ -36,11 +35,6 @@ export function createSink(cfg: AppConfig): Sink<string> {
         allowedHosts: cfg.callbackAllowedHosts,
         maxRetries: cfg.callbackMaxRetries,
       });
-    case "nats":
-      if (!cfg.natsUrl || !cfg.natsSubject) {
-        throw new Error("SIGNOZ_TRANSPORT=nats requires SIGNOZ_NATS_URL and SIGNOZ_NATS_SUBJECT");
-      }
-      return new NatsSink<string>({ natsUrl: cfg.natsUrl, subject: cfg.natsSubject });
     case "stdout":
     default:
       return new StdoutSink<string>("final");

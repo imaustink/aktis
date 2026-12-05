@@ -13,6 +13,7 @@ import (
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/integrationgw/github"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/integrationgw/orchestrator"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/integrationgw/sessionpage"
 )
 
 // The event-run workflows (docs/adr/0057). Workflow code is deterministic:
@@ -36,6 +37,7 @@ func RegisterWorkflows(r worker.WorkflowRegistry) {
 	r.RegisterWorkflowWithOptions(ConflictSweep, workflow.RegisterOptions{Name: ConflictSweepWorkflow})
 	r.RegisterWorkflowWithOptions(ClaudeCredentialRefresh, workflow.RegisterOptions{Name: ClaudeCredentialRefreshWorkflow})
 	r.RegisterWorkflowWithOptions(ClaudeCredentialSweep, workflow.RegisterOptions{Name: ClaudeCredentialSweepWorkflow})
+	sessionpage.RegisterWorkflow(r)
 }
 
 // Activity options. Retry options are not replayed, so they may change

@@ -17,7 +17,8 @@ for the full layout and [docs/orchestrator.md](../docs/orchestrator.md) +
   call, e.g. `recipe-scraper`: URL in, recipe JSON out, process exits),
   `catalog/agents/*` (**sub-agent containers** on the agent SDK, e.g.
   `opencode-swe-agent`, an opencode-CLI coding agent that communicates
-  bidirectionally with the orchestrator over NATS) and `catalog/tools-local/*`.
+  bidirectionally with its Temporal workflow over signed HTTP) and
+  `catalog/tools-local/*`.
 - `orchestrator/*` — what runs them at scale, all Go (ADR 0063):
   `orchestrator/engines/temporal` (one module holding the Temporal engine and
   every **long-lived service**: `agent-orchestrator`, the parent agent that

@@ -185,7 +185,7 @@ function isAuthFailureDisguisedAsSuccess(text: string | null): boolean {
 
 /**
  * Mirrors every progress event to this process's own stderr (visible via
- * `kubectl logs`), in addition to whatever `onProgress` forwards over NATS.
+ * `kubectl logs`), in addition to whatever `onProgress` sends to the orchestrator.
  * The stream-json events consumed from the child's stdout are otherwise
  * never echoed anywhere a human running `kubectl logs` would see them --
  * only the child's own stderr gets forwarded (see the `child.stderr` handler

@@ -4,9 +4,7 @@ import type { AgentChannel } from "./channel.js";
 import { AgentFailure, runAgent, ToolCallError, type AgentRuntimeConfig } from "./index.js";
 
 const config: AgentRuntimeConfig = {
-  natsUrl: "nats://test",
   runId: "run-1",
-  subjectPrefix: "agent",
   goal: "do the thing",
   readOnly: false,
   params: {},
@@ -286,10 +284,10 @@ describe("runAgent", () => {
   });
 
   /**
-   * The agent's half of surviving an orchestrator that vanishes mid-turn. Core
-   * NATS drops a message published with no live subscriber, so the concluding
-   * message is held and re-offered until acked -- that hold is what a
-   * replacement orchestrator re-attaches to and collects.
+   * The agent's half of surviving a gateway or engine that is briefly
+   * unreachable mid-turn: the concluding message is held and re-offered until
+   * acked (over HTTP, until the gateway answers 2xx), so a transient failure
+   * does not lose the run's answer.
    */
   describe("holding a concluding message until it is acked", () => {
     it("re-offers the same reply, seq unchanged, until an ack arrives", async () => {
@@ -414,5 +412,50 @@ describe("reply-ack configuration", () => {
 
     expect(ch.up.filter((m) => m.type === "reply").length).toBe(1);
     expect(ch.closed).toBe(true);
+  });
+});
+
+describe("runAgent with a channel whose publishUp rejects", () => {
+  /** Accepts `ready` and concluding messages; rejects every other up-message. */
+  class RejectingChannel extends FakeChannel {
+    override publishUp(msg: AgentUpMessage): Promise<void> {
+      if (msg.type === "ready" || msg.type === "reply" || msg.type === "failed") return super.publishUp(msg);
+      this.up.push(msg);
+      return Promise.reject(new Error(`gateway refused ${msg.type}`));
+    }
+  }
+
+  it("resolves progress and warn, rejects callTool, and leaves no rejection unhandled", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => void unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const ch = new RejectingChannel();
+      let toolErr: unknown;
+      await runAgent(
+        async (s) => {
+          // Fire-and-forget, the way agents narrate.
+          void s.progress("working");
+          void s.warn("careful");
+          await s.progress("awaited");
+          await s.warn("awaited");
+          toolErr = await s.callTool("search", { q: "x" }).then(
+            () => undefined,
+            (err: unknown) => err,
+          );
+          return "done";
+        },
+        { channel: ch, config },
+      );
+      // Let any stray rejection surface before checking.
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(toolErr).toBeInstanceOf(Error);
+      expect((toolErr as Error).message).toBe("gateway refused tool_call");
+      expect(ch.types()).toEqual(["ready", "progress", "warning", "progress", "warning", "tool_call", "reply"]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 });

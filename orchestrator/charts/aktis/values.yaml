@@ -38,11 +38,11 @@ global:
   # `reloader.stakater.com/auto: "true"`, so a Stakater Reloader watching the
   # namespace restarts them when a Secret or ConfigMap they use changes (a
   # value rotated in the secret store, say). Harmless without a Reloader. The
-  # third-party subcharts (openwebui, its Redis, nats-box, and the optional
-  # Langfuse web/worker) can't read this switch: they get the same annotation
-  # from their own values, below; remove it there to opt them out. The bundled
-  # qdrant and the NATS StatefulSet get none: their charts already apply their
-  # own ConfigMap changes (see agent-orchestrator and nats below).
+  # third-party subcharts (openwebui, its Redis, and the optional Langfuse
+  # web/worker) can't read this switch: they get the same annotation from
+  # their own values, below; remove it there to opt them out. The bundled
+  # qdrant gets none: its chart already applies its own ConfigMap changes (see
+  # agent-orchestrator below).
   reloadOnChange: true
 
 # ---------------------------------------------------------------------------
@@ -130,7 +130,6 @@ temporal-engine:
   # Common overrides live under here, e.g.:
   #   temporal: { address: temporal-frontend.temporal.svc:7233 }
   #   qdrant: { host: agent-controller-qdrant, collectionPrefix: te- }
-  #   nats: { url: nats://agent-controller-nats:4222 }
   #   attachments: { s3: { secretName: image-gen-s3 } }  # chat image uploads
 
 # ---------------------------------------------------------------------------
@@ -239,27 +238,11 @@ openwebui:
         reloader.stakater.com/auto: "true"
 
 # ---------------------------------------------------------------------------
-# NATS (upstream nats chart; `nats.enabled: false` to leave it out). Only the Reloader
-# opt-in (global.reloadOnChange) for its nats-box Deployment is set here: the
-# upstream chart can't read the global. The NATS StatefulSet gets none: its
-# only ConfigMap is hot-reloaded by the chart's own config-reloader sidecar
-# (`nats.reloader`, unrelated to Stakater Reloader), so a restart is unneeded.
-# ---------------------------------------------------------------------------
-nats:
-  natsBox:
-    deployment:
-      merge:
-        metadata:
-          annotations:
-            reloader.stakater.com/auto: "true"
-
-# ---------------------------------------------------------------------------
 # Optional SearXNG metasearch instance (https://docs.searxng.org/), backing
 # community-components' web-search Tool. Off by default. Hand-authored
 # templates (orchestrator/charts/aktis/templates/searxng.yaml), not a Helm
 # dependency -- there is no maintained official SearXNG Helm chart to pin to
-# (searxng/searxng-helm-chart was archived May 2025), the same reasoning
-# agent-orchestrator/templates/redis.yaml already applies to Redis.
+# (searxng/searxng-helm-chart was archived May 2025).
 #
 # ClusterIP only, never exposed via Ingress: this is meant to be called only
 # by the web-search Tool from inside the cluster. SearXNG's JSON output

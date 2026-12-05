@@ -3,11 +3,11 @@
  *
  * The stub replies instantly by default, which makes it useless for the one
  * class of behaviour that needs a turn still in flight when something else
- * happens to the cluster: an orchestrator rollout, a NATS bounce, or a silence
+ * happens to the cluster: an orchestrator rollout, a gateway bounce, or a silence
  * long enough to trip the idle window. These knobs open that window.
  *
- * Kept out of index.ts so the parsing is unit-testable without a NATS
- * connection, matching reply.ts.
+ * Kept out of index.ts so the parsing is unit-testable without an agent
+ * channel, matching reply.ts.
  */
 export interface StubPacing {
   /**
@@ -22,8 +22,8 @@ export interface StubPacing {
    * Say NOTHING for this long before replying (after any narration phase).
    * Exceeding the orchestrator's idle window here must fail the turn — that is
    * the behaviour the window exists for, and it silently did not work at all
-   * before (the bound was a nats.js first-message timeout, cancelled by the
-   * stub's own first progress message).
+   * before (the bound was a first-message timeout, cancelled by the stub's
+   * own first progress message).
    */
   silentForMs: number;
 }

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -197,33 +196,9 @@ func TestInvokeReturns404ForAnUnknownInvocationID(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, res.StatusCode)
 }
 
-// failingSetSessionStore reads fine and fails every write.
-type failingSetSessionStore struct{}
-
-func (failingSetSessionStore) Get(context.Context, string) *SessionRecord { return nil }
-func (failingSetSessionStore) Set(context.Context, string, bool) error {
-	return errors.New("redis: connection reset")
-}
-
-// TS: "marks the invocation failed (not an unhandled rejection) when
-// buildTurnInput itself rejects". The Go SessionStore.Get is soft-failing by
-// contract and cannot error, so the remaining fallible step before the engine
-// is recording the turn's read-only mode: a failure there fails the record
-// and launches nothing.
-func TestInvokeMarksTheInvocationFailedWhenRecordingTheSessionModeFails(t *testing.T) {
-	engine := newFakeEngine()
-	base := serve(t, &Server{Engine: engine, Sessions: failingSetSessionStore{}, Triggers: triggerRegistry(t, reviewTrigger())})
-
-	id := acceptedID(t, postInvoke(t, base, map[string]any{"event": reviewEvent()}, nil))
-	record := settled(t, base, id)
-	require.Equal(t, "failed", record["status"])
-	require.Equal(t, "redis: connection reset", record["error"])
-	require.Empty(t, engine.invoked())
-}
-
 func TestInvokeCarriesAnOptionalSessionIDIntoTheTurn(t *testing.T) {
 	engine := newFakeEngine()
-	base := serve(t, &Server{Engine: engine, Sessions: &MemorySessionStore{TTL: time.Minute, MaxEntries: 10}})
+	base := serve(t, &Server{Engine: engine})
 	postInvoke(t, base, map[string]any{"request": "extract https://example.com", "session_id": "cli-7"}, nil)
 	requireInvokeTurn(t, TurnInput{Request: "extract https://example.com", SessionID: "cli-7"}, engine.waitInvokes(t, 1)[0])
 }
@@ -375,101 +350,4 @@ func TestInvokeEventCarriesTheWebhookRepositoryAsTheTargetRepository(t *testing.
 
 	postInvoke(t, base, map[string]any{"event": envelope(map[string]any{"repository": ""})}, nil)
 	require.Empty(t, engine.waitInvokes(t, 2)[1].TargetRepository)
-}
-
-// ── sticky readOnly per session ────────────────────────────────────────────
-
-func memSessions() *MemorySessionStore { return &MemorySessionStore{TTL: time.Minute, MaxEntries: 10} }
-
-func readOnlyOf(s SessionStore, id string) bool {
-	r := s.Get(context.Background(), id)
-	return r != nil && r.ReadOnly
-}
-
-func TestStickyReadOnlyAppliesToLaterTurnsInTheSessionOnly(t *testing.T) {
-	sessions := memSessions()
-	engine := newFakeEngine()
-	base := serve(t, &Server{Engine: engine, Sessions: sessions, Triggers: triggerRegistry(t, reviewTrigger())})
-
-	postInvoke(t, base, map[string]any{"event": reviewEvent()}, nil)
-	engine.waitInvokes(t, 1)
-	require.True(t, readOnlyOf(sessions, "github:acme/widgets#7"))
-
-	// A session-page follow-up: no event, just a prompt on the same session.
-	postInvoke(t, base, map[string]any{"request": "now push a fix", "session_id": "github:acme/widgets#7"}, nil)
-	require.True(t, engine.waitInvokes(t, 2)[1].ReadOnly)
-	require.True(t, readOnlyOf(sessions, "github:acme/widgets#7"))
-
-	// A different conversation is untouched.
-	postInvoke(t, base, map[string]any{"request": "now push a fix", "session_id": "github:acme/widgets#8"}, nil)
-	require.False(t, engine.waitInvokes(t, 3)[2].ReadOnly)
-	require.Nil(t, sessions.Get(context.Background(), "github:acme/widgets#8"))
-}
-
-func TestStickyReadOnlyAppliesToAChatFollowUpOnTheSameSession(t *testing.T) {
-	sessions := memSessions()
-	require.NoError(t, sessions.Set(context.Background(), "chat-ro", true))
-	engine := newFakeEngine()
-	base := serve(t, &Server{Engine: engine, Sessions: sessions})
-
-	postChat(t, base, map[string]any{"messages": []any{map[string]any{"role": "user", "content": "push it"}}}, map[string]string{"x-openwebui-chat-id": "chat-ro"})
-	in := engine.invoked()[0]
-	require.True(t, in.ReadOnly)
-	require.Equal(t, "chat-ro", in.SessionID)
-}
-
-func TestStickyReadOnlyIsClearedByAWritableTriggerOnTheSameSession(t *testing.T) {
-	triage := trigger("github-pr-triage", catalog.EventTriggerSpec{
-		SourceRef:  "github",
-		Match:      catalog.EventTriggerMatch{CEL: `body.action == "labeled" && body.label.name == "ai-triage"`},
-		Params:     map[string]string{"repo": "body.repository.full_name", "number": "body.issue.number"},
-		SessionKey: "github:{{repo}}#{{number}}",
-		Target:     catalog.EventTriggerTarget{AgentRef: "claude-code-swe-agent", PromptTemplate: "Triage {{repo}}#{{number}}"},
-	})
-	triageEvent := envelope(map[string]any{"body": map[string]any{
-		"action": "labeled", "label": map[string]any{"name": "ai-triage"},
-		"repository": map[string]any{"full_name": "acme/widgets"}, "issue": map[string]any{"number": 7},
-	}})
-	sessions := memSessions()
-	engine := newFakeEngine()
-	base := serve(t, &Server{Engine: engine, Sessions: sessions, Triggers: triggerRegistry(t, reviewTrigger(), triage)})
-	const sid = "github:acme/widgets#7"
-
-	postInvoke(t, base, map[string]any{"event": reviewEvent()}, nil)
-	engine.waitInvokes(t, 1)
-	require.True(t, readOnlyOf(sessions, sid))
-
-	postInvoke(t, base, map[string]any{"event": triageEvent}, nil)
-	in := engine.waitInvokes(t, 2)[1]
-	require.Equal(t, "github-pr-triage", in.TriggerName)
-	require.False(t, in.ReadOnly)
-	require.False(t, readOnlyOf(sessions, sid))
-
-	// Its follow-ups inherit the writable mode...
-	postInvoke(t, base, map[string]any{"request": "also fix the typo", "session_id": sid}, nil)
-	require.False(t, engine.waitInvokes(t, 3)[2].ReadOnly)
-
-	// ...and a later review makes it read-only again.
-	postInvoke(t, base, map[string]any{"event": reviewEvent()}, nil)
-	require.True(t, engine.waitInvokes(t, 4)[3].ReadOnly)
-	require.True(t, readOnlyOf(sessions, sid))
-}
-
-func TestStickyReadOnlyIsRecordedBeforeTheTurnRuns(t *testing.T) {
-	sessions := memSessions()
-	saw := make(chan bool, 1)
-	stop := hangingInvoke(t)
-	engine := &fakeEngine{invokeFn: func(ctx context.Context, in TurnInput) (TurnOutcome, error) {
-		saw <- readOnlyOf(sessions, "github:acme/widgets#7")
-		return stop(ctx, in) // the pod "dies" mid-turn
-	}}
-	base := serve(t, &Server{Engine: engine, Sessions: sessions, Triggers: triggerRegistry(t, reviewTrigger())})
-	postInvoke(t, base, map[string]any{"event": reviewEvent()}, nil)
-
-	select {
-	case v := <-saw:
-		require.True(t, v)
-	case <-time.After(3 * time.Second):
-		t.Fatal("turn never started")
-	}
 }

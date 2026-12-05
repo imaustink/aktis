@@ -1,5 +1,5 @@
 export { loadConfig, AgentConfigError, type AgentRuntimeConfig, type AgentTelemetry } from "./config.js";
-export { NatsChannel, type AgentChannel } from "./channel.js";
+export { HttpChannel, HttpChannelError, type AgentChannel, type HttpChannelOptions } from "./channel.js";
 export {
   createInProcessChannel,
   startLocalAgent,

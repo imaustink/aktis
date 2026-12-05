@@ -3,10 +3,9 @@
   Optional SearXNG metasearch instance (https://docs.searxng.org/), backing
   community-components' web-search Tool. Off by default.
 
-  Hand-authored here (not a Helm dependency like `openwebui`/`nats` above)
-  because there is no maintained official SearXNG Helm chart to pin to --
-  searxng/searxng-helm-chart was archived May 2025. Same call already made
-  for Redis (see agent-orchestrator/templates/redis.yaml): a first-party
+  Hand-authored here (not a Helm dependency like `openwebui`) because there
+  is no maintained official SearXNG Helm chart to pin to --
+  searxng/searxng-helm-chart was archived May 2025. A first-party
   Deployment/Service against the official `searxng/searxng` image avoids
   depending on unmaintained/unofficial community charts.
 

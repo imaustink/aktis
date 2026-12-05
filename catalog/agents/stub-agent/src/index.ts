@@ -5,13 +5,13 @@ import { isImmediate, readPacing } from "./pacing.js";
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * stub-agent — an Agent that speaks the real NATS protocol and makes no model
+ * stub-agent — an Agent that speaks the real agent protocol and makes no model
  * call.
  *
  * Everything between a GitHub webhook and a comment on the issue is real when
  * this runs: routing, RBAC, the authorization pre-flight, AgentRun creation,
- * secretEnv injection, the Job's security context, the NATS reply, and the
- * gateway's relay of that reply back to GitHub. The only thing replaced is the
+ * secretEnv injection, the Job's security context, the reply over the agent
+ * channel, and the gateway's relay of that reply back to GitHub. The only thing replaced is the
  * part that cannot be hermetic — the model turn, which needs a paid Anthropic
  * credential and returns something different every time.
  *

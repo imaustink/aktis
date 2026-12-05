@@ -9,16 +9,20 @@ import { z } from "zod";
  *
  * - **up** (agent -> orchestrator): `ready`, `progress`, `warning`,
  *   `reply` (the concluding assistant message for the current turn), `failed`,
- *   `opencode_event`, `opencode_response`, `session_idle`, `session_ended`,
  *   `tool_call`.
  * - **down** (orchestrator -> agent): `prompt` (a user turn — the initial
- *   goal or any follow-up), `cancel`, `signal`, `reply_ack`,
- *   `opencode_request`, `tool_result`.
+ *   goal or any follow-up), `cancel`, `signal`, `reply_ack`, `tool_result`.
  *
- * The protocol is transport-agnostic (this package deliberately has no NATS
- * dependency): messages are plain JSON validated by the schemas below. The
- * concrete carrier is NATS — one subject per direction, keyed by the
- * `AgentRun` id (see {@link agentSubjects}).
+ * `opencode_event`, `opencode_response`, `opencode_request`, `session_idle`
+ * and `session_ended` are unused, kept only for wire compatibility
+ * (docs/adr/0064).
+ *
+ * The protocol is transport-agnostic: messages are plain JSON validated by the
+ * schemas below. The reference carrier is HTTP on the engine gateway's
+ * callback port (docs/adr/0064 §3), reusing the run's callback URL and secret:
+ * the agent sends each up-message with `POST <callbackUrl>/up` and long-polls
+ * for down-messages with `POST <callbackUrl>/down`, every body HMAC-signed
+ * (`x-signature: sha256=<hmac>`) exactly like a tool event.
  *
  * Human-in-the-loop is expressed WITHOUT a dedicated ask/answer message pair:
  * an agent asks the user a question simply by emitting a `reply` with
@@ -29,7 +33,8 @@ import { z } from "zod";
  * synchronous request/reply) is deliberate: a human may take arbitrarily long
  * and answer across chat turns, so no reply timeout can apply.
  *
- * **Live session tunnel (issue #81 follow-up, ADR 0026).** An agent that runs
+ * **Live session tunnel (issue #81 follow-up, ADR 0026; unused since ADR
+ * 0064).** An agent that runs
  * its own local HTTP+SSE server (today: `opencode-swe-agent` running
  * `opencode serve` on `127.0.0.1`, never exposed on the network) can be
  * driven live through this same up/down pair instead of a new network path:
@@ -40,6 +45,8 @@ import { z } from "zod";
  * replacement — an agent using it still emits a normal final `reply` when its
  * task concludes; `session_idle`/`session_ended` only describe whether the
  * agent is choosing to stay resident (and therefore tunnelable) afterward.
+ * No agent or orchestrator sends these messages since ADR 0064; the types
+ * stay in the schemas for wire compatibility.
  *
  * **Sub-agent tool calls (issue #87, docs/adr/0028).** `tool_call`/
  * `tool_result` is the same request/response shape as `opencode_request`/
@@ -65,7 +72,7 @@ type AgentMessageBase = z.infer<typeof AgentMessageBaseSchema>;
 
 /** agent -> orchestrator. */
 export const AgentUpMessageSchema = z.discriminatedUnion("type", [
-  // Agent has booted, subscribed to its down subject, and is ready to work.
+  // Agent has booted, is receiving down-messages, and is ready to work.
   AgentMessageBaseSchema.extend({ type: z.literal("ready") }),
   // Incremental progress narration surfaced to the user.
   AgentMessageBaseSchema.extend({
@@ -99,11 +106,13 @@ export const AgentUpMessageSchema = z.discriminatedUnion("type", [
   // One raw event read off the agent's local opencode server's `GET /event`
   // SSE stream, forwarded verbatim for a live viewer to render. Best-effort:
   // never required for the ordinary reply/prompt contract to function.
+  // Unused; kept for wire compatibility (ADR 0064).
   AgentMessageBaseSchema.extend({
     type: z.literal("opencode_event"),
     event: z.unknown(),
   }),
   // Reply to a `opencode_request` down-message, correlated by `requestId`.
+  // Unused; kept for wire compatibility (ADR 0064).
   AgentMessageBaseSchema.extend({
     type: z.literal("opencode_response"),
     requestId: z.string(),
@@ -114,6 +123,7 @@ export const AgentUpMessageSchema = z.discriminatedUnion("type", [
   // (its local opencode server still tunnelable) until `liveUntil` unless it
   // sees more activity first. Purely informational -- the orchestrator uses
   // it to know a live tunnel still has somewhere to point.
+  // Unused; kept for wire compatibility (ADR 0064).
   AgentMessageBaseSchema.extend({
     type: z.literal("session_idle"),
     liveUntil: z.string(),
@@ -121,6 +131,7 @@ export const AgentUpMessageSchema = z.discriminatedUnion("type", [
   // The agent is about to exit (idle timeout or hard run timeout reached) --
   // lets the orchestrator proactively close any open live tunnel rather than
   // waiting for a stall/timeout on the consuming end.
+  // Unused; kept for wire compatibility (ADR 0064).
   AgentMessageBaseSchema.extend({
     type: z.literal("session_ended"),
     reason: z.string(),
@@ -159,6 +170,7 @@ export const AgentDownMessageSchema = z.discriminatedUnion("type", [
   // Forward an HTTP call into the agent's local opencode server (create/
   // continue a session, submit a prompt, fetch history, reply to a
   // permission request, ...). Replied to via `opencode_response`.
+  // Unused; kept for wire compatibility (ADR 0064).
   AgentMessageBaseSchema.extend({
     type: z.literal("opencode_request"),
     requestId: z.string(),
@@ -167,17 +179,16 @@ export const AgentDownMessageSchema = z.discriminatedUnion("type", [
     body: z.unknown().optional(),
   }),
   // Confirms a specific `reply`/`failed` up-message was actually RECEIVED,
-  // identified by that message's `seq`. Core NATS is fire-and-forget with no
-  // durability: a message published while the orchestrator has no live
-  // subscription (it was rolled, its pod died, the connection dropped) is
-  // gone forever. Since only the concluding message carries the turn's whole
-  // outcome, losing it turns a run that succeeded into a turn that visibly
-  // failed. So the agent holds its concluding message until this ack arrives,
-  // re-publishing periodically -- the Job's pod outlives any orchestrator
-  // rollout, so it can simply keep offering the answer until a replacement
-  // orchestrator reattaches and takes it. Narration (`progress`/`warning`) is
-  // deliberately NOT acked: it is best-effort commentary, worthless once the
-  // turn it narrated is over.
+  // identified by that message's `seq`. Only the concluding message carries
+  // the turn's whole outcome, so losing it would turn a run that succeeded
+  // into a turn that visibly failed; the agent therefore holds its concluding
+  // message until this ack arrives. Over the HTTP carrier the gateway never
+  // sends it: the agent-runtime's channel synthesizes it locally when the
+  // gateway answers 2xx for a concluding message (meaning Temporal has the
+  // signal), so the hold is a delivery retry -- the runtime re-sends until
+  // that 2xx arrives. Narration (`progress`/`warning`) is deliberately NOT
+  // acked: it is best-effort commentary, worthless once the turn it narrated
+  // is over.
   AgentMessageBaseSchema.extend({
     type: z.literal("reply_ack"),
     ackSeq: z.number().int().nonnegative(),
@@ -219,27 +230,3 @@ export type AgentDownMessage =
   | (AgentMessageBase & { type: "reply_ack"; ackSeq: number })
   | (AgentMessageBase & { type: "opencode_request"; requestId: string; method: string; path: string; body?: unknown })
   | (AgentMessageBase & { type: "tool_result"; callId: string; ok: boolean; result?: unknown; error?: string });
-
-/** NATS subject names for one agent run's two directions. */
-export interface AgentSubjects {
-  /** agent publishes, orchestrator subscribes. */
-  up: string;
-  /** orchestrator publishes, agent subscribes. */
-  down: string;
-}
-
-/**
- * Deterministic subject names for an agent run. Keyed by the AgentRun id so a
- * follow-up user turn (correlated via the conversation/session id) can be
- * published to the exact running agent regardless of which orchestrator
- * replica launched it — the whole reason for a queue over a direct socket.
- *
- * `prefix` defaults to `agent`; override only if the NATS account namespaces
- * subjects differently.
- */
-export function agentSubjects(agentRunId: string, prefix = "agent"): AgentSubjects {
-  return {
-    up: `${prefix}.${agentRunId}.up`,
-    down: `${prefix}.${agentRunId}.down`,
-  };
-}

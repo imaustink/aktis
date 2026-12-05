@@ -36,6 +36,11 @@ qdrant:
 catalog:
   namespace: ""  # empty -> the release namespace
 
+# Launching runs in the cluster: ToolRuns for tools AND AgentRuns for bridged
+# pod agents (claude-code-swe-agent, opencode-swe-agent; docs/pod-agents.md).
+# Turns on the gateway's callback listener (which tool events and the agents'
+# HTTP channel, docs/adr/0064 §3, both use), the worker's CALLBACK_BASE_URL and
+# its ServiceAccount + Role. Off leaves only the declarative loop.
 toolrun:
   enabled: true
 
@@ -48,15 +53,12 @@ callback:
   # Empty derives the in-cluster Service URL for this release.
   baseURL: ""
 
-# Bridged pod agents (docs/pod-agents.md): drives an UNMODIFIED AgentRun over
-# the existing bidirectional NATS protocol, so claude-code-swe-agent and
-# opencode-swe-agent run without image changes. Empty disables it, leaving the
-# declarative loop and checkpoint-resume step tools.
-#
-# Point this at the same NATS the orchestrator uses — the agents publish to
-# subjects keyed by AgentRun id.
-nats:
-  url: ""
+# How long an idle conversation workflow keeps its state -- the
+# conversation's read-only mode, its per-tool and per-agent continuation tokens
+# and its event log -- before it completes (docs/adr/0064 §1). A conversation
+# older than this is rebuilt from the caller's transcript. Seconds; 604800 is
+# 7 days. Empty uses the worker's built-in default.
+conversationIdleTimeoutSeconds: 604800
 
 # Per-user credentials (docs/adr/0022/0027/0030). Empty falls back to an
 # in-memory dev fake, which is announced at startup and must not be relied on.
@@ -107,7 +109,7 @@ worker:
   # Bounds SILENCE from a bridged pod agent (docs/pod-agents.md), not turn
   # duration -- same meaning as agent-orchestrator's own
   # AGENT_IDLE_TIMEOUT_SECONDS/agentIdleTimeoutSeconds, which this should
-  # normally be kept equal to: a bridged agent's Job speaks the same NATS
+  # normally be kept equal to: a bridged agent's Job speaks the same agent
   # protocol regardless of which engine is driving the episode, and the two
   # engines silently disagreeing here reads as a hung turn under one engine
   # and a correctly-cut-off one under the other. Empty uses the worker's own

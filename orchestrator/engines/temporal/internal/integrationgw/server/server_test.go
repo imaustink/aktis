@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -919,99 +918,6 @@ func TestSessionRoutes404WithoutASessionStore(t *testing.T) {
 	h := start(t, func(o *Options) { o.SessionPages = nil })
 	require.Equal(t, http.StatusNotFound, h.do(http.MethodGet, "/sessions/abc", nil, "").StatusCode)
 	require.Equal(t, http.StatusNotFound, h.do(http.MethodPost, "/sessions/abc/prompts", formHeaders, form("x")).StatusCode)
-}
-
-// --- live session tunnel (ADR 0026) ----------------------------------------
-
-func TestLivePageRendersTheBadgeAndCachesTheAgentRunID(t *testing.T) {
-	h := start(t)
-	ctx := context.Background()
-	entry := h.pages.GetOrCreate(ctx, "s1", sessionpage.IssueRef{Owner: "acme", Repo: "widgets", IssueNumber: 7})
-	h.orch.checkLive = func(string) orchestrator.LiveStatus { return orchestrator.LiveStatus{Live: true, AgentRunID: "run-42"} }
-	html := readAll(t, h.do(http.MethodGet, "/sessions/"+entry.Token, nil, ""))
-	require.Contains(t, html, "LIVE")
-	require.Contains(t, html, `action="/sessions/`+entry.Token+`/live-prompt"`)
-	got, _ := h.pages.GetByToken(ctx, entry.Token)
-	require.Equal(t, &sessionpage.Live{AgentRunID: "run-42"}, got.Live)
-}
-
-func TestLivePageClearsCachedLiveInfoOnceNotLive(t *testing.T) {
-	h := start(t)
-	ctx := context.Background()
-	entry := h.pages.GetOrCreate(ctx, "s1", sessionpage.IssueRef{Owner: "acme", Repo: "widgets", IssueNumber: 7})
-	h.pages.SetLive(ctx, entry.SessionID, &sessionpage.Live{AgentRunID: "run-42"})
-	require.NotContains(t, readAll(t, h.do(http.MethodGet, "/sessions/"+entry.Token, nil, "")), "LIVE")
-	got, _ := h.pages.GetByToken(ctx, entry.Token)
-	require.Nil(t, got.Live)
-}
-
-func TestLiveEventsProxiesTheStreamAnd404sWhenNotLive(t *testing.T) {
-	h := start(t)
-	ctx := context.Background()
-	entry := h.pages.GetOrCreate(ctx, "s1", sessionpage.IssueRef{Owner: "acme", Repo: "widgets", IssueNumber: 7})
-	require.Equal(t, http.StatusNotFound, h.do(http.MethodGet, "/sessions/"+entry.Token+"/live-events", nil, "").StatusCode)
-	h.pages.SetLive(ctx, entry.SessionID, &sessionpage.Live{AgentRunID: "run-42"})
-	h.orch.openEventStream = func(string, string) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`data: {"type":"x"}` + "\n\n"))}, nil
-	}
-	res := h.do(http.MethodGet, "/sessions/"+entry.Token+"/live-events", nil, "")
-	require.Equal(t, http.StatusOK, res.StatusCode)
-	require.Equal(t, "text/event-stream", res.Header.Get("Content-Type"))
-	require.Equal(t, "no-cache", res.Header.Get("Cache-Control"))
-	require.Equal(t, `data: {"type":"x"}`+"\n\n", readAll(t, res))
-	require.Equal(t, [][2]string{{"run-42", "s1"}}, h.orch.streams)
-}
-
-func TestLiveEvents502sWhenTheUpstreamFails(t *testing.T) {
-	h := start(t)
-	ctx := context.Background()
-	entry := h.pages.GetOrCreate(ctx, "s1", sessionpage.IssueRef{Owner: "acme", Repo: "widgets", IssueNumber: 7})
-	h.pages.SetLive(ctx, entry.SessionID, &sessionpage.Live{AgentRunID: "run-42"})
-	h.orch.openEventStream = func(string, string) (*http.Response, error) {
-		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("gone"))}, nil
-	}
-	res := h.do(http.MethodGet, "/sessions/"+entry.Token+"/live-events", nil, "")
-	require.Equal(t, http.StatusBadGateway, res.StatusCode)
-	require.Equal(t, "Live session unavailable", readAll(t, res))
-	h.orch.openEventStream = func(string, string) (*http.Response, error) { return nil, errors.New("refused") }
-	require.Equal(t, http.StatusBadGateway, h.do(http.MethodGet, "/sessions/"+entry.Token+"/live-events", nil, "").StatusCode)
-}
-
-func TestLivePromptDiscoversAndCachesTheOpencodeSessionID(t *testing.T) {
-	h := start(t)
-	ctx := context.Background()
-	entry := h.pages.GetOrCreate(ctx, "s1", sessionpage.IssueRef{Owner: "acme", Repo: "widgets", IssueNumber: 7})
-	h.pages.SetLive(ctx, entry.SessionID, &sessionpage.Live{AgentRunID: "run-42"})
-	h.orch.forwardOpencode = func(req orchestrator.OpencodeRequest) (orchestrator.OpencodeForwardResult, error) {
-		if req.Path == "/session" {
-			return orchestrator.OpencodeForwardResult{Status: 200, Body: json.RawMessage(`[{"id":"ses_abc123"}]`)}, nil
-		}
-		return orchestrator.OpencodeForwardResult{Status: 204}, nil
-	}
-	res := h.do(http.MethodPost, "/sessions/"+entry.Token+"/live-prompt", formHeaders, form("also fix the tests"))
-	require.Equal(t, http.StatusSeeOther, res.StatusCode)
-	require.Equal(t, "/sessions/"+entry.Token, res.Header.Get("Location"))
-	h.settle()
-	require.Len(t, h.orch.forwards, 2)
-	require.Equal(t, forwardCall{"run-42", "s1", orchestrator.OpencodeRequest{Method: "GET", Path: "/session"}}, h.orch.forwards[0])
-	second := h.orch.forwards[1]
-	require.Equal(t, "POST", second.req.Method)
-	require.Equal(t, "/session/ses_abc123/prompt_async", second.req.Path)
-	require.JSONEq(t, `{"parts":[{"type":"text","text":"also fix the tests"}]}`, mustJSON(second.req.Body))
-	got, _ := h.pages.GetByToken(ctx, entry.Token)
-	require.Equal(t, &sessionpage.Live{AgentRunID: "run-42", OpencodeSessionID: "ses_abc123"}, got.Live)
-
-	// Cached: the next prompt goes straight to the session.
-	h.do(http.MethodPost, "/sessions/"+entry.Token+"/live-prompt", formHeaders, form("and the docs"))
-	h.settle()
-	require.Len(t, h.orch.forwards, 3)
-	require.Equal(t, "/session/ses_abc123/prompt_async", h.orch.forwards[2].req.Path)
-}
-
-func TestLivePrompt404sWhenNotLive(t *testing.T) {
-	h := start(t)
-	entry := h.pages.GetOrCreate(context.Background(), "s1", sessionpage.IssueRef{Owner: "acme", Repo: "widgets", IssueNumber: 7})
-	require.Equal(t, http.StatusNotFound, h.do(http.MethodPost, "/sessions/"+entry.Token+"/live-prompt", formHeaders, form("x")).StatusCode)
 }
 
 // --- the optional APIs' dispatch -------------------------------------------

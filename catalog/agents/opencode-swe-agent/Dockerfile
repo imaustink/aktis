@@ -9,8 +9,8 @@
 # App credential (git/gh operations), and an Anthropic API key (opencode's
 # model credential -- the two are independent secrets, unlike the old Copilot
 # CLI which used one PAT for both). The agent runtime
-# (@aktis/agent-runtime) connects to NATS (AGENT_NATS_URL) and
-# receives its run id + initial goal via env (AGENT_RUN_ID, AGENT_GOAL) --
+# (@aktis/agent-runtime) talks to its workflow over the run's callback URL
+# (RECIPE_CALLBACK_URL / RECIPE_CALLBACK_SECRET) and receives its run id + initial goal via env (AGENT_RUN_ID, AGENT_GOAL) --
 # injected by the Go core-controller into the k8s Job when it reconciles the
 # AgentRun CR (Phase 7).
 
@@ -111,7 +111,7 @@ COPY --from=build /repo/catalog/agents/opencode-swe-agent/package.json ./package
 
 # The core-controller's hardened Job securityContext runs as uid 10001 with a
 # read-only root filesystem + emptyDir at /tmp. All writable state (workspace,
-# git credentials, NATS connection) goes under /tmp.
+# git credentials) goes under /tmp.
 USER node
 
 ENTRYPOINT ["node", "dist/index.js"]

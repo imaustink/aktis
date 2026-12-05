@@ -14,7 +14,7 @@ export interface AppConfig {
   /** Max number of results to include in the rendered output. */
   maxResults: number;
   /** Message-passing transport for events (see ../../docs/messaging.md and src/messaging/index.ts). */
-  transport: "stdout" | "events" | "file" | "callback" | "nats";
+  transport: "stdout" | "events" | "file" | "callback";
   /** Correlation id for this tool call; generated if not provided. */
   jobId: string;
   /** File path for the `file` transport (NDJSON, append-only). */
@@ -30,10 +30,6 @@ export interface AppConfig {
   callbackAllowedHosts: string[];
   /** Delivery retry attempts for the callback transport. */
   callbackMaxRetries: number;
-  /** NATS server URL for the `nats` transport, e.g. nats://nats.svc:4222 */
-  natsUrl: string | undefined;
-  /** NATS subject to publish tool events to for the `nats` transport. */
-  natsSubject: string | undefined;
 }
 
 function num(raw: string | undefined, fallback: number): number {
@@ -55,7 +51,6 @@ function transport(raw: string | undefined): AppConfig["transport"] {
     case "events":
     case "file":
     case "callback":
-    case "nats":
       return raw;
     default:
       return "stdout";
@@ -73,7 +68,7 @@ function trimTrailingSlash(url: string): string {
 // (orchestrator/controllers/core-controller/internal/controller/run_job.go), a legacy
 // name carried over from the first tools it supported. Renaming these to
 // WEB_SEARCH_* (as an earlier version of this file did) silently breaks
-// result delivery: the controller injects RECIPE_TRANSPORT=nats/callback
+// result delivery: the controller injects RECIPE_TRANSPORT=callback
 // unconditionally, so a tool reading a different var name never sees it and
 // falls back to `stdout`, meaning its result never reaches the orchestrator.
 export const config: AppConfig = {
@@ -87,6 +82,4 @@ export const config: AppConfig = {
   callbackSecret: process.env.RECIPE_CALLBACK_SECRET,
   callbackAllowedHosts: list(process.env.RECIPE_CALLBACK_ALLOWED_HOSTS),
   callbackMaxRetries: num(process.env.RECIPE_CALLBACK_MAX_RETRIES, 3),
-  natsUrl: process.env.RECIPE_NATS_URL,
-  natsSubject: process.env.RECIPE_NATS_SUBJECT,
 };

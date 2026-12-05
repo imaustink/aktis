@@ -12,8 +12,6 @@ const ENV_KEYS = [
   "RECIPE_CALLBACK_URL",
   "RECIPE_CALLBACK_ALLOWED_HOSTS",
   "RECIPE_CALLBACK_MAX_RETRIES",
-  "RECIPE_NATS_URL",
-  "RECIPE_NATS_SUBJECT",
   "GITHUB_TOKEN",
   "GH_TOKEN",
   "GH_HOST",
@@ -64,8 +62,13 @@ describe("config", () => {
   });
 
   it("honors a valid transport value", async () => {
+    process.env.RECIPE_TRANSPORT = "callback";
+    expect((await loadConfig()).transport).toBe("callback");
+  });
+
+  it("treats the removed nats transport as unknown (ADR 0064)", async () => {
     process.env.RECIPE_TRANSPORT = "nats";
-    expect((await loadConfig()).transport).toBe("nats");
+    expect((await loadConfig()).transport).toBe("stdout");
   });
 
   it("prefers GITHUB_TOKEN, then GH_TOKEN, then empty string", async () => {
@@ -113,8 +116,8 @@ describe("config", () => {
   });
 
   it("parses a comma list into trimmed, lower-cased, non-empty hosts", async () => {
-    process.env.RECIPE_CALLBACK_ALLOWED_HOSTS = " Orchestrator.Svc , , nats.svc ";
-    expect((await loadConfig()).callbackAllowedHosts).toEqual(["orchestrator.svc", "nats.svc"]);
+    process.env.RECIPE_CALLBACK_ALLOWED_HOSTS = " Orchestrator.Svc , , gateway.svc ";
+    expect((await loadConfig()).callbackAllowedHosts).toEqual(["orchestrator.svc", "gateway.svc"]);
   });
 });
 

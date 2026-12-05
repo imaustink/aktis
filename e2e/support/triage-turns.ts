@@ -2,6 +2,7 @@ import { expect } from "vitest";
 import { agentRunsSince, runsMark, waitFor, withPortForward, type AgentRunSummary } from "./k8s.js";
 import { issueLabeledPayload, postGithubWebhook } from "./webhook.js";
 import { fakeGithubRequests, type RecordedRequest } from "./fixtures.js";
+import { terminateConversations } from "./temporal.js";
 
 /**
  * Fire-a-triage-webhook-and-watch-the-turn helpers, shared by the resilience
@@ -94,6 +95,11 @@ export function triageTurns(opts: {
   const turns: TriageTurns = {
     async trigger({ onIssue, body } = {}) {
       const issueNumber = onIssue ?? nextIssueNumber();
+      // A fresh issue must start a fresh conversation. The conversation
+      // workflow IS the session (docs/adr/0064) and stays open for days, so an
+      // issue number an earlier run of the suite already used would otherwise
+      // land on that run's conversation -- see the note on `triageTurns`.
+      if (onIssue === undefined) await terminateConversations(`github:${OWNER}/${REPO}#${issueNumber}`);
       const startedAt = await runsMark();
       const status = await withPortForward("agent-controller-integration-gateway", 8090, opts.gatewayPort, async (baseUrl) => {
         const res = await postGithubWebhook(

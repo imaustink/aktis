@@ -1,43 +1,26 @@
-// Package agentrun bridges Aktis's pod agents into Temporal
-// workflows.
+// Package agentrun launches Aktis's pod agents and speaks their wire
+// protocol (framework/protocol's AgentUpMessage / AgentDownMessage).
 //
-// # Why this exists at all
+// # The channel
 //
-// ADR 0001 §6 dropped NATS: the bidirectional agent channel becomes workflow
-// signals. That reasoning still holds for agents we write. It does not hold for
-// the ones already running: since that ADR, upstream built the live opencode
-// tunnel (ADR 0026), sub-agent tool calls (ADR 0028) and the reply-ack hold
-// (ADR 0033) on this channel, and `claude-code-swe-agent` — which speaks it —
-// became the production triage agent. Requiring it to be rewritten as a
-// precondition for merging would be the wrong trade.
+// An agent talks to the workflow that launched it over HTTP on the engine
+// gateway's callback listener (docs/adr/0064 §3): it POSTs each up-message to
+// `<callbackUrl>/up`, which the gateway turns into a workflow signal, and
+// long-polls `<callbackUrl>/down` for the down-messages the workflow keeps in
+// an outbox it serves as a query. Both are HMAC-signed with the callback
+// secret tool events already use.
 //
-// So a Temporal workflow can also drive an unmodified AgentRun: this package
-// speaks the protocol, and a worker-side bridge translates it into signals.
-// Checkpoint-resume (docs/pod-agents.md) remains available for new agents.
+// This package holds the parts both ends of that hop share: the message
+// structs, the contract-checked codec (DecodeUp, EncodeDown) and the run's
+// trace record. It holds no connection and no per-run state: the workflow is
+// the durable half of the conversation, and any gateway replica can carry any
+// message.
 //
-// # What Temporal changes about the protocol
-//
-// One thing, and it is the clearest single demonstration of the thesis.
-//
-// ADR 0033 exists because an agent turn's work lives in a Job pod while the
-// turn's WAIT lives in an orchestrator pod, and the second lifetime is far
-// shorter — eleven rollouts in fourteen hours, in the incident that prompted
-// it. Core NATS has no durability, so a `reply` published while no orchestrator
-// is subscribed is discarded outright. The fix was to make the agent HOLD its
-// concluding message, re-offering it every 10s until acked, using the pod that
-// outlives the orchestrator as the buffer.
-//
-// Here the wait is a workflow, and a workflow does not disappear. The buffer has
-// nothing to buffer against, so the bridge acks on receipt — which ADR 0033
-// itself names as the exit condition ("AGENT_REPLY_ACK_TIMEOUT_MS=0 is the
-// switch that retires it").
-//
-// The caveat, which is real and is handled rather than assumed away: the BRIDGE
-// is not the workflow. A crash between "NATS delivered the reply" and "Temporal
-// accepted the signal" would still lose it. So the ack is sent only AFTER the
-// signal is accepted, and re-offers are idempotent by `seq` — which ADR 0033
-// deliberately guarantees, precisely so a consumer can tell a re-offer from a
-// second reply.
+// The agent still holds a concluding message (reply or failed) until it is
+// acknowledged, re-offering it with the same seq (docs/adr/0033). Over HTTP
+// the acknowledgement is the gateway's 2xx, sent only once Temporal has the
+// signal, so the hold has become a delivery retry; the workflow de-duplicates
+// every up-message by seq because a retry can repeat any of them.
 package agentrun
 
 import (
@@ -50,7 +33,19 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	protocolv1 "github.com/imaustink/aktis/framework/protocol/go/aktis/protocol/v1"
+
+	"github.com/aktisai/orchestrator/engines/temporal/internal/messaging"
 )
+
+// UpSignalPrefix + <agentRunID> is the signal channel a pod agent's
+// up-messages arrive on. One channel per run, so concurrent runs in one
+// workflow cannot cross-talk — the same discipline as the tool event signals.
+const UpSignalPrefix = "agent-run-up::"
+
+// DownQuery is the query a bridged agent workflow answers with its outbox:
+// given the highest down seq the agent has received, every message after it.
+// The gateway polls it to serve an agent's long poll (docs/adr/0064 §3).
+const DownQuery = "agent-down"
 
 // Up-message types (agent → orchestrator).
 const (
@@ -225,25 +220,33 @@ func (m DownMessage) wire() (*protocolv1.AgentDownMessage, error) {
 	return w, nil
 }
 
-// Subjects are the two NATS subjects for one agent run.
-//
-// Deterministic and keyed by the AgentRun id, which is the whole reason a queue
-// beats a direct socket: a follow-up turn reaches the exact running agent
-// regardless of which process launched it — or, here, regardless of which
-// worker replica happens to be bridging.
-type Subjects struct {
-	Up   string // agent publishes, we subscribe
-	Down string // we publish, agent subscribes
+// DecodeUp validates raw against the wire contract and decodes it. A message
+// that violates the contract is an error: the caller drops it, and since it is
+// not acknowledged, a real agent keeps re-offering it rather than believing it
+// was delivered. The conformance fixtures (framework/protocol/conformance) pin
+// which messages are valid; no real producer sends an invalid one, because the
+// agent SDK builds up-messages through the typed AgentUpMessage.
+func DecodeUp(raw []byte) (UpMessage, error) {
+	if err := messaging.CheckContract(raw, &protocolv1.AgentUpMessage{}); err != nil {
+		return UpMessage{}, fmt.Errorf("up-message violates the wire contract: %w", err)
+	}
+	var msg UpMessage
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return UpMessage{}, fmt.Errorf("undecodable up-message: %w", err)
+	}
+	return msg, nil
 }
 
-// SubjectsFor mirrors upstream's agentSubjects exactly. Diverging would make
-// an unmodified agent unreachable, which is the entire point of this package.
-func SubjectsFor(agentRunID, prefix string) Subjects {
-	if prefix == "" {
-		prefix = "agent"
+// EncodeDown renders m as the canonical wire JSON, with exactly the fields
+// its type carries (see wire).
+func EncodeDown(m DownMessage) ([]byte, error) {
+	w, err := m.wire()
+	if err != nil {
+		return nil, fmt.Errorf("encode %s: %w", m.Type, err)
 	}
-	return Subjects{
-		Up:   fmt.Sprintf("%s.%s.up", prefix, agentRunID),
-		Down: fmt.Sprintf("%s.%s.down", prefix, agentRunID),
+	data, err := messaging.EncodeContract(w)
+	if err != nil {
+		return nil, fmt.Errorf("%s violates the wire contract: %w", m.Type, err)
 	}
+	return data, nil
 }

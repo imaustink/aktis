@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -18,9 +19,20 @@ import (
 // (claude-code-swe-agent, opencode-swe-agent) from a Temporal workflow.
 //
 // The agent runs as the AgentRun Job it always has, speaking the same
-// bidirectional protocol to the same NATS subjects. What changes is which side
-// of the conversation is durable: the wait lives here, not in a pod that a
-// deploy can take out from under it.
+// bidirectional protocol. What changes is which side of the conversation is
+// durable: the wait lives here, not in a pod that a deploy can take out from
+// under it.
+//
+// The carrier is HTTP on the engine gateway's callback listener (docs/adr/
+// 0064 §3). The agent POSTs each up-message, which the gateway delivers here as
+// a signal on agentrun.UpSignalPrefix+runID. Down-messages are appended to an
+// outbox in this workflow's own state and served by the agentrun.DownQuery
+// query, which the gateway polls on the agent's behalf. No process but this
+// workflow holds anything about the run, so any gateway replica can carry any
+// message and nothing has to re-attach after a rollout.
+//
+// Runs started before 0064 replay the NATS path (see the "agent-http-channel"
+// version below) against stub activities, and end through the silence timeout.
 //
 // This is the third execution style, alongside the declarative AgentWorkflow
 // and checkpoint-resume PodAgentWorkflow. Every one of them speaks the same
@@ -51,11 +63,13 @@ const (
 
 	// defaultBridgedIdleTimeout is BridgedIdleTimeout's value until overridden.
 	// Matches agent-orchestrator's own AGENT_IDLE_TIMEOUT_SECONDS default
-	// (config.ts) — the two engines must agree, since a bridged agent's Job
-	// speaks the identical NATS protocol regardless of which is driving the
-	// episode.
+	// — the two must agree, since a bridged agent's Job speaks the same
+	// protocol regardless of which is driving the episode.
 	defaultBridgedIdleTimeout = 10 * time.Minute
 
+	// bridgedReattachInterval and bridgedMaxReattachInterval apply only to a
+	// run started before docs/adr/0064, replaying the NATS path.
+	//
 	// bridgedReattachInterval is how long an agent may be quiet before the
 	// workflow re-attaches its bridge (AttachAgentRun). The subscription that
 	// carries the agent's messages lives in one worker process; after a
@@ -91,6 +105,10 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 	logger := workflow.GetLogger(ctx)
 	selfID := workflow.GetInfo(ctx).WorkflowExecution.ID
 
+	// docs/adr/0064: the agent talks to this workflow over HTTP. A run started
+	// before that replays the NATS path, whose activities are now stubs.
+	httpChannel := workflow.GetVersion(ctx, "agent-http-channel", workflow.DefaultVersion, 1) == 1
+
 	up := func(u AgentUp) {
 		if err := workflow.SignalExternalWorkflow(ctx, in.ParentWorkflowID, "", AgentUpSignalPrefix+selfID, u).Get(ctx, nil); err != nil {
 			logger.Warn("up-signal to parent failed", "parent", in.ParentWorkflowID, "error", err)
@@ -122,13 +140,14 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 
 	var runID string
 	if err := workflow.SideEffect(ctx, func(workflow.Context) any {
-		// Also the protocol's agent_run_id, and therefore the NATS subjects.
+		// Also the protocol's agent_run_id.
 		return newAgentRunName(in.Agent.ID)
 	}).Get(&runID); err != nil {
 		return fail("id_error", err.Error())
 	}
 
-	if err := workflow.ExecuteActivity(actx, activities.LaunchAgentRunActivityName, activities.LaunchAgentRunInput{
+	launchedAt := workflow.Now(ctx)
+	launch := workflow.ExecuteActivity(actx, activities.LaunchAgentRunActivityName, activities.LaunchAgentRunInput{
 		RunID:                runID,
 		AgentRef:             in.Agent.ID,
 		Goal:                 in.Goal,
@@ -142,40 +161,91 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 		Outcome:              in.Outcome,
 		Launch:               in.Launch,
 		ContentEligible:      contentEligible(in.Agent, in.Launch.IdentityMode, declared),
-	}).Get(ctx, nil); err != nil {
+	})
+	var launched activities.LaunchedAgentRun
+	if !httpChannel {
+		// The NATS path recorded no result; decode nothing.
+		launch = workflowFutureNoResult{launch}
+	}
+	if err := launch.Get(ctx, &launched); err != nil {
 		return fail("launch_error", err.Error())
 	}
-	// Release the bridge's subscription however this episode ends.
+
+	// The run's trace (docs/adr/0050 §3b), recorded as spans once it is over
+	// however this episode ends. Metadata only; see agentrun.RunTrace.
+	trace := agentrun.RunTrace{RunID: runID, AgentRef: in.Agent.ID, Parent: launched.Traceparent, Start: launchedAt}
 	defer func() {
 		dctx, _ := workflow.NewDisconnectedContext(ctx)
 		dctx = workflow.WithActivityOptions(dctx, workflow.ActivityOptions{
 			StartToCloseTimeout: 15 * time.Second,
 		})
-		_ = workflow.ExecuteActivity(dctx, activities.DetachAgentRunActivityName, runID).Get(dctx, nil)
+		if !httpChannel {
+			_ = workflow.ExecuteActivity(dctx, activities.DetachAgentRunActivityName, runID).Get(dctx, nil)
+			return
+		}
+		if trace.Parent == "" {
+			return
+		}
+		trace.End = workflow.Now(ctx)
+		dctx = workflow.WithActivityOptions(dctx, workflow.ActivityOptions{
+			StartToCloseTimeout: 15 * time.Second,
+			RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
+		})
+		_ = workflow.ExecuteActivity(dctx, activities.RecordAgentRunTraceName, trace).Get(dctx, nil)
 	}()
 
 	upCh := workflow.GetSignalChannel(ctx, agentrun.UpSignalPrefix+runID)
 	prompts := workflow.GetSignalChannel(ctx, AgentPromptSignal)
 
-	send := func(in activities.AgentDownInput) error {
-		in.RunID = runID
-		return workflow.ExecuteActivity(actx, activities.SendAgentDownActivityName, in).Get(ctx, nil)
+	// The outbox: every down-message this run has been sent, in seq order,
+	// served to the gateway's long poll by agentrun.DownQuery. The agent asks
+	// for what follows the highest seq it has, so a lost response is simply
+	// asked for again. Never trimmed: a run sends a handful of prompts and tool
+	// results, and the workflow ends with the run.
+	var outbox []agentrun.DownMessage
+	if httpChannel {
+		if err := workflow.SetQueryHandler(ctx, agentrun.DownQuery, func(after int) ([]agentrun.DownMessage, error) {
+			return outboxAfter(outbox, after), nil
+		}); err != nil {
+			return fail("setup_error", err.Error())
+		}
+	}
+
+	send := func(d activities.AgentDownInput) error {
+		if !httpChannel {
+			d.RunID = runID
+			return workflow.ExecuteActivity(actx, activities.SendAgentDownActivityName, d).Get(ctx, nil)
+		}
+		msg, err := downMessage(runID, len(outbox)+1, workflow.Now(ctx), d)
+		if err != nil {
+			return err
+		}
+		outbox = append(outbox, msg)
+		if d.Type == agentrun.DownToolResult {
+			trace.ToolAnswered(d.CallID, d.OK, workflow.Now(ctx))
+		}
+		return nil
 	}
 
 	ready := false
-	launchedAt := workflow.Now(ctx)
 	// Whether the previous ready check found the pod still starting. Set, it
 	// buys one more window even if the pod has started since, so an agent
 	// whose pod started just before a check is not judged on seconds.
 	wasStarting := false
 	// Concluding messages can arrive more than once on the wire (ADR 0033's
-	// re-offers reuse their seq). The bridge dedupes, but a workflow that
-	// replays or re-attaches may still see one twice, so the terminal decision
-	// is idempotent here too.
+	// re-offers reuse their seq), so the terminal decision is idempotent.
 	handledSeq := map[int]bool{}
-	// Since when nothing has arrived. Versioned: a run started before the
-	// change waits the whole timeout on one timer, as it did then.
-	reattach := workflow.GetVersion(ctx, "bridged-reattach-when-quiet", workflow.DefaultVersion, 1) == 1
+	// Over HTTP any up-message can arrive twice: an agent that lost the
+	// gateway's answer retries it. A repeated tool_call would run the tool
+	// twice, so every seq is acted on once (docs/adr/0064 §3).
+	seenSeq := map[int]bool{}
+	// The NATS path only: re-attach the bridge while the agent is quiet.
+	// Versioned: a run started before that change waits the whole timeout on
+	// one timer, as it did then.
+	reattach := false
+	if !httpChannel {
+		reattach = workflow.GetVersion(ctx, "bridged-reattach-when-quiet", workflow.DefaultVersion, 1) == 1
+	}
 	quietSince := workflow.Now(ctx)
 	// Re-attaches made since quietSince; sets the backoff before the next one.
 	reattaches := 0
@@ -270,6 +340,13 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 		if !received {
 			continue
 		}
+		if httpChannel {
+			if seenSeq[msg.Seq] {
+				continue
+			}
+			seenSeq[msg.Seq] = true
+			trace.Observe(msg, workflow.Now(ctx))
+		}
 
 		switch msg.Type {
 		case agentrun.UpReady:
@@ -326,13 +403,64 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 			return fail("session_ended", "the agent exited without a final reply: "+msg.Message)
 
 		default:
-			// opencode_event / session_idle / opencode_response: live-tunnel
-			// traffic (ADR 0026) with no consumer here. Ignored rather than
-			// treated as an error — an agent using the tunnel still emits an
-			// ordinary final reply, which is the contract this workflow needs.
+			// opencode_event / session_idle / opencode_response: the retired
+			// live tunnel's traffic (ADR 0026, removed by 0064). No current
+			// agent sends it; ignored rather than treated as an error, since it
+			// is still valid on the wire.
 			logger.Debug("ignoring live-tunnel up-message", "type", msg.Type)
 		}
 	}
+}
+
+// downMessage builds the outbox entry for one down-message.
+func downMessage(runID string, seq int, now time.Time, d activities.AgentDownInput) (agentrun.DownMessage, error) {
+	msg := agentrun.DownMessage{
+		AgentRunID: runID,
+		Seq:        seq,
+		TS:         now.UTC().Format(time.RFC3339Nano),
+		Type:       d.Type,
+	}
+	switch d.Type {
+	case agentrun.DownPrompt:
+		msg.Message = d.Message
+	case agentrun.DownCancel:
+		msg.Reason = d.Reason
+	case agentrun.DownToolResult:
+		ok := d.OK
+		msg.CallID, msg.OK, msg.Error = d.CallID, &ok, d.Error
+		if ok {
+			// The wire carries the result as a JSON value; a tool's result is
+			// text, so it travels as a JSON string.
+			encoded, err := json.Marshal(d.Result)
+			if err != nil {
+				return agentrun.DownMessage{}, err
+			}
+			msg.Result = encoded
+		}
+	default:
+		return agentrun.DownMessage{}, fmt.Errorf("unsupported down-message type %q", d.Type)
+	}
+	return msg, nil
+}
+
+// outboxAfter is every outbox message whose seq is above after. Seqs start at
+// 1 and the outbox is in seq order, so this is a suffix.
+func outboxAfter(outbox []agentrun.DownMessage, after int) []agentrun.DownMessage {
+	if after < 0 {
+		after = 0
+	}
+	if after >= len(outbox) {
+		return []agentrun.DownMessage{}
+	}
+	return append([]agentrun.DownMessage{}, outbox[after:]...)
+}
+
+// workflowFutureNoResult reads a future whose history recorded no result: a
+// pre-0064 LaunchAgentRun returned only an error.
+type workflowFutureNoResult struct{ workflow.Future }
+
+func (f workflowFutureNoResult) Get(ctx workflow.Context, _ any) error {
+	return f.Future.Get(ctx, nil)
 }
 
 // reattachInterval is the quiet time before the next re-attach, after n
@@ -357,7 +485,7 @@ func reattachInterval(n int) time.Duration {
 const k8sNameMaxBytes = 63
 
 // newAgentRunName builds this run's k8s-facing name (also the protocol's
-// agent_run_id, and therefore the NATS subjects), truncating the agent ID —
+// agent_run_id), truncating the agent ID —
 // never the uuid — when the natural "agentrun-<agentId>-<uuid>" form would
 // exceed k8sNameMaxBytes.
 //

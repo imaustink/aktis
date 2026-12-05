@@ -193,7 +193,7 @@ export function startLocalAgent(
 
   const outcome = runAgent(handler, {
     channel,
-    config: { runId, goal: opts.goal, subjectPrefix: "agent", readOnly: opts.readOnly ?? false, params: opts.params ?? {}, ...(opts.outcome ? { outcome: opts.outcome } : {}) },
+    config: { runId, goal: opts.goal, readOnly: opts.readOnly ?? false, params: opts.params ?? {}, ...(opts.outcome ? { outcome: opts.outcome } : {}) },
   }).then((): LocalAgentOutcome => {
     for (let i = peer.up.length - 1; i >= 0; i--) {
       const msg = peer.up[i]!;

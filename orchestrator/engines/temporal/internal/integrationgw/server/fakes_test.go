@@ -195,11 +195,6 @@ type prefilterCall struct {
 
 type invokeCall struct{ request, sessionID, flow string }
 
-type forwardCall struct {
-	runID, sessionID string
-	req              orchestrator.OpencodeRequest
-}
-
 // fakeOrchestrator is the orchestrator client. Each behaviour is a field a
 // test may replace; every call is recorded.
 type fakeOrchestrator struct {
@@ -208,16 +203,11 @@ type fakeOrchestrator struct {
 	prefilters []prefilterCall
 	compiles   [][]string
 	invokes    []invokeCall
-	forwards   []forwardCall
-	streams    [][2]string
 
-	submit          func(catalog.Envelope) (orchestrator.EventSubmitResult, error)
-	prefilter       func(catalog.Envelope, *orchestrator.SenderExpressions) (orchestrator.PrefilterResult, error)
-	compile         func([]string) (map[string]string, error)
-	invoke          func(request string) orchestrator.InvokeResult
-	checkLive       func(sessionID string) orchestrator.LiveStatus
-	openEventStream func(runID, sessionID string) (*http.Response, error)
-	forwardOpencode func(req orchestrator.OpencodeRequest) (orchestrator.OpencodeForwardResult, error)
+	submit    func(catalog.Envelope) (orchestrator.EventSubmitResult, error)
+	prefilter func(catalog.Envelope, *orchestrator.SenderExpressions) (orchestrator.PrefilterResult, error)
+	compile   func([]string) (map[string]string, error)
+	invoke    func(request string) orchestrator.InvokeResult
 }
 
 func newFakeOrchestrator() *fakeOrchestrator {
@@ -233,7 +223,6 @@ func newFakeOrchestrator() *fakeOrchestrator {
 		invoke: func(string) orchestrator.InvokeResult {
 			return orchestrator.InvokeResult{Status: orchestrator.StatusSucceeded, Result: "Follow-up done."}
 		},
-		checkLive: func(string) orchestrator.LiveStatus { return orchestrator.LiveStatus{} },
 	}
 }
 
@@ -271,24 +260,6 @@ func (f *fakeOrchestrator) Invoke(_ context.Context, request, sessionID, flow st
 	fn := f.invoke
 	f.mu.Unlock()
 	return fn(request)
-}
-
-func (f *fakeOrchestrator) CheckLive(_ context.Context, sessionID string) orchestrator.LiveStatus {
-	return f.checkLive(sessionID)
-}
-
-func (f *fakeOrchestrator) OpenEventStream(_ context.Context, runID, sessionID string) (*http.Response, error) {
-	f.mu.Lock()
-	f.streams = append(f.streams, [2]string{runID, sessionID})
-	f.mu.Unlock()
-	return f.openEventStream(runID, sessionID)
-}
-
-func (f *fakeOrchestrator) ForwardOpencode(_ context.Context, runID, sessionID string, r orchestrator.OpencodeRequest) (orchestrator.OpencodeForwardResult, error) {
-	f.mu.Lock()
-	f.forwards = append(f.forwards, forwardCall{runID, sessionID, r})
-	f.mu.Unlock()
-	return f.forwardOpencode(r)
 }
 
 func (f *fakeOrchestrator) submitted() []submitCall {

@@ -57,10 +57,6 @@ spec:
               protocol: TCP
             {{- end }}
           env:
-            - name: AGENT_NATS_URL
-              value: {{ .Values.nats.agentUrl | quote }}
-            - name: AGENT_NATS_SUBJECT_PREFIX
-              value: {{ .Values.nats.subjectPrefix | quote }}
             {{- if .Values.runJob.imagePullPolicy }}
             - name: AGENT_IMAGE_PULL_POLICY
               value: {{ .Values.runJob.imagePullPolicy | quote }}

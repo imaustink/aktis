@@ -5,7 +5,7 @@
  *
  *  - Outgoing: the agent returns `{ message, result: encodeSweContinuation(marker) }`
  *    from its `runAgent` handler. `result` is a structured field on the
- *    NATS `reply` message (framework/messaging/src/agent-protocol.ts),
+ *    agent `reply` message (framework/messaging/src/agent-protocol.ts),
  *    separate from `message` — it never appears in the chat transcript the
  *    user or the orchestrator's LLM planner sees. The orchestrator stores it
  *    server-side, keyed by this agent's id (SessionRecord.agentContinuations).

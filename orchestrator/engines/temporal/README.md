@@ -16,7 +16,7 @@ design and milestone plan.
 
 | Path | What it is |
 | ---- | ---------- |
-| `cmd/gateway` | Stateless HTTP front door: OpenAI Chat Completions-compatible facade and the `/invoke` accept/poll pair, both → per-session conversation workflow via update-with-start. Also hosts the HMAC callback→signal bridge for tool Jobs, and watches `EventTrigger` CRs to match event envelopes posted by direct callers (ADR 0048). |
+| `cmd/gateway` | Stateless HTTP front door: OpenAI Chat Completions-compatible facade and the `/invoke` accept/poll pair, both → per-session conversation workflow via update-with-start. Also hosts the HMAC callback→signal bridge for tool Jobs and the bridged pod agents' HTTP channel (signed `up` signals, `down` long-polls the workflow's outbox), and watches `EventTrigger` CRs to match event envelopes posted by direct callers (ADR 0048). |
 | `cmd/worker` | Temporal worker hosting workflows and activities. |
 | `cmd/catalog-sync` | Watches Aktis's Tool/Skill/Agent CRs (dynamic informers) and mirrors them into Qdrant with derived skill access roles. |
 | `cmd/corpus-sync` | Indexes each Corpus from one long-lived `CorpusSync` workflow (`internal/corpussync`, docs/adr/0059): lists and fetches through connection-broker with the Corpus's sync token, chunks, embeds, reconciles against Qdrant and records the Corpus's status. Every point carries an index version (`corpussync.IndexerVersion`, the `EMBEDDING_MODEL`, and the broker's extraction version); bump `IndexerVersion` when a chunker or payload change must replace what is indexed, and each Corpus re-indexes on rollout (docs/adr/0063 §3). Deployed by the connection-broker subchart. |
@@ -25,8 +25,8 @@ design and milestone plan.
 | `internal/messaging` | The tool event stream, HMAC callback signing and turn lifecycle envelope. Validity is decided by the canonical wire contract (`framework/protocol`, ADR 0047) via `CheckContract`; the structs here carry messages that passed it. |
 | `internal/toolrun` | ToolRun CR launcher (k8s dynamic client) + fake mode for cluster-less dev. |
 | `internal/temporal` | Shared Temporal client/config for gateway + worker. |
-| `internal/temporal/workflows` | Deterministic workflow code only: `ConversationWorkflow` plus three agent execution styles (declarative, checkpoint-resume, and NATS-bridged upstream pod agents). |
-| `internal/agentrun` | Launches upstream `AgentRun` CRs and bridges their bidirectional NATS protocol into workflow signals, so `claude-code-swe-agent` and `opencode-swe-agent` run unmodified. See [docs/pod-agents.md](docs/pod-agents.md). |
+| `internal/temporal/workflows` | Deterministic workflow code only: `ConversationWorkflow` plus three agent execution styles (declarative, checkpoint-resume, and bridged upstream pod agents). |
+| `internal/agentrun` | Launches upstream `AgentRun` CRs and defines the bridged agent channel (up signal, down outbox query), so `claude-code-swe-agent` and `opencode-swe-agent` run on their own protocol over HTTP. See [docs/pod-agents.md](docs/pod-agents.md). |
 | `internal/authz` | The authorization pre-flight: one owner, plain control flow, credentials written to a Secret so a value never enters workflow state. |
 | `internal/identitylink` | Client for Aktis's integration-gateway credential API. |
 | `internal/callertools` | Consumer-supplied tools over the OpenAI facade (upstream ADR 0035). |
@@ -49,11 +49,13 @@ design and milestone plan.
    tools → plan ⇄ runTool loop (max 4 steps; tool ids re-validated; ToolRun
    CR + durable signal wait per call) → compose the reply around the
    verbatim tool result.
-4. The workflow idles under a 30-minute timer (then completes) and
-   continues-as-new after 40 turns to bound event history.
+4. The workflow idles for `CONVERSATION_IDLE_TIMEOUT_SECONDS` (default 7
+   days; then completes) and continues-as-new after 40 turns to bound event
+   history.
 
-No session store, no Redis, no in-memory pending state — the workflow *is*
-the session, including the active skill and continuation tokens.
+No session store and no in-memory pending state — the workflow *is* the
+session, including the active skill, the sticky read-only mode and the
+continuation tokens.
 
 ## Caller-supplied tools
 

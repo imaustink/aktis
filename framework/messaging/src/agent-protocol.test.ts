@@ -2,24 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AgentUpMessageSchema,
   AgentDownMessageSchema,
-  agentSubjects,
 } from "./agent-protocol.js";
-
-describe("agentSubjects", () => {
-  it("derives deterministic up/down subjects keyed by agent run id", () => {
-    expect(agentSubjects("run-123")).toEqual({
-      up: "agent.run-123.up",
-      down: "agent.run-123.down",
-    });
-  });
-
-  it("honors a custom prefix", () => {
-    expect(agentSubjects("run-123", "ca")).toEqual({
-      up: "ca.run-123.up",
-      down: "ca.run-123.down",
-    });
-  });
-});
 
 describe("AgentUpMessageSchema", () => {
   const base = { agent_run_id: "run-1", seq: 0, ts: "2026-07-13T00:00:00.000Z" };

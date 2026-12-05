@@ -5,7 +5,7 @@
 > [ADR 0053](../../../../../docs/adr/0053-remove-langgraph-engine.md). Kept as a
 > record; it no longer describes a live option.
 
-- Status: accepted
+- Status: accepted. D2's NATS channel superseded by [ADR 0064](../../../../../docs/adr/0064-remove-nats-and-redis.md): bridged agents talk to their workflow over HTTP.
 - Date: 2026-08-02
 - Amends [ADR 0001](0001-agents-as-temporal-workflows.md) §6
 

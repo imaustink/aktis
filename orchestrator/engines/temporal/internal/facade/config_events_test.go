@@ -35,7 +35,7 @@ func TestConfigDefaults(t *testing.T) {
 		CallerToolTTL: 7 * 24 * time.Hour, CallerToolPruneInterval: time.Hour,
 		EmbeddingModel: "text-embedding-3-small", OpenAIBaseURL: "https://api.openai.com/v1",
 		TurnTimeout: 8 * time.Hour, ShutdownDrain: 25 * time.Second,
-		SessionTTL: 30 * time.Minute, SessionMaxEntries: 1000, HTTPPort: 8081,
+		HTTPPort:                8081,
 		DefaultIdentityLinkFlow: "authcode", OpenWebUIUserRoles: []string{"reader", "writer"},
 		IdentityResolverKind: "static", OIDCRolesClaim: "roles",
 	}, c)
@@ -66,9 +66,9 @@ func TestConfigParsesOverrides(t *testing.T) {
 // flow or resolver kind keeps the safe default.
 func TestConfigFallsBackOnBadValues(t *testing.T) {
 	for _, raw := range []string{"abc", "0", "-5"} {
-		c := ConfigFromEnv(env(map[string]string{"AGENT_HTTP_PORT": raw, "AGENT_SESSION_TTL_SECONDS": raw}))
+		c := ConfigFromEnv(env(map[string]string{"AGENT_HTTP_PORT": raw, "AGENT_RUN_TIMEOUT_SECONDS": raw}))
 		require.Equal(t, 8081, c.HTTPPort, raw)
-		require.Equal(t, 30*time.Minute, c.SessionTTL, raw)
+		require.Equal(t, 8*time.Hour, c.TurnTimeout, raw)
 	}
 	c := ConfigFromEnv(env(map[string]string{"AGENT_DEFAULT_IDENTITY_LINK_FLOW": "Device", "AGENT_IDENTITY_RESOLVER": "OIDC"}))
 	require.Equal(t, "authcode", c.DefaultIdentityLinkFlow)

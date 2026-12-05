@@ -384,12 +384,17 @@ hardcoded in the gateway any more.
   CI failure → forced Skill, generic HMAC → `web-fetch` Tool, and a nightly
   cron → read-only stale-work sweep.
 - **Session page (issue #81).** The ack's link points at a minimal
-  server-rendered page (`GET /sessions/:token`, `SessionPageStore`) showing the
-  session's turn history, where a caller can `POST /sessions/:token/prompts` to
-  continue it. `token` is a 256-bit bearer capability; unset
-  `GATEWAY_PUBLIC_URL` disables the feature entirely. Redis-backed when
-  `SESSION_PAGE_REDIS_URL` (or the identity-link Redis) is set, in-memory
-  otherwise.
+  server-rendered page (`GET /sessions/:token`) showing the session's turn
+  history, where a caller can `POST /sessions/:token/prompts` to continue it.
+  Each page is a `SessionPage` Temporal workflow on the gateway's own task
+  queue ([ADR 0064](adr/0064-remove-nats-and-redis.md) §2): the trigger's
+  acknowledgement starts it, a turn is an update, a turn's outcome a signal and
+  the page a query. It keeps the latest 50 turns (each field capped at 8 KiB)
+  and ends after 30 idle days, when its link stops working. `token` is
+  `<base64url session id>.<32 random bytes, base64url>`; the random half lives
+  only in the workflow and is compared in constant time, so it is still a
+  256-bit bearer capability. Unset `GATEWAY_PUBLIC_URL` disables the feature
+  entirely.
 - Result delivery is **polling** `GET /invoke/:id`, not push — the "Polling
   vs. push" open question above is still worked around with a bounded poll
   timeout.

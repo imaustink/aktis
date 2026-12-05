@@ -78,14 +78,24 @@ type TurnProgress struct {
 	RemoteControlUrl string `json:"remoteControlUrl,omitempty"`
 }
 
-const (
-	// idleTimeout ends the conversation workflow after a quiet period; a new
-	// turn on the same session id simply starts a fresh workflow.
-	idleTimeout = 30 * time.Minute
+// ConversationIdleTimeout ends the conversation workflow after a quiet
+// period; a later turn on the same session id starts a fresh workflow, seeded
+// from the client's transcript.
+//
+// The workflow is the session entity (docs/adr/0064 §1): it alone keeps the
+// conversation's read-only mode, continuation tokens and event log, so this
+// is how long those outlive a quiet conversation. A week by default.
+//
+// A package-level var for the same reason as BridgedIdleTimeout:
+// cmd/worker/main.go sets it from CONVERSATION_IDLE_TIMEOUT_SECONDS once,
+// before the worker polls for tasks. A timer's duration is not compared on
+// replay, so an open conversation picks up a new value at its next wait.
+var ConversationIdleTimeout = 7 * 24 * time.Hour
 
-	// agentIdleTimeout applies instead while a child agent is mid-episode
-	// waiting on the human — completing the conversation would terminate it
-	// (parent close policy), so wait much longer.
+const (
+	// agentIdleTimeout is the least a conversation waits while a child agent
+	// is mid-episode waiting on the human — completing the conversation would
+	// terminate it (parent close policy).
 	agentIdleTimeout = 24 * time.Hour
 
 	// maxTurnsPerRun bounds event-history growth before continue-as-new.
@@ -582,10 +592,10 @@ func ConversationWorkflow(ctx workflow.Context, state *ConversationState) error 
 
 	logger := workflow.GetLogger(ctx)
 	for {
-		timeout := idleTimeout
-		if state.ActiveAgentWorkflowID != "" || state.PendingApproval != nil {
+		timeout := ConversationIdleTimeout
+		if (state.ActiveAgentWorkflowID != "" || state.PendingApproval != nil) && timeout < agentIdleTimeout {
 			// A turn paused on a human — a mid-HITL agent episode or a tool
-			// awaiting approval (ADR 0003) — must not be reaped at the short idle
+			// awaiting approval (ADR 0003) — must not be reaped at a short idle
 			// timeout, or the human's answer arrives after the workflow is gone.
 			timeout = agentIdleTimeout
 		}

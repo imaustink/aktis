@@ -16,8 +16,13 @@ Until [ADR 0053](../../../../../docs/adr/0053-remove-langgraph-engine.md) this a
 also contained an in-process LangGraph agent loop, selected with
 `AGENT_ENGINE`. That engine, and everything only it used (skill/tool/agent
 retrieval, the planners, the ToolRun/AgentRun launchers, the Job callback
-receiver, LocalTool sidecars, the NATS agent channel), is gone; the Temporal
+receiver, LocalTool sidecars, the agent channel), is gone; the Temporal
 engine is the only engine.
+
+The process keeps no state of its own
+([ADR 0064](../../../../../docs/adr/0064-remove-nats-and-redis.md)): an
+`/invoke` id names the engine's Temporal update, and everything about a
+conversation lives in its workflow, so any replica can answer any request.
 
 Design rationale lives in [docs/orchestrator.md](../../../../../docs/orchestrator.md)
 and [docs/adr/](../../../../../docs/adr/).
@@ -39,27 +44,28 @@ and [docs/adr/](../../../../../docs/adr/).
 4. Resolves consumer-supplied tools (`tools`/`tool_choice`, ADR 0035), ranking
    them in their own Qdrant collection when there are more than
    `AGENT_CALLER_TOOL_TOP_K`, and hands `tool_calls` back to the caller.
-5. Applies the conversation's sticky **read-only** flag (docs/event-triggers.md
-   §1) before the turn reaches the engine.
-6. Answers Open WebUI's internal housekeeping completions (titles, tags) with a
+5. Answers Open WebUI's internal housekeeping completions (titles, tags) with a
    direct model call, so they never reach the engine.
 
-Everything else about a conversation — skill continuity, continuation tokens,
-pending identity links, approvals — lives in the engine's workflow.
+Everything about a conversation — skill continuity, the sticky **read-only**
+flag (docs/event-triggers.md §1), continuation tokens, pending identity links,
+approvals — lives in the engine's workflow. A trigger's `readOnly` is forwarded
+with the turn, and the workflow decides and records the mode before anything
+launches.
 
 ## Layout
 
 ```
-cmd/agent-orchestrator/main.go   # service entry: config, stores, trigger watch, Qdrant, engine client, shutdown
+cmd/agent-orchestrator/main.go   # service entry: config, trigger watch, Qdrant, engine client, shutdown
 internal/facade/
-├── server.go         # /invoke (ADR 0006), /v1/models + /v1/chat/completions (ADR 0007), /events/prefilter, /sessions/live
+├── server.go         # /invoke (ADR 0006), /v1/models + /v1/chat/completions (ADR 0007), /events/prefilter
 ├── engine.go         # HTTP client for the engine gateway: accept, poll, auto-resume a link, sign assertions
 ├── chat.go           # OpenAI wire format: history folding, SSE/JSON shapes, status labels
 ├── callertools.go    # tools/tool_choice validation in front of internal/callertools (ADR 0035)
 ├── events.go         # envelope parsing, run-outcome check, the prefilter (CEL via internal/catalog)
 ├── auth.go           # caller authentication: static, OIDC, Open WebUI forwarded-user JWT
 ├── principal.go      # Connections-page principal recording (ADR 0046)
-├── stores.go         # sticky read-only sessions + /invoke records (Redis or in-memory)
+├── stores.go         # the /invoke poll record's wire shape
 ├── trace.go          # spans per /invoke and per engine call (ADR 0050)
 └── config.go         # env-driven configuration (the chart's contract)
 ```
@@ -131,18 +137,13 @@ forwarded user JWT or the signed sender assertion, else the engine token's
 subject: a bearer token is one value every caller of a client shares, so it
 says nothing about which human is asking.
 
-`GET /invoke/:id`, `GET /v1/models` and `GET /sessions/live` start nothing and
-are not gated.
+`GET /invoke/:id` and `GET /v1/models` start nothing and are not gated.
 
 ## Known gaps
 
 - **`/invoke` can only offer caller tools, not resume from their results** — it
   takes one `request` string with nowhere to put a `role: "tool"` message. The
   full round trip is chat-facade-only (ADR 0035).
-- **`GET /sessions/live` always answers `{ live: false }`.** The live-session
-  tunnel (ADR 0026) proxied into agent Pods the in-process engine launched; the
-  route is kept so integration-gateway's label reconciler still gets a definite
-  answer.
 
 ## Commands
 
@@ -156,6 +157,6 @@ From `orchestrator/engines/temporal`:
 
 A non-zero exit only signals a **startup** failure (e.g. missing
 `AGENT_TEMPORAL_ENGINE_URL`, `AGENT_ENGINE=langgraph`, an unparsable
-`AGENT_CALLER_AUTH`, or Redis/Qdrant/the EventTrigger watch not coming up), not
+`AGENT_CALLER_AUTH`, or Qdrant/the EventTrigger watch not coming up), not
 a per-request outcome. Per-request failures are reported via `GET /invoke/:id`
 (`status: "failed"`, `error` message).

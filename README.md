@@ -223,7 +223,7 @@ Two independent Helm charts cover the full system:
 
 | Chart | What it installs |
 | ----- | ---------------- |
-| [orchestrator/charts/aktis](orchestrator/charts/aktis/) | The system: CRDs + core-controller operator Deployment/RBAC, the agent-orchestrator Deployment/Services, and optional Redis/Qdrant/NATS/Open WebUI |
+| [orchestrator/charts/aktis](orchestrator/charts/aktis/) | The system: CRDs + core-controller operator Deployment/RBAC, the agent-orchestrator Deployment/Services, and optional Qdrant/Open WebUI |
 | [orchestrator/charts/community-components](orchestrator/charts/community-components/) | The catalog: Tool/Skill/Agent custom resources (recipe-scraper, recipe-publisher, recipe-refining skill, opencode-swe-agent) |
 
 Install the `aktis` chart first (it owns the CRDs), then

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AgentDownMessage, AgentUpMessage } from "@aktis/messaging";
 import { AgentConfigError, loadConfig, type AgentRuntimeConfig, type AgentTelemetry } from "./config.js";
-import { NatsChannel, type AgentChannel } from "./channel.js";
+import { HttpChannel, type AgentChannel } from "./channel.js";
 
 /**
  * The live session handed to an agent implementation. One session spans one
@@ -32,9 +32,9 @@ export interface AgentSession {
   readonly telemetry?: Readonly<AgentTelemetry>;
   /** Fires when the orchestrator sends `cancel` (user abandoned, timeout, etc.). */
   readonly signal: AbortSignal;
-  /** Emit incremental progress narration (surfaced to the user as streaming deltas). */
+  /** Emit incremental progress narration (surfaced to the user as streaming deltas). Never rejects: a message that cannot be delivered is logged and dropped. */
   progress(message: string, opts?: { stage?: string; pct?: number }): Promise<void>;
-  /** Emit a non-fatal warning. */
+  /** Emit a non-fatal warning. Never rejects, like {@link progress}. */
   warn(message: string): Promise<void>;
   /**
    * Ask the user a question and resolve with their answer. On the wire this is
@@ -102,7 +102,7 @@ export interface AgentReply {
 export type AgentHandler = (session: AgentSession) => Promise<AgentReply | string>;
 
 export interface RunAgentOptions {
-  /** Inject a channel (tests); default connects to NATS from config. */
+  /** Inject a channel (tests); default is an {@link HttpChannel} to the gateway, from config. */
   channel?: AgentChannel;
   /** Inject config (tests); default reads the environment. */
   config?: AgentRuntimeConfig;
@@ -126,16 +126,15 @@ type WithoutEnvelope<T> = T extends unknown ? Omit<T, "agent_run_id" | "seq" | "
  * offering it before giving up and exiting.
  *
  * This is the agent's half of `reply_ack` (see the protocol's doc comment):
- * core NATS drops anything published while the orchestrator has no live
- * subscription, and the concluding message is the only one whose loss turns a
- * successful run into a failed-looking turn. The Job pod outlives an
- * orchestrator rollout, so simply holding the answer and re-offering it lets a
- * replacement orchestrator reattach and collect it.
+ * the concluding message is the only one whose loss turns a successful run
+ * into a failed-looking turn. Over HTTP (docs/adr/0064 §3) the ack is the
+ * gateway's 2xx, sent once Temporal has the signal, which {@link HttpChannel}
+ * delivers as `reply_ack`; so the hold is a delivery retry that rides out a
+ * gateway rollout or a brief Temporal outage.
  *
- * 10 minutes because the gap being covered is an orchestrator pod replacement
- * (seconds) plus however long it takes something to re-drive the turn -- for a
- * chat conversation, the user's next message. Past that the answer is stale
- * enough that holding a pod open for it is the worse trade.
+ * 10 minutes because the gap being covered is a gateway/engine replacement
+ * (seconds) plus slack. Past that the answer is stale enough that holding a
+ * pod open for it is the worse trade.
  */
 const REPLY_ACK_RETRY_MS = 10_000;
 const REPLY_ACK_TIMEOUT_MS = 10 * 60 * 1000;
@@ -150,7 +149,7 @@ const REPLY_ACK_TIMEOUT_MS = 10 * 60 * 1000;
  */
 export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}): Promise<void> {
   const config = opts.config ?? loadConfig();
-  const channel = opts.channel ?? (await NatsChannel.connect(config));
+  const channel = opts.channel ?? HttpChannel.fromConfig(config);
 
   let seq = 0;
   const publishUp = (msg: WithoutEnvelope<AgentUpMessage>): Promise<void> =>
@@ -160,6 +159,19 @@ export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}
       seq: seq++,
       ts: new Date().toISOString(),
     } as AgentUpMessage);
+
+  /**
+   * Publishes narration (`progress`/`warning`), which nothing waits on. It
+   * never rejects: agents fire and forget it (`void session.progress(...)`),
+   * and a rejection there would be unhandled and kill the process. A lost
+   * progress line costs the user a status update, not the run.
+   */
+  const publishNarration = (msg: WithoutEnvelope<AgentUpMessage>): Promise<void> =>
+    publishUp(msg).catch((err: unknown) => {
+      console.error(
+        `[agent-runtime] failed to publish ${msg.type}, dropping it: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
 
   const abort = new AbortController();
   let pendingAsk:
@@ -330,8 +342,8 @@ export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}
     ...(config.outcome ? { outcome: config.outcome } : {}),
     ...(config.telemetry ? { telemetry: Object.freeze({ ...config.telemetry }) } : {}),
     signal: abort.signal,
-    progress: (message, o) => publishUp({ type: "progress", message, stage: o?.stage, pct: o?.pct }),
-    warn: (message) => publishUp({ type: "warning", message }),
+    progress: (message, o) => publishNarration({ type: "progress", message, stage: o?.stage, pct: o?.pct }),
+    warn: (message) => publishNarration({ type: "warning", message }),
     ask: (question) =>
       new Promise<string>((resolve, reject) => {
         if (abort.signal.aborted) {
@@ -354,7 +366,12 @@ export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}
         }
         const callId = randomUUID();
         pendingToolCalls.set(callId, { resolve, reject });
-        void publishUp({ type: "tool_call", callId, tool, input });
+        // The call was never delivered, so no tool_result will come: fail it
+        // here (unless a cancel already settled it).
+        publishUp({ type: "tool_call", callId, tool, input }).catch((err: unknown) => {
+          if (!pendingToolCalls.delete(callId)) return;
+          reject(err instanceof Error ? err : new Error(String(err)));
+        });
       }),
   };
 

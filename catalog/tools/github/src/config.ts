@@ -12,10 +12,10 @@ import { normalizePem } from "@aktis/github-app-auth";
  * `buildRunJob` (orchestrator/controllers/core-controller/internal/controller/run_job.go)
  * injects into every ToolRun-launched Job's container regardless of the
  * tool's own name (see that file's `RECIPE_TRANSPORT`/`RECIPE_CALLBACK_URL`/
- * `RECIPE_CALLBACK_SECRET`/`RECIPE_NATS_SUBJECT`/`RECIPE_NATS_URL`) --
+ * `RECIPE_CALLBACK_SECRET`) --
  * every tool in this repo that is actually wired up as a production ToolRun
  * (recipe-scraper, recipe-publisher, this one) reads these same names so
- * the callback/NATS result-delivery plumbing works end-to-end.
+ * the callback result-delivery plumbing works end-to-end.
  */
 export interface AppConfig {
   /**
@@ -24,7 +24,7 @@ export interface AppConfig {
    */
   readOnly: boolean;
   /** Message-passing transport for events (see docs/messaging.md). */
-  transport: "stdout" | "events" | "file" | "callback" | "nats";
+  transport: "stdout" | "events" | "file" | "callback";
   /** Correlation id for this tool call; generated if not provided. */
   jobId: string;
   /** File path for the `file` transport (NDJSON, append-only). */
@@ -40,10 +40,6 @@ export interface AppConfig {
   callbackAllowedHosts: string[];
   /** Delivery retry attempts for the callback transport. */
   callbackMaxRetries: number;
-  /** NATS server URL for the `nats` transport, e.g. nats://nats.svc:4222 */
-  natsUrl: string | undefined;
-  /** NATS subject to publish tool events to for the `nats` transport. */
-  natsSubject: string | undefined;
   /**
    * The GitHub token `gh` authenticates with -- normally the CALLING user's
    * own delegated OAuth token, injected per-invocation via
@@ -98,7 +94,6 @@ function transport(raw: string | undefined): AppConfig["transport"] {
     case "events":
     case "file":
     case "callback":
-    case "nats":
       return raw;
     default:
       return "stdout";
@@ -114,8 +109,6 @@ export const config: AppConfig = {
   callbackSecret: process.env.RECIPE_CALLBACK_SECRET,
   callbackAllowedHosts: list(process.env.RECIPE_CALLBACK_ALLOWED_HOSTS),
   callbackMaxRetries: num(process.env.RECIPE_CALLBACK_MAX_RETRIES, 3),
-  natsUrl: process.env.RECIPE_NATS_URL,
-  natsSubject: process.env.RECIPE_NATS_SUBJECT,
   githubToken: process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? "",
   githubAppId: process.env.GITHUB_APP_ID ?? "",
   githubAppPrivateKey: normalizePem(process.env.GITHUB_APP_PRIVATE_KEY),

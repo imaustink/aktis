@@ -3,7 +3,6 @@ import { requireLocalClusterContext } from "../support/guard.js";
 import { agentRunAgentRef, agentRunsSince, cleanupAgentRunsSince, waitFor, runsMark } from "../support/k8s.js";
 import { chatTurn } from "../support/chat.js";
 import { deleteCredentials, seedAllClaudeCredentials } from "../support/credential-store.js";
-import { deleteSessionRecords } from "../support/redis.js";
 import { resetFakeGithub } from "../support/fixtures.js";
 
 requireLocalClusterContext();
@@ -24,7 +23,11 @@ const SHARED_SUBJECT = "client-integration-gateway";
 const GOAL_TAG = `e2e-identity-continuity-${process.pid}-${Date.now()}`;
 /** Names the agent outright, like identity-keying's chat specs, so selection is not what's under test. */
 const REQUEST = `Delegate this to stub-agent: fix the failing test in e2e-org/e2e-repo (ref ${GOAL_TAG})`;
-/** Every session id this file uses starts with this (see `session`), and only those records are reset. */
+/**
+ * Every session id this file uses starts with this (see `session`). Each id is
+ * unique per call, so every turn opens a conversation workflow of its own and
+ * there is no earlier session state to reset.
+ */
 const SESSION_PREFIX = "e2e-identity-continuity-";
 const CREDENTIAL_AGENTS = ["stub-agent", "claude-code-swe-agent"];
 const LINK_PROMPT = /link your GitHub account/i;
@@ -84,7 +87,6 @@ describe("a parked chat turn keeps its caller's identity", () => {
   beforeEach(async () => {
     await resetFakeGithub();
     await deleteCredentials();
-    await deleteSessionRecords(`${SESSION_PREFIX}*`);
     await seedAllClaudeCredentials(SHARED_SUBJECT);
   });
 

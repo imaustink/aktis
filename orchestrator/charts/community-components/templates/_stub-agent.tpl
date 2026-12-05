@@ -27,7 +27,7 @@ metadata:
     {{- include "tools.labels" $root | nindent 4 }}
     e2e: "true"
   annotations:
-    # Mirrors claude-code-swe-agent/opencode-swe-agent (the pod/NATS-protocol
+    # Mirrors claude-code-swe-agent/opencode-swe-agent (the bridged pod
     # agents this stands in for): without this, the Temporal engine's
     # agentWorkflowNameFor (orchestrator/engines/temporal/internal/temporal/workflows/agent_workflow.go)
     # would route this Agent to the declarative planner loop instead of
@@ -36,14 +36,15 @@ metadata:
     durable-agents.dev/bridged: "true"
 spec:
   description: >-
-    E2E test double. Speaks the real NATS agent protocol and returns a canned
-    reply without calling a model. Not for production use.
+    E2E test double. Speaks the real agent protocol (over the HTTP callback
+    channel) and returns a canned reply without calling a model. Not for production use.
   input: Anything; the goal is echoed back rather than acted on.
   output: A fixed acknowledgement carrying the goal and the credential env var names that arrived.
   allowedRoles:
     - writer
-  # Unprivileged, unlike claude-code-swe-agent: the stub needs NATS and nothing
-  # else -- no repo checkout, no git/gh, no egress.
+  # Unprivileged, unlike claude-code-swe-agent: the stub needs only the HTTP
+  # callback channel (RECIPE_CALLBACK_URL / RECIPE_CALLBACK_SECRET, injected by
+  # the controller) -- no repo checkout, no git/gh, no egress.
   tier: standard
   {{- if $v.identityLink.enabled }}
   {{- /*
@@ -65,8 +66,8 @@ spec:
   {{- /*
     Turn pacing (catalog/agents/stub-agent/src/pacing.ts). Absent, the stub replies
     immediately and behaves exactly as before. resilience.e2e.ts PATCHES these
-    on this CR between tests -- it needs a turn still in flight while it bounces
-    NATS or rolls the orchestrator, and a silent turn to trip the idle window.
+    on this CR between tests -- it needs a turn still in flight while it rolls
+    the engine or the orchestrator, and a silent turn to trip the idle window.
     Declared here (rather than only patched in) so the field exists to patch and
     so the default is visible.
   */}}

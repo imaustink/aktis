@@ -195,10 +195,6 @@ spec:
             - name: AGENT_OPENWEBUI_USER_ROLES
               value: {{ .Values.config.openWebUiUserRoles | quote }}
             {{- end }}
-            {{- if or .Values.config.redisUrl .Values.redis.enabled }}
-            - name: AGENT_REDIS_URL
-              value: {{ include "agent-orchestrator.redisUrl" . | quote }}
-            {{- end }}
             {{- if .Values.identityLink.enabled }}
             - name: IDENTITY_LINK_GATEWAY_URL
               value: {{ .Values.identityLink.gatewayUrl | quote }}

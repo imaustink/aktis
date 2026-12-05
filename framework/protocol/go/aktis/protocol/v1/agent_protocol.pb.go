@@ -46,17 +46,20 @@ type AgentUpMessage struct {
 	// failed.
 	Code *string `protobuf:"bytes,10,opt,name=code,proto3,oneof" json:"code,omitempty"`
 	// opencode_event: one raw event from the agent's local session server,
-	// forwarded verbatim for a live viewer. Best-effort.
+	// forwarded verbatim for a live viewer. Best-effort. Unused; kept for wire
+	// compatibility (ADR 0064).
 	Event *structpb.Value `protobuf:"bytes,11,opt,name=event,proto3" json:"event,omitempty"`
 	// opencode_response: the reply to a down `opencode_request`, correlated by
-	// requestId.
+	// requestId. Unused; kept for wire compatibility (ADR 0064).
 	RequestId *string         `protobuf:"bytes,12,opt,name=request_id,json=requestId,proto3,oneof" json:"request_id,omitempty"`
 	Status    *int32          `protobuf:"varint,13,opt,name=status,proto3,oneof" json:"status,omitempty"`
 	Body      *structpb.Value `protobuf:"bytes,14,opt,name=body,proto3" json:"body,omitempty"`
 	// session_idle: the agent has replied but stays resident (and tunnelable)
-	// until this ISO 8601 time unless it sees more activity first.
+	// until this ISO 8601 time unless it sees more activity first. Unused; kept
+	// for wire compatibility (ADR 0064).
 	LiveUntil *string `protobuf:"bytes,15,opt,name=live_until,json=liveUntil,proto3,oneof" json:"live_until,omitempty"`
-	// session_ended: the agent is about to exit.
+	// session_ended: the agent is about to exit. Unused; kept for wire
+	// compatibility (ADR 0064).
 	Reason *string `protobuf:"bytes,16,opt,name=reason,proto3,oneof" json:"reason,omitempty"`
 	// tool_call: the agent's own loop calling a tool it was granted. Answered
 	// by a down `tool_result` with the same callId; several may be outstanding.
@@ -259,14 +262,17 @@ type AgentDownMessage struct {
 	Data *structpb.Value `protobuf:"bytes,8,opt,name=data,proto3" json:"data,omitempty"`
 	// opencode_request: an HTTP call to forward into the agent's local session
 	// server; answered by an up `opencode_response` with the same requestId.
+	// Unused; kept for wire compatibility (ADR 0064).
 	RequestId *string         `protobuf:"bytes,9,opt,name=request_id,json=requestId,proto3,oneof" json:"request_id,omitempty"`
 	Method    *string         `protobuf:"bytes,10,opt,name=method,proto3,oneof" json:"method,omitempty"`
 	Path      *string         `protobuf:"bytes,11,opt,name=path,proto3,oneof" json:"path,omitempty"`
 	Body      *structpb.Value `protobuf:"bytes,12,opt,name=body,proto3" json:"body,omitempty"`
 	// reply_ack: confirms the up `reply`/`failed` with this seq was received.
 	// The agent holds its concluding message, re-offering it, until acked, so a
-	// lost publish (fire-and-forget transport, receiver restarting) does not
-	// lose the turn's outcome. Narration is deliberately never acked.
+	// lost delivery does not lose the turn's outcome. Over HTTP the
+	// agent-runtime's channel synthesizes it locally when the gateway answers
+	// 2xx for a concluding message, so the hold is a delivery retry. Narration
+	// is deliberately never acked.
 	AckSeq *uint32 `protobuf:"varint,13,opt,name=ack_seq,json=ackSeq,proto3,oneof" json:"ack_seq,omitempty"`
 	// tool_result: the answer to an up `tool_call` with the same callId.
 	// `result` is meaningful when ok, `error` when not.

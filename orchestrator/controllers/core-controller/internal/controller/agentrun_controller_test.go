@@ -111,7 +111,7 @@ var _ = Describe("AgentRun Controller", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 
-			By("creating an owned Job with the goal injected as AGENT_GOAL env and NATS env wired in")
+			By("creating an owned Job with the goal injected as AGENT_GOAL env and the HTTP callback wired in")
 			var updated toolv1alpha1.AgentRun
 			Expect(k8sClient.Get(ctx, typeNamespacedName, &updated)).To(Succeed())
 			Expect(updated.Status.Phase).To(Equal(toolv1alpha1.ToolRunPhasePending))
@@ -136,10 +136,57 @@ var _ = Describe("AgentRun Controller", func() {
 			}
 			expectEnv("AGENT_GOAL", "extract and refine the recipe at https://example.com/recipe")
 			expectEnv("AGENT_RUN_ID", resourceName)
-			expectEnv("AGENT_NATS_URL", "nats://nats:4222") // default when controller env unset
-			expectEnv("AGENT_NATS_SUBJECT_PREFIX", "agent") // default when controller env unset
+			// The agent's channel to its workflow is the run's HTTP callback
+			// (docs/adr/0064): RECIPE_CALLBACK_URL plus the HMAC secret by ref.
+			expectEnv("RECIPE_TRANSPORT", "callback")
+			expectEnv("RECIPE_CALLBACK_URL", "http://agent-orchestrator-callback.default.svc.cluster.local:8080")
+			var secretEnv *corev1.EnvVar
+			for i := range container.Env {
+				switch container.Env[i].Name {
+				case "RECIPE_CALLBACK_SECRET":
+					secretEnv = &container.Env[i]
+				case "AGENT_NATS_URL", "AGENT_NATS_SUBJECT_PREFIX", "RECIPE_NATS_URL", "RECIPE_NATS_SUBJECT":
+					Fail("NATS env var still injected: " + container.Env[i].Name)
+				}
+			}
+			Expect(secretEnv).NotTo(BeNil())
+			Expect(secretEnv.ValueFrom.SecretKeyRef.Name).To(Equal("agent-orchestrator-secrets"))
+			Expect(secretEnv.ValueFrom.SecretKeyRef.Key).To(Equal("AGENT_CALLBACK_SECRET"))
 			Expect(*container.SecurityContext.ReadOnlyRootFilesystem).To(BeTrue())
 			Expect(*container.SecurityContext.AllowPrivilegeEscalation).To(BeFalse())
+		})
+
+		It("fails an AgentRun that still asks for the removed NATS callback transport (docs/adr/0064)", func() {
+			natsRunName := fmt.Sprintf("%s-nats-run", resourceName)
+			natsRunKey := types.NamespacedName{Name: natsRunName, Namespace: "default"}
+			natsRun := &toolv1alpha1.AgentRun{
+				ObjectMeta: metav1.ObjectMeta{Name: natsRunName, Namespace: "default"},
+				Spec: toolv1alpha1.AgentRunSpec{
+					AgentRef: agentName,
+					Goal:     "anything",
+					Callback: toolv1alpha1.ToolRunCallback{
+						NatsSubject: "agent.callbacks." + natsRunName, //nolint:staticcheck // deprecated on purpose
+						NatsUrl:     "nats://nats:4222",               //nolint:staticcheck // deprecated on purpose
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, natsRun)).To(Succeed())
+			defer func() {
+				Expect(k8sClient.Delete(ctx, natsRun)).To(Succeed())
+			}()
+
+			controllerReconciler := &AgentRunReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: natsRunKey})
+			Expect(err).NotTo(HaveOccurred())
+
+			var updated toolv1alpha1.AgentRun
+			Expect(k8sClient.Get(ctx, natsRunKey, &updated)).To(Succeed())
+			Expect(updated.Status.Phase).To(Equal(toolv1alpha1.ToolRunPhaseFailed))
+			Expect(updated.Status.JobName).To(BeEmpty(), "no Job may be created for a NATS run")
+			Expect(updated.Status.Message).To(ContainSubstring("NATS callback transport was removed"))
+			Expect(updated.Status.Message).To(ContainSubstring("callback.url"))
+			Expect(updated.Status.Conditions).To(HaveLen(1))
+			Expect(updated.Status.Conditions[0].Reason).To(Equal(natsTransportRemovedReason))
 		})
 
 		It("merges AgentRun.Spec.SecretEnv over the Agent template's static secretEnv by name (docs/adr/0022)", func() {
@@ -292,7 +339,7 @@ var _ = Describe("AgentRun Controller", func() {
 				Spec: toolv1alpha1.AgentRunSpec{
 					AgentRef: skillsAgentName,
 					Goal:     "/tdd add a parser",
-					Callback: toolv1alpha1.ToolRunCallback{NatsSubject: "agent.callbacks." + skillsRunName},
+					Callback: testHTTPCallback,
 				},
 			}
 			Expect(k8sClient.Create(ctx, skillsRun)).To(Succeed())

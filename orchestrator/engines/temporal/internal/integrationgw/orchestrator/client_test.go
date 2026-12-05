@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -333,60 +332,6 @@ func TestParseOnCompleteNewSegmentOnlyOnARealTrue(t *testing.T) {
 	}
 }
 
-// --- live-session tunnel (ADR 0026) ---
-
-func TestCheckLive(t *testing.T) {
-	s := &scripted{steps: []step{respondJSON(200, map[string]any{"live": true, "agentRunId": "run-42"})}}
-	assert.Equal(t, LiveStatus{Live: true, AgentRunID: "run-42"}, newTestClient(t, s).CheckLive(context.Background(), "github:acme/widgets#7"))
-	assert.Equal(t, "http://orchestrator:8081/sessions/live?sessionId=github%3Aacme%2Fwidgets%237", s.Calls()[0].URL)
-	assert.Equal(t, "Bearer tok", s.Calls()[0].Headers.Get("authorization"))
-
-	assert.Equal(t, LiveStatus{}, newTestClient(t, &scripted{steps: []step{respond(500, "")}}).CheckLive(context.Background(), "s1"))
-	assert.Equal(t, LiveStatus{}, newTestClient(t, &scripted{steps: []step{fail("connection refused")}}).CheckLive(context.Background(), "s1"))
-}
-
-func TestProbeLiveDistinguishesConfirmedFromUnknown(t *testing.T) {
-	probe := func(st step) LiveProbe {
-		return newTestClient(t, &scripted{steps: []step{st}}).ProbeLive(context.Background(), "s1")
-	}
-	assert.Equal(t, LiveProbe{Status: LiveYes, AgentRunID: "run-42"}, probe(respondJSON(200, map[string]any{"live": true, "agentRunId": "run-42"})))
-	assert.Equal(t, LiveProbe{Status: LiveNo}, probe(respondJSON(200, map[string]any{"live": false})))
-	assert.Equal(t, LiveProbe{Status: LiveUnknown}, probe(respond(500, "")))
-	assert.Equal(t, LiveProbe{Status: LiveUnknown}, probe(fail("connection refused")))
-	assert.Equal(t, LiveProbe{Status: LiveUnknown}, probe(respond(200, "not json")))
-}
-
-func TestOpenEventStream(t *testing.T) {
-	s := &scripted{steps: []step{respond(200, "data: x\n\n")}}
-	res, err := newTestClient(t, s).OpenEventStream(context.Background(), "run-42", "github:acme/widgets#7")
-	require.NoError(t, err)
-	defer res.Body.Close()
-	b, _ := io.ReadAll(res.Body)
-	assert.Equal(t, "data: x\n\n", string(b), "the raw response, unbuffered")
-	c := s.Calls()[0]
-	assert.Equal(t, "http://orchestrator:8081/agent-runs/run-42/events?sessionId=github%3Aacme%2Fwidgets%237", c.URL)
-	assert.Equal(t, "Bearer tok", c.Headers.Get("authorization"))
-	assert.Equal(t, "text/event-stream", c.Headers.Get("accept"))
-}
-
-func TestForwardOpencode(t *testing.T) {
-	s := &scripted{steps: []step{respondJSON(200, map[string]any{"status": 204})}}
-	r, err := newTestClient(t, s).ForwardOpencode(context.Background(), "run-42", "github:acme/widgets#7", OpencodeRequest{
-		Method: "POST", Path: "/session/ses_1/prompt_async",
-		Body: map[string]any{"parts": []any{map[string]any{"type": "text", "text": "continue"}}},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 204, r.Status)
-	c := s.Calls()[0]
-	assert.Equal(t, "POST", c.Method)
-	assert.Equal(t, "http://orchestrator:8081/agent-runs/run-42/opencode?sessionId=github%3Aacme%2Fwidgets%237", c.URL)
-	assert.JSONEq(t, `{"method":"POST","path":"/session/ses_1/prompt_async","body":{"parts":[{"type":"text","text":"continue"}]}}`, c.Body)
-
-	_, err = newTestClient(t, &scripted{steps: []step{respond(502, "bad gateway")}}).
-		ForwardOpencode(context.Background(), "run-42", "s1", OpencodeRequest{Method: "GET", Path: "/session"})
-	require.ErrorContains(t, err, "502")
-}
-
 // --- SubmitEvent (docs/event-triggers.md §5) ---
 
 var testEnvelope = catalog.Envelope{
@@ -605,7 +550,7 @@ func TestEncodeURIComponent(t *testing.T) {
 }
 
 func TestBaseURLTrailingSlashTrimmed(t *testing.T) {
-	s := &scripted{steps: []step{respondJSON(200, map[string]any{"live": false})}}
-	newTestClient(t, s, func(o *Options) { o.BaseURL = "http://orchestrator:8081/" }).ProbeLive(context.Background(), "s")
-	assert.Equal(t, "http://orchestrator:8081/sessions/live?sessionId=s", s.Calls()[0].URL)
+	s := &scripted{steps: []step{respondJSON(200, map[string]any{})}}
+	_, _ = newTestClient(t, s, func(o *Options) { o.BaseURL = "http://orchestrator:8081/" }).Compile(context.Background(), []string{"true"})
+	assert.Equal(t, "http://orchestrator:8081/events/compile", s.Calls()[0].URL)
 }

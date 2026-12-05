@@ -9,8 +9,8 @@
 # App credential (git/gh operations), and a Claude model credential -- either
 # an Anthropic API key or a delegated Claude Code OAuth token (from
 # `claude setup-token`), independent secrets from the GitHub one. The agent
-# runtime (@aktis/agent-runtime) connects to NATS (AGENT_NATS_URL)
-# and receives its run id + initial goal via env (AGENT_RUN_ID, AGENT_GOAL)
+# runtime (@aktis/agent-runtime) talks to its workflow over the run's
+# callback URL (RECIPE_CALLBACK_URL / RECIPE_CALLBACK_SECRET) and receives its run id + initial goal via env (AGENT_RUN_ID, AGENT_GOAL)
 # -- injected by the Go core-controller into the k8s Job when it reconciles
 # the AgentRun CR.
 #
@@ -174,7 +174,7 @@ COPY --from=build /repo/catalog/agents/claude-code-swe-agent/package.json ./pack
 
 # The core-controller's hardened Job securityContext runs as uid 10001 with a
 # read-only root filesystem + emptyDir at /tmp. All writable state (workspace,
-# git credentials, Claude Code's own config dir, NATS connection) goes under
+# git credentials, Claude Code's own config dir) goes under
 # /tmp.
 USER node
 

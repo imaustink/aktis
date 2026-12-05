@@ -67,12 +67,10 @@ const (
 )
 
 var (
-	sessionPagePath       = regexp.MustCompile(`^/sessions/([^/]+)$`)
-	sessionPromptPath     = regexp.MustCompile(`^/sessions/([^/]+)/prompts$`)
-	sessionLiveEventsPath = regexp.MustCompile(`^/sessions/([^/]+)/live-events$`)
-	sessionLivePromptPath = regexp.MustCompile(`^/sessions/([^/]+)/live-prompt$`)
-	webhookPath           = regexp.MustCompile(`^/webhooks/([^/]+)$`)
-	tickPath              = regexp.MustCompile(`^/events/([^/]+)/tick$`)
+	sessionPagePath   = regexp.MustCompile(`^/sessions/([^/]+)$`)
+	sessionPromptPath = regexp.MustCompile(`^/sessions/([^/]+)/prompts$`)
+	webhookPath       = regexp.MustCompile(`^/webhooks/([^/]+)$`)
+	tickPath          = regexp.MustCompile(`^/events/([^/]+)/tick$`)
 	// sourceName is a Kubernetes object name (DNS subdomain) -- anything else
 	// cannot name an EventSource, so it is a 404 without a lookup.
 	sourceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
@@ -82,16 +80,13 @@ var (
 )
 
 // Orchestrator is the slice of *orchestrator.Client the server uses: the run
-// effects' calls plus the pre-relay CEL questions, the session page's
-// follow-up turns and the live tunnel.
+// effects' calls plus the pre-relay CEL questions and the session page's
+// follow-up turns.
 type Orchestrator interface {
 	runs.Orchestrator
 	Compile(ctx context.Context, expressions []string) (map[string]string, error)
 	Prefilter(ctx context.Context, envelope catalog.Envelope, sender *orchestrator.SenderExpressions) (orchestrator.PrefilterResult, error)
 	Invoke(ctx context.Context, request, sessionID, identityLinkFlow string, hooks orchestrator.PollHooks) orchestrator.InvokeResult
-	CheckLive(ctx context.Context, sessionID string) orchestrator.LiveStatus
-	OpenEventStream(ctx context.Context, runID, sessionID string) (*http.Response, error)
-	ForwardOpencode(ctx context.Context, runID, sessionID string, r orchestrator.OpencodeRequest) (orchestrator.OpencodeForwardResult, error)
 }
 
 var _ Orchestrator = (*orchestrator.Client)(nil)
@@ -411,19 +406,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.o.SessionPages != nil {
 		switch r.Method {
 		case http.MethodGet:
-			if m := sessionLiveEventsPath.FindStringSubmatch(path); m != nil {
-				s.handleSessionLiveEvents(w, r, m[1])
-				return
-			}
 			if m := sessionPagePath.FindStringSubmatch(path); m != nil {
 				s.handleSessionPage(w, r, m[1])
 				return
 			}
 		case http.MethodPost:
-			if m := sessionLivePromptPath.FindStringSubmatch(path); m != nil {
-				s.handleSessionLivePrompt(w, r, m[1])
-				return
-			}
 			if m := sessionPromptPath.FindStringSubmatch(path); m != nil {
 				s.handleSessionPrompt(w, r, m[1])
 				return
@@ -908,116 +895,9 @@ func (s *Server) handleSessionPage(w http.ResponseWriter, r *http.Request, token
 		writeText(w, http.StatusNotFound, "Not found")
 		return
 	}
-	// Real-time liveness check (ADR 0026) -- refreshed on every page load
-	// rather than trusted from a stale cache, since the underlying Pod could
-	// have exited since the last check.
-	live := s.o.Orchestrator.CheckLive(ctx, entry.SessionID)
-	if live.Live && live.AgentRunID != "" {
-		if entry.Live == nil || entry.Live.AgentRunID != live.AgentRunID {
-			l := &sessionpage.Live{AgentRunID: live.AgentRunID}
-			s.o.SessionPages.SetLive(ctx, entry.SessionID, l)
-			entry.Live = l
-		}
-	} else if entry.Live != nil {
-		s.o.SessionPages.SetLive(ctx, entry.SessionID, nil)
-		entry.Live = nil
-	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, sessionpage.Render(entry, sessionpage.RenderOptions{Live: live.Live}))
-}
-
-// handleSessionLiveEvents is `GET /sessions/:token/live-events` (ADR 0026):
-// proxies agent-orchestrator's `GET /agent-runs/:runId/events` SSE stream
-// straight through to the browser's EventSource -- piped, not buffered.
-func (s *Server) handleSessionLiveEvents(w http.ResponseWriter, r *http.Request, token string) {
-	ctx := r.Context()
-	entry, ok := s.o.SessionPages.GetByToken(ctx, token)
-	if !ok || entry.Live == nil || entry.Live.AgentRunID == "" {
-		writeText(w, http.StatusNotFound, "Not found")
-		return
-	}
-	upstream, err := s.o.Orchestrator.OpenEventStream(ctx, entry.Live.AgentRunID, entry.SessionID)
-	if err != nil || upstream == nil || upstream.StatusCode < 200 || upstream.StatusCode > 299 || upstream.Body == nil {
-		if upstream != nil && upstream.Body != nil {
-			_ = upstream.Body.Close()
-		}
-		writeText(w, http.StatusBadGateway, "Live session unavailable")
-		return
-	}
-	defer func() { _ = upstream.Body.Close() }()
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-	rc := http.NewResponseController(w)
-	_ = rc.Flush()
-	buf := make([]byte, 32*1024)
-	for {
-		n, err := upstream.Body.Read(buf)
-		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				return // client disconnected
-			}
-			_ = rc.Flush()
-		}
-		if err != nil {
-			return // upstream ended or dropped -- nothing to recover
-		}
-	}
-}
-
-// handleSessionLivePrompt is `POST /sessions/:token/live-prompt` (ADR 0026):
-// submits a prompt directly into the live opencode session (fire-and-forget
-// via `prompt_async` -- the response streams back through the SSE view),
-// discovering and caching the underlying opencode session id on first use.
-func (s *Server) handleSessionLivePrompt(w http.ResponseWriter, r *http.Request, token string) {
-	entry, ok := s.o.SessionPages.GetByToken(r.Context(), token)
-	if !ok || entry.Live == nil || entry.Live.AgentRunID == "" {
-		writeText(w, http.StatusNotFound, "Not found")
-		return
-	}
-	prompt, ok := readPrompt(w, r)
-	if !ok {
-		return
-	}
-	if prompt != "" {
-		live := *entry.Live
-		s.goBackground(r.Context(), func(ctx context.Context) error {
-			return s.submitLivePrompt(ctx, entry.SessionID, live.AgentRunID, live.OpencodeSessionID, prompt)
-		})
-	}
-	w.Header().Set("Location", "/sessions/"+token)
-	w.WriteHeader(http.StatusSeeOther)
-}
-
-func (s *Server) submitLivePrompt(ctx context.Context, sessionID, agentRunID, opencodeSessionID, prompt string) error {
-	if opencodeSessionID == "" {
-		listed, err := s.o.Orchestrator.ForwardOpencode(ctx, agentRunID, sessionID, orchestrator.OpencodeRequest{Method: http.MethodGet, Path: "/session"})
-		if err != nil {
-			return err
-		}
-		var sessions []any
-		_ = json.Unmarshal(listed.Body, &sessions)
-		for _, item := range sessions {
-			if m, ok := item.(map[string]any); ok {
-				if id, ok := m["id"].(string); ok {
-					opencodeSessionID = id
-					break
-				}
-			}
-		}
-		if opencodeSessionID == "" {
-			return errors.New("could not discover the live opencode session id")
-		}
-		s.o.SessionPages.SetLive(ctx, sessionID, &sessionpage.Live{AgentRunID: agentRunID, OpencodeSessionID: opencodeSessionID})
-	}
-	_, err := s.o.Orchestrator.ForwardOpencode(ctx, agentRunID, sessionID, orchestrator.OpencodeRequest{
-		Method: http.MethodPost,
-		Path:   "/session/" + opencodeSessionID + "/prompt_async",
-		Body:   map[string]any{"parts": []any{map[string]any{"type": "text", "text": prompt}}},
-	})
-	return err
+	_, _ = io.WriteString(w, sessionpage.Render(entry))
 }
 
 func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request, token string) {

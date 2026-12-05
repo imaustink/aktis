@@ -1,11 +1,11 @@
-import { kubectl, kubectlJson, waitFor, NAMESPACE } from "./k8s.js";
+import { kubectl, NAMESPACE } from "./k8s.js";
 
 /**
  * Helpers for the resilience spec: pacing the stub agent's turn, disrupting
  * infrastructure mid-turn, and reading what the orchestrator said about it.
  *
- * Kept out of k8s.ts because these DISRUPT the cluster (deleting the NATS pod,
- * rolling the orchestrator) rather than only observing it. Anything importing
+ * Kept out of k8s.ts because these DISRUPT the cluster (rolling the engine,
+ * the orchestrator or the gateway) rather than only observing it. Anything importing
  * this is asserting on recovery, and should say so.
  */
 
@@ -15,17 +15,19 @@ export interface StubPacing {
   narrateEveryMs?: number;
   silentForMs?: number;
   /**
-   * How often the runtime RE-OFFERS a concluding reply nobody has acked yet
+   * How often the runtime RE-OFFERS a concluding reply it could not deliver
    * (`AGENT_REPLY_ACK_RETRY_MS`, framework/agent-runtime). Production default is
    * 10s, which is a sensible cadence for a real run and too slow for a spec that
    * has to observe a recovery inside the gateway's poll budget.
    *
-   * Only worth setting on the resumability spec: after a rollout the held reply is
-   * collected by the NEXT turn re-attaching, and if the re-offer lands late the
-   * gateway gives up on its own poll first and posts a failure instead of the
-   * reply. Turning this down makes the recovery prompt rather than making the test
-   * wait longer -- which it cannot do, since waiting past the gateway's budget
-   * means the answer never arrives at all.
+   * Since docs/adr/0064 a reply counts as delivered once the engine gateway
+   * answers its `POST /up` with 202, so a re-offer only happens when that POST
+   * failed -- e.g. it met a gateway pod mid-rollout. Only worth setting on the
+   * rollout specs: if the re-offer lands late, the integration gateway gives up
+   * on its own poll first and posts a failure instead of the reply. Turning this
+   * down makes the recovery prompt rather than making the test wait longer --
+   * which it cannot do, since waiting past the gateway's budget means the answer
+   * never arrives at all.
    */
   replyAckRetryMs?: number;
 }
@@ -84,111 +86,23 @@ export async function resetStubPacing(): Promise<void> {
 }
 
 /**
- * The NATS SERVER pod (a StatefulSet of one here).
+ * Rolls both Temporal engine Deployments -- the gateway (whose callback
+ * listener is the agent channel's `/up` and `/down`, docs/adr/0064) and the
+ * worker (which runs the agent's `BridgedAgentWorkflow`) -- and waits for both
+ * rollouts to complete.
  *
- * Selected on `app.kubernetes.io/component=nats`, NOT
- * `app.kubernetes.io/name=nats`: the latter also matches `nats-box`, a utility
- * pod in the same chart. Deleting that instead would leave NATS itself running
- * and the spec would pass while testing nothing at all.
+ * This is the outage an agent pod has to ride out since the channel moved onto
+ * HTTP: its long poll is cut, its next POST may meet a terminating pod, and
+ * for a moment no worker answers the `agent-down` query. Both are restarted
+ * before either is awaited, so the two outages overlap the way a release
+ * rolling the whole engine would make them.
  */
-const NATS_SERVER_SELECTOR = "app.kubernetes.io/component=nats";
-
-export async function natsPodName(): Promise<string> {
-  const list = await kubectlJson<{ items: { metadata: { name: string } }[] }>([
-    "get",
-    "pods",
-    "-l",
-    NATS_SERVER_SELECTOR,
-  ]);
-  if (list.items.length !== 1) {
-    // Fail rather than guess: picking the wrong pod here silently defeats the
-    // only spec that uses this.
-    throw new Error(
-      `e2e: expected exactly one NATS server pod matching ${NATS_SERVER_SELECTOR}, found ${list.items.length}` +
-        ` (${list.items.map((i) => i.metadata.name).join(", ") || "none"}) -- is the stack up?`,
-    );
-  }
-  return list.items[0]!.metadata.name;
-}
-
-/**
- * Deletes the NATS pod and waits for its replacement to be Ready.
- *
- * This is the outage the orchestrator has to survive. Under nats.js defaults it
- * cannot: 10 reconnect attempts 2s apart, then the connection closes for good
- * with nothing re-establishing it, taking every in-flight subscription with it.
- */
-export async function bounceNats(): Promise<{ oldPod: string; newPodReadyMs: number }> {
-  const oldPod = await natsPodName();
+export async function rollEngine(): Promise<{ elapsedMs: number }> {
   const startedAt = Date.now();
-  await kubectl(["delete", "pod", oldPod, "--wait=false"]);
-
-  await waitFor(
-    "the NATS pod to be replaced and Ready",
-    async () => {
-      const list = await kubectlJson<{
-        items: { metadata: { name: string; deletionTimestamp?: string }; status?: { conditions?: { type: string; status: string }[] } }[];
-      }>(["get", "pods", "-l", NATS_SERVER_SELECTOR]);
-      const ready = list.items.find(
-        (p) =>
-          !p.metadata.deletionTimestamp &&
-          p.status?.conditions?.some((c) => c.type === "Ready" && c.status === "True"),
-      );
-      return ready ? ready.metadata.name : undefined;
-    },
-    { timeoutMs: 180_000 },
-  );
-  return { oldPod, newPodReadyMs: Date.now() - startedAt };
-}
-
-const REDIS_SELECTOR = "app.kubernetes.io/name=agent-orchestrator-redis";
-
-/**
- * Deletes the Redis pod and waits for its replacement to be Ready.
- *
- * This is the outage that motivated docs/adr/0034, and it is not hypothetical:
- * this pod really did terminate in production and take every stored credential
- * with it, because it runs with `--save "" --appendonly no` on an emptyDir. A
- * user who had linked months earlier was asked to authorize again, and the
- * authorization pre-flight looked entirely correct while it happened -- it
- * resolved the right principal and found nothing there.
- *
- * Deliberately NOT paired with a persistence fix: Redis stays ephemeral, because
- * the point is that credentials no longer live in it. A spec using this asserts
- * exactly that.
- */
-export async function bounceRedis(): Promise<{ oldPod: string; newPodReadyMs: number }> {
-  const list = await kubectlJson<{ items: { metadata: { name: string } }[] }>(["get", "pods", "-l", REDIS_SELECTOR]);
-  if (list.items.length !== 1) {
-    throw new Error(
-      `e2e: expected exactly one Redis pod matching ${REDIS_SELECTOR}, found ${list.items.length}` +
-        ` (${list.items.map((i) => i.metadata.name).join(", ") || "none"}) -- is the stack up?`,
-    );
-  }
-  const oldPod = list.items[0]!.metadata.name;
-  const startedAt = Date.now();
-  await kubectl(["delete", "pod", oldPod, "--wait=false"]);
-
-  await waitFor(
-    "the Redis pod to be replaced and Ready",
-    async () => {
-      const current = await kubectlJson<{
-        items: {
-          metadata: { name: string; deletionTimestamp?: string };
-          status?: { conditions?: { type: string; status: string }[] };
-        }[];
-      }>(["get", "pods", "-l", REDIS_SELECTOR]);
-      const ready = current.items.find(
-        (p) =>
-          !p.metadata.deletionTimestamp &&
-          p.metadata.name !== oldPod &&
-          p.status?.conditions?.some((c) => c.type === "Ready" && c.status === "True"),
-      );
-      return ready ? ready.metadata.name : undefined;
-    },
-    { timeoutMs: 180_000 },
-  );
-  return { oldPod, newPodReadyMs: Date.now() - startedAt };
+  const deployments = ["deploy/agent-controller-temporal-engine-gateway", "deploy/agent-controller-temporal-engine-worker"];
+  for (const d of deployments) await kubectl(["rollout", "restart", d]);
+  for (const d of deployments) await kubectl(["rollout", "status", d, "--timeout=300s"]);
+  return { elapsedMs: Date.now() - startedAt };
 }
 
 /** Rolls the orchestrator Deployment and waits for the rollout to complete. */

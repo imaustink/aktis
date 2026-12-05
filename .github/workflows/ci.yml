@@ -287,16 +287,15 @@ jobs:
           version: v3.18.4
 
       # Rendered standalone rather than through the umbrella chart: the parent
-      # pulls open-webui and nats from remote repos, so templating it needs a
+      # pulls open-webui and langfuse from remote repos, so templating it needs a
       # `helm dependency build` and a network round trip to validate a subchart
       # that has neither.
       - name: Lint
-        run: helm lint . --set qdrant.host=q --set nats.url=nats://n:4222
+        run: helm lint . --set qdrant.host=q
 
       # Both shapes matter. Defaults must render the minimum (no catalog-sync
-      # without Qdrant, no AgentRun grant without the NATS bridge), and
-      # everything-on must render at all -- an optional block that only breaks
-      # when enabled is the one nobody notices.
+      # without Qdrant), and everything-on must render at all -- an optional
+      # block that only breaks when enabled is the one nobody notices.
       - name: Render with defaults
         run: helm template t . | python3 -c "import sys,yaml; list(yaml.safe_load_all(sys.stdin))"
 
@@ -304,7 +303,6 @@ jobs:
         run: |
           helm template t . \
             --set qdrant.host=qdrant \
-            --set nats.url=nats://nats:4222 \
             --set gateway.senderAssertion.secretName=sa \
             --set identityLink.gatewayUrl=http://integration-gateway:8080 \
             --set identityLink.tokenSecretName=ig-token \

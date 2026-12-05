@@ -40,10 +40,6 @@ import (
 type AgentRunReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
-	// NatsConfig holds the NATS connection settings injected into every agent
-	// Job so the @aktis/agent-runtime SDK can connect on startup.
-	// Set from the controller manager's own env at startup (cmd/main.go).
-	NatsConfig AgentNatsConfig
 	// Retention is how long a terminal AgentRun (and the Secret it owns) is
 	// kept before reclamation. Zero means DefaultAgentRunRetention -- there is
 	// deliberately no "keep forever" setting, since that is the behaviour that
@@ -53,16 +49,6 @@ type AgentRunReconciler struct {
 	// Evicted, ...) -- see failedRunMessage. Uncached (mgr.GetAPIReader()) on
 	// purpose; nil falls back to the Job's own conditions.
 	PodReader client.Reader
-}
-
-// AgentNatsConfig is the NATS connection config injected into every agent Job.
-// Values come from the controller's OWN environment, not from the AgentRun CR.
-type AgentNatsConfig struct {
-	// NatsURL is the NATS server URL (AGENT_NATS_URL env on the controller pod).
-	NatsURL string
-	// SubjectPrefix is the NATS subject prefix (AGENT_NATS_SUBJECT_PREFIX env,
-	// default "agent").
-	SubjectPrefix string
 }
 
 // +kubebuilder:rbac:groups=core.aktis.ai,resources=agentruns,verbs=get;list;watch;create;update;patch;delete
@@ -179,7 +165,7 @@ func (r *AgentRunReconciler) createJob(ctx context.Context, run *toolv1alpha1.Ag
 		args: nil,
 		// The run's own read-only gate and params go last, so they win over
 		// anything the Agent template sets under the same names.
-		staticEnv:      slices.Concat(agent.Spec.Env, r.agentRuntimeEnv(run.Name, run.Spec.Goal), agentEventEnv(run.Name, run.Spec)),
+		staticEnv:      slices.Concat(agent.Spec.Env, agentRuntimeEnv(run.Name, run.Spec.Goal), agentEventEnv(run.Name, run.Spec)),
 		secretEnv:      mergeSecretEnv(agent.Spec.SecretEnv, run.Spec.SecretEnv),
 		resources:      agent.Spec.Resources,
 		initContainers: agent.Spec.InitContainers,
@@ -188,7 +174,7 @@ func (r *AgentRunReconciler) createJob(ctx context.Context, run *toolv1alpha1.Ag
 		timeoutSeconds: run.Spec.TimeoutSeconds,
 	})
 	if err != nil {
-		return r.markFailed(ctx, run, "InvalidAgentRun", err.Error())
+		return r.markFailed(ctx, run, invalidRunReason(err, "InvalidAgentRun"), err.Error())
 	}
 
 	if err := controllerutil.SetControllerReference(run, job, r.Scheme); err != nil {
@@ -292,21 +278,13 @@ func (r *AgentRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 // agentRuntimeEnv returns the env vars the @aktis/agent-runtime SDK
-// needs to boot: the run's own identity (AGENT_RUN_ID, AGENT_GOAL) and the
-// NATS connection details (AGENT_NATS_URL, AGENT_NATS_SUBJECT_PREFIX).
-func (r *AgentRunReconciler) agentRuntimeEnv(runName, goal string) []toolv1alpha1.EnvVar {
-	prefix := r.NatsConfig.SubjectPrefix
-	if prefix == "" {
-		prefix = "agent"
-	}
-	natsURL := r.NatsConfig.NatsURL
-	if natsURL == "" {
-		natsURL = "nats://nats:4222"
-	}
+// needs to boot beyond the callback: the run's own identity (AGENT_RUN_ID,
+// AGENT_GOAL). The agent talks to its workflow over HTTP through
+// RECIPE_CALLBACK_URL and RECIPE_CALLBACK_SECRET (docs/adr/0064), which
+// buildRunJob injects from the run's callback exactly as it does for a ToolRun.
+func agentRuntimeEnv(runName, goal string) []toolv1alpha1.EnvVar {
 	return []toolv1alpha1.EnvVar{
 		{Name: "AGENT_RUN_ID", Value: runName},
 		{Name: "AGENT_GOAL", Value: goal},
-		{Name: "AGENT_NATS_URL", Value: natsURL},
-		{Name: "AGENT_NATS_SUBJECT_PREFIX", Value: prefix},
 	}
 }

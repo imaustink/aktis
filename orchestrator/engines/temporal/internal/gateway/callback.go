@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.temporal.io/api/serviceerror"
@@ -23,17 +24,42 @@ type WorkflowSignaler interface {
 	SignalWorkflow(ctx context.Context, workflowID, runID, signalName string, arg any) error
 }
 
-// CallbackServer translates tool-Job HMAC callbacks into workflow signals.
-// It listens on its own port so operators can keep it cluster-internal while
-// exposing the chat facade more broadly (Aktis ADR 0006's
-// two-listener split, preserved).
+// CallbackServer translates tool-Job HMAC callbacks into workflow signals,
+// and carries the pod-agent channel (agentchannel.go). It listens on its own
+// port so operators can keep it cluster-internal while exposing the chat
+// facade more broadly (Aktis ADR 0006's two-listener split, preserved).
 type CallbackServer struct {
 	signaler WorkflowSignaler
 	secret   string
+
+	// downs answers the agent channel's down poll; nil when the signaler
+	// cannot query workflows (then the poll answers 501).
+	downs            DownQuerier
+	downWait         time.Duration
+	downPollInterval time.Duration
 }
 
+// NewCallbackServer serves callbacks signed with secret. When signaler can
+// also query workflows (a client.Client can), the agent channel's down poll
+// is served too.
 func NewCallbackServer(signaler WorkflowSignaler, secret string) *CallbackServer {
-	return &CallbackServer{signaler: signaler, secret: secret}
+	s := &CallbackServer{
+		signaler:         signaler,
+		secret:           secret,
+		downWait:         defaultDownWait,
+		downPollInterval: defaultDownPollInterval,
+	}
+	if q, ok := signaler.(DownQuerier); ok {
+		s.downs = q
+	}
+	return s
+}
+
+// WithDownTiming overrides how long a down poll is held and how often it
+// re-queries (tests).
+func (s *CallbackServer) WithDownTiming(wait, interval time.Duration) *CallbackServer {
+	s.downWait, s.downPollInterval = wait, interval
+	return s
 }
 
 func (s *CallbackServer) Handler() http.Handler {
@@ -41,6 +67,8 @@ func (s *CallbackServer) Handler() http.Handler {
 	router.Use(gin.Recovery())
 	router.GET("/healthz", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
 	router.POST("/callback/:workflowID/:jobID", s.handleCallback)
+	router.POST("/callback/:workflowID/:jobID/up", s.handleAgentUp)
+	router.POST("/callback/:workflowID/:jobID/down", s.handleAgentDown)
 	return router
 }
 
