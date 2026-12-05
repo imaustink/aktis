@@ -51,7 +51,7 @@ orchestrator/charts/aktis/
   and `<commit sha>` (pinned) — so set e.g. `image.repository:
   ghcr.io/imaustink/agent-controller/agent-orchestrator`, or `image:
   ghcr.io/imaustink/agent-controller/recipe-scraper:latest` for
-  `community-components` (which is what `values-production.yaml` does).
+  `community-components` (which is what production does).
 
 ## Fetching dependencies
 
@@ -74,11 +74,10 @@ helm dependency update orchestrator/charts/aktis                             # o
 
 ## Production
 
-The homelab runs this chart through Argo CD, not `helm install`
-(imaustink/homelab, `kubernetes/argocd/apps/aktis.yaml`): it renders the chart
-at this repo's `production` branch with `values-production.yaml`, as release
-`agent-controller` in namespace `aktis`, with the platform images tagged
-`:<that commit>`. `.github/workflows/release.yml` moves `production` once
+The homelab runs this chart through Argo CD, not `helm install`, as
+[balsa](https://github.com/imaustink/balsa/tree/main/components/aktis)'s `aktis` component: it renders the chart at this repo's
+`production` branch with the homelab's `balsa/aktis-platform/values.yaml` (imaustink/homelab), as release `agent-controller` in
+namespace `aktis`, with the platform images tagged `:<that commit>`. `.github/workflows/release.yml` moves `production` once
 every platform image has that tag (`scripts/release-tag-images.sh`). The
 core-controller CRDs come from `orchestrator/controllers/core-controller/
 config/crd/bases` (Argo CD app `aktis-crds`), not this chart's `crds/`.
@@ -92,16 +91,6 @@ helm install agent-controller orchestrator/charts/aktis -n controller-agent --cr
 
 Then install the catalog on top: see
 [orchestrator/charts/community-components/README.md](../community-components/README.md).
-
-### Installing the published chart
-
-This chart is also published as an OCI artifact to GHCR on every merge to
-`main` that touches `orchestrator/charts/**`:
-
-```bash
-helm install agent-controller oci://ghcr.io/imaustink/charts/aktis \
-  --version 0.1.0 -n controller-agent --create-namespace -f my-values.yaml
-```
 
 For the local workflow (start a local cluster, build images into it, apply
 CRDs, then this install/upgrade), use

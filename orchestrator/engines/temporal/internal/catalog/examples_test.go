@@ -18,7 +18,7 @@ import (
 // The example EventTriggers (examples/event-triggers) compile, and the
 // software factory's routing (docs/adr/0052, docs/adr/0055) sends every run
 // completion to exactly the step it should. The production copies in
-// orchestrator/charts/aktis/values-production.yaml mirror these.
+// the homelab's balsa/aktis-platform/values.yaml mirror these.
 //
 // Ported from @aktis/event-triggers' examples.test.ts: this is the one CEL
 // evaluator (docs/adr/0056), so this is where the routing is proven.

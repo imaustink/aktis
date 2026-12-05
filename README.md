@@ -251,17 +251,10 @@ helm install agent-controller orchestrator/charts/aktis -n controller-agent --cr
 helm install community-components orchestrator/charts/community-components -n controller-agent
 ```
 
-Both charts are also published as OCI artifacts to GitHub Container Registry
-on every merge to `main` that touches `orchestrator/charts/**` (see
-[.github/workflows/release.yml](.github/workflows/release.yml)),
-so you can install without cloning the repo:
-
-```bash
-helm install agent-controller oci://ghcr.io/imaustink/charts/aktis --version 0.1.0 \
-  -n controller-agent --create-namespace
-helm install community-components oci://ghcr.io/imaustink/charts/community-components --version 0.1.0 \
-  -n controller-agent
-```
+With Argo CD, [balsa](https://github.com/imaustink/balsa/tree/main/components/aktis)'s `aktis` component deploys both charts
+(and the core-controller CRDs) from this repo's `production` branch, with the
+platform images at the deployed commit. That is how production runs. The
+charts aren't published to a Helm registry: install them from git.
 
 ### Container images
 
@@ -271,7 +264,7 @@ Every image is published publicly to GitHub Container Registry by
 `latest` (tracks `main`) and with the full commit SHA (immutable, for pinning),
 e.g. `docker pull ghcr.io/imaustink/agent-controller/agent-orchestrator:latest`.
 The chart defaults are bare `<name>:latest`, so point `image` values at these
-paths (as `values-production.yaml` does).
+paths (balsa's `aktis` component sets the tags to the deployed commit).
 
 | Image | Built from |
 | ----- | ---------- |
