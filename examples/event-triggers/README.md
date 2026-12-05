@@ -12,7 +12,7 @@ kubectl apply -n controller-agent -k examples/event-triggers   # all of them
 ```
 
 To ship them with a Helm release instead, paste them into the aktis
-chart's `extraManifests`, which is how `orchestrator/charts/aktis/values-production.yaml`
+chart's `extraManifests`, which is how the homelab's `balsa/aktis-platform/values.yaml` (imaustink/homelab)
 installs production's GitHub triggers. `extraManifests` runs each entry through
 `tpl`, so escape every `{{placeholder}}` as ``{{`{{placeholder}}`}}``.
 

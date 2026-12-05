@@ -64,7 +64,7 @@ at all. They compose freely:
   read-only posture isn't worth maintaining a list for -- e.g. a homelab the
   operator is fine with an agent breaking, not infrastructure that matters.
   Choosing this is a real, per-deployment risk decision; see
-  `orchestrator/charts/community-components/values-production.yaml`'s `sshTool` block for
+  the homelab's `balsa/aktis-catalog/values.yaml` (imaustink/homelab)'s `sshTool` block for
   how it's documented there.
 
 **The plain-argument charset check always applies, in every mode,

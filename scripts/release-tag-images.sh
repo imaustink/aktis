@@ -24,7 +24,7 @@ PREFIX="${IMAGE_PREFIX:-imaustink/agent-controller}"
 MAX="${MAX_ANCESTORS:-1000}"
 
 # The images the aktis chart's production values run (the Deployments in
-# orchestrator/charts/aktis/values-production.yaml). Keep in sync with the
+# the homelab's balsa/aktis-platform/values.yaml). Keep in sync with the
 # homelab Application's image parameters.
 IMAGES=(
   agent-orchestrator

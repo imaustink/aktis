@@ -19,7 +19,7 @@
 #
 # NOT a deployable values file: it turns on an e2e-only test double
 # (stubAgent) and enables components that conflict in intent (both SWE agents at
-# once). Production is orchestrator/charts/community-components/values-production.yaml.
+# once). Production's values are in the homelab's balsa/aktis-catalog/values.yaml.
 
 enabled: true
 

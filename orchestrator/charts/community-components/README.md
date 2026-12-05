@@ -24,16 +24,6 @@ Upgrade the same way with `helm upgrade`. Because every resource here is a
 normal (non-hook) Helm-managed template, `helm uninstall community-components`
 cleanly removes all the `Tool`/`Skill`/`Agent` CRs it created.
 
-### Installing the published chart
-
-This chart is also published as an OCI artifact to GHCR on every merge to
-`main` that touches `orchestrator/charts/**`:
-
-```bash
-helm install community-components oci://ghcr.io/imaustink/charts/community-components \
-  --version 0.1.0 -n controller-agent
-```
-
 ## Contents
 
 | Values key | Kind | What it is | Default |

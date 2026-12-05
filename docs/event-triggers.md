@@ -506,7 +506,7 @@ recorded.
 
 Shipped as `examples/event-triggers/` (`eventsource-runs.yaml`,
 `eventtrigger-factory-*.yaml`) and enabled for homelab in
-`orchestrator/charts/aktis/values-production.yaml`. All are repo-agnostic.
+the homelab's `balsa/aktis-platform/values.yaml` (imaustink/homelab). All are repo-agnostic.
 
 | Trigger | Matches | Target | Reply |
 | --- | --- | --- | --- |
