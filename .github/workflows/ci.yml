@@ -7,8 +7,7 @@ name: CI
 # opaque red X, and so the jobs run in parallel. All jobs run on
 # GitHub-hosted `ubuntu-latest` runners, because a PR (fork PRs included) is
 # untrusted content. Nothing in this repo's CI reaches the cluster: production
-# is deployed by the homelab's Argo CD from the `production` branch that
-# release.yml moves.
+# is deployed by the homelab's Argo CD from the charts release.yml publishes.
 
 on:
   pull_request:

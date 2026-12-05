@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Give every platform image an immutable :<commit> tag for COMMIT, so the
-# homelab's Argo CD Application can run all of them at that commit
-# (image tag = $ARGOCD_APP_REVISION). Used by release.yml's `release` job.
+# chart release.yml publishes next can pin all of them to that commit.
+# Used by release.yml's `release` job.
 #
 #   scripts/release-tag-images.sh COMMIT
 #
@@ -23,9 +23,8 @@ REGISTRY="${REGISTRY:-ghcr.io}"
 PREFIX="${IMAGE_PREFIX:-imaustink/agent-controller}"
 MAX="${MAX_ANCESTORS:-1000}"
 
-# The images the aktis chart's production values run (the Deployments in
-# orchestrator/charts/aktis/values-production.yaml). Keep in sync with the
-# homelab Application's image parameters.
+# The platform images the aktis chart runs. Keep in sync with the tags
+# release.yml's publish-charts job pins in the chart's values.
 IMAGES=(
   agent-orchestrator
   core-controller
