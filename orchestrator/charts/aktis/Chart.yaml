@@ -9,8 +9,11 @@ description: >-
   one release. Install the community-components chart afterward to populate
   the catalog with Tool/Skill/Agent CRs.
 type: application
-# Bump the chart version for any RBAC- or template-affecting change so the pin in
-# gitops changes too. 0.5.1/0.5.2 forced a NEW immutable OCI chart tag so Argo
+# Only major.minor here matters: release.yml's publish-charts publishes every
+# release as the next unused patch in this series (GHCR is the record, nothing
+# is committed back). Raise the minor (x.Y.0) in a PR for a breaking change.
+# History, from when the version was bumped by hand:
+# 0.5.1/0.5.2 forced a NEW immutable OCI chart tag so Argo
 # detects a real revision and re-renders: the connection-broker subchart and the
 # core-controller ClusterRole RBAC (cronjobs + connections/corpora/knowledgebases)
 # shipped in 0.5.0, but 0.5.0 was republished mutably under the same tag, so Argo

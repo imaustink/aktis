@@ -426,12 +426,13 @@ jobs:
     # matching set of images. Its CRDs ship in the core-controller subchart's
     # crds/. balsa's `aktis` component installs these charts with Argo CD.
     #
-    # OCI chart tags are MUTABLE: pushing the same Chart.yaml `version` again
-    # overwrites that tag, and Argo (pinned to it) then caches the first render
-    # and never re-applies later template changes -- the stale-ClusterRole
-    # crashloop from PR #257. To make a reused tag impossible, this job bumps
-    # each chart's patch version on main, commits it back (the version stays the
-    # source of truth, in git, as clean sequential semver), and publishes THAT.
+    # OCI chart tags are MUTABLE: pushing the same version again overwrites
+    # that tag, and Argo (pinned to it) then caches the first render and never
+    # re-applies later template changes -- the stale-ClusterRole crashloop from
+    # PR #257. So each publish takes a version no one has used: the next patch
+    # after the highest already on GHCR in Chart.yaml's major.minor. Nothing is
+    # committed back (main only changes through PRs); Chart.yaml's `version`
+    # sets the series, and a PR raising its minor or major starts a new one.
     #
     # Install with:
     #   helm install agent-controller oci://ghcr.io/imaustink/charts/aktis --version <version>
@@ -445,42 +446,48 @@ jobs:
       always() &&
       github.repository == 'imaustink/aktis' &&
       needs.release.result == 'success'
-    # contents: write to push the version bump back to main; packages: write to
-    # push the chart to GHCR (this job's override replaces the workflow default).
+    # packages: write to push the charts to GHCR (this job's override replaces
+    # the workflow default).
     permissions:
-      contents: write
+      contents: read
       packages: write
-    # Serialize so two runs can't read the same version and both bump to it,
-    # and so releases publish in order. Queue rather than cancel.
+    # Serialize so two runs can't pick the same version, and so releases
+    # publish in order. Queue rather than cancel.
     concurrency:
       group: chart-release
       cancel-in-progress: false
     steps:
       # The released commit (github.sha), not main's tip: the charts must match
-      # the images `release` tagged. Full history to reach main for the bump.
+      # the images `release` tagged.
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Bump chart patch versions
-        # The next version comes from main's Chart.yaml (it may have moved past
-        # this commit). Written into this checkout to package, and into a
-        # worktree of main to commit after packaging succeeds.
+      - name: Pick the chart versions
+        # Per chart: Chart.yaml's major.minor; the patch is one past the
+        # highest published in that series, or Chart.yaml's own patch if that
+        # is higher (a new series starts at what the PR set). Written into this
+        # checkout only, with appVersion = this commit.
         run: |
           set -euo pipefail
-          git fetch origin main
-          git worktree add /tmp/main origin/main
-          for chart in orchestrator/charts/aktis orchestrator/charts/community-components; do
-            f="$chart/Chart.yaml"
-            base=$(awk '/^version:/{print $2; exit}' "/tmp/main/$f")
+          for chart in aktis community-components; do
+            f="orchestrator/charts/$chart/Chart.yaml"
+            base=$(awk '/^version:/{print $2; exit}' "$f")
+            [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$f version '$base' is not X.Y.Z"; exit 1; }
             major=${base%%.*}; rest=${base#*.}; minor=${rest%%.*}; patch=${rest#*.}
-            case "$patch" in
-              *[!0-9]* | "") echo "::error::$f version '$base' is not X.Y.Z"; exit 1 ;;
-            esac
-            new="${major}.${minor}.$((patch + 1))"
-            sed -i "s/^version:.*/version: ${new}/" "$f" "/tmp/main/$f"
+            repo="imaustink/charts/$chart"
+            token=$(curl -fsS --retry 5 --retry-all-errors "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r .token)
+            tags=$(curl -fsS --retry 5 --retry-all-errors -H "Authorization: Bearer ${token}" \
+              "https://ghcr.io/v2/${repo}/tags/list?n=10000" | jq -r '.tags[]?')
+            top=$(printf '%s\n' "$tags" | grep -E "^${major}\.${minor}\.[0-9]+$" | cut -d. -f3 | sort -n | tail -1 || true)
+            if [ -n "$top" ] && [ "$((top + 1))" -gt "$patch" ]; then
+              patch=$((top + 1))
+            fi
+            new="${major}.${minor}.${patch}"
+            if printf '%s\n' "$tags" | grep -qxF "$new"; then
+              echo "::error::$chart $new is already published"; exit 1
+            fi
+            sed -i "s/^version:.*/version: ${new}/" "$f"
             sed -i "s/^appVersion:.*/appVersion: \"${GITHUB_SHA}\"/" "$f"
-            echo "${chart#orchestrator/charts/}: ${base} -> ${new}"
+            echo "$chart: ${new} (Chart.yaml ${base}, highest published ${major}.${minor}.${top:-none})"
           done
 
       - name: Pin the platform images to this commit
@@ -546,29 +553,10 @@ jobs:
           fetch orchestrator/charts/aktis
 
       - name: Package charts
-        # Done before the git push so a chart that fails to build aborts the
-        # job without having committed a version to main.
         run: |
           mkdir -p /tmp/charts
           helm package orchestrator/charts/aktis -d /tmp/charts
           helm package orchestrator/charts/community-components -d /tmp/charts
-
-      - name: Commit the version bump back to main
-        # git BEFORE the OCI push: the version is claimed in git first, so a
-        # push that loses a race fails the job before any tag is written — a
-        # reused/overwritten OCI tag (the bug this prevents) is impossible. A
-        # failure AFTER this leaves an unpublished version (a harmless gap in the
-        # sequence), never an overwrite. Only the two `version:` lines change.
-        #
-        # [skip ci] so this commit does not re-trigger this workflow and loop.
-        working-directory: /tmp/main
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add orchestrator/charts/aktis/Chart.yaml orchestrator/charts/community-components/Chart.yaml
-          git commit -m "chore(release): bump chart versions [skip ci]"
-          git push origin HEAD:main
 
       - name: Push charts to GHCR
         run: |
