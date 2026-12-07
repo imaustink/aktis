@@ -197,7 +197,7 @@ func checkScope(corpus *corev1alpha1.Corpus, connection *corev1alpha1.Connection
 				return reasonScopeMismatch, "a wildcard gdrive Corpus requires the Connection to cap it with allowedScopes.folderIDs"
 			}
 			return "", ""
-		case "confluence", "slack", "jazzhr":
+		case "confluence", "slack", "jazzhr", "fastmail":
 			return "", ""
 		default:
 			return "UnknownProvider", fmt.Sprintf("connection %s has provider %q, which no driver implements",
@@ -238,6 +238,14 @@ func checkScope(corpus *corev1alpha1.Corpus, connection *corev1alpha1.Connection
 		}
 		if unit == "" {
 			return reasonScopeMismatch, "a jazzhr Corpus must set scope.jobID or scope.all"
+		}
+	case "fastmail":
+		unit = scope.Mailbox
+		if connection.Spec.AllowedScopes != nil {
+			allowed = connection.Spec.AllowedScopes.Mailboxes
+		}
+		if unit == "" {
+			return reasonScopeMismatch, "a fastmail Corpus must set scope.mailbox or scope.all"
 		}
 	default:
 		return "UnknownProvider", fmt.Sprintf("connection %s has provider %q, which no driver implements",

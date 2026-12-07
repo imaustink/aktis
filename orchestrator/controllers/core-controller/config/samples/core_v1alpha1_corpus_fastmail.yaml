@@ -1,0 +1,46 @@
+# One Fastmail mailbox as a Corpus (ADR 0043), drawn through the Fastmail
+# Connection that holds the account's API token.
+#
+# For every mailbox the Connection permits (never Junk or Trash), replace the
+# scope with the wildcard:
+#
+#   scope:
+#     all: true
+#
+# Each mailbox indexes its most recent emails, up to connection-broker's
+# fastmail.maxEmails (2000 by default); older mail drops out on the next full
+# pass.
+apiVersion: core.aktis.ai/v1alpha1
+kind: Corpus
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: ana-inbox
+spec:
+  connectionRef: ana-fastmail
+
+  displayName: "Ana's inbox"
+  description: >-
+    Email Ana has received: client threads, meeting notes and decisions, for
+    answering "what did we agree with X" and "when did Y last write".
+
+  allowedRoles:
+    - reader
+
+  # Private to the mailbox's owner (ADR 0060). Without this, anyone with the
+  # reader role could search Ana's mail through the knowledge base.
+  allowedPrincipals:
+    - openwebui:ana-user-id
+
+  # The security boundary: one mailbox, preferably by ROLE (inbox, sent,
+  # archive), which survives renames. A JMAP mailbox id or a full name path
+  # ("Clients/Globex") also work.
+  scope:
+    mailbox: inbox
+
+  sync:
+    # No webhook: JMAP push is not wired up, so the corpus reconciles on a
+    # schedule. Email content is immutable, so a pass only embeds new mail.
+    mode: poll
+    reconcileInterval: 1h

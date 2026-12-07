@@ -54,6 +54,14 @@ type CorpusScope struct {
 	// +kubebuilder:validation:MinLength=1
 	JobID string `json:"jobID,omitempty"`
 
+	// mailbox is a Fastmail mailbox: its role ("inbox", "sent", "archive"),
+	// its JMAP mailbox id, or its full name path ("Clients/Globex"). A role is
+	// preferred, being stable across renames.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	Mailbox string `json:"mailbox,omitempty"`
+
 	// all is the wildcard: every unit this Corpus's Connection permits — every
 	// space, channel, folder or job — rather than one named unit. It exists so a
 	// single Corpus can cover a whole account without an operator enumerating and
@@ -164,7 +172,7 @@ type CorpusAPI struct {
 // Weaker than ADR 0038's admission check, and deliberately so: the alternative
 // is copying `provider` onto every Corpus purely to satisfy a validator, which
 // reintroduces the duplication ADR 0043 exists to remove.
-// +kubebuilder:validation:XValidation:rule="[has(self.scope.space), has(self.scope.channel), has(self.scope.folderID), has(self.scope.jobID), (has(self.scope.all) && self.scope.all)].filter(x, x).size() == 1",message="a Corpus must be scoped to exactly one of: a space, a channel, a folderID, a jobID, or all (the wildcard)"
+// +kubebuilder:validation:XValidation:rule="[has(self.scope.space), has(self.scope.channel), has(self.scope.folderID), has(self.scope.jobID), has(self.scope.mailbox), (has(self.scope.all) && self.scope.all)].filter(x, x).size() == 1",message="a Corpus must be scoped to exactly one of: a space, a channel, a folderID, a jobID, a mailbox, or all (the wildcard)"
 // +kubebuilder:validation:XValidation:rule="!has(self.sync) || self.sync.mode == 'none' || has(self.sync.reconcileInterval)",message="sync.reconcileInterval is required unless sync.mode is none: webhooks are lossy and the reconcile pass is the source of truth"
 type CorpusSpec struct {
 	// connectionRef names the Connection (same namespace) this Corpus draws

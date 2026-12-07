@@ -10,6 +10,7 @@ package drivers
 import (
 	"github.com/aktisai/orchestrator/engines/temporal/internal/broker/driver"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/broker/drivers/confluence"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/broker/drivers/fastmail"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/broker/drivers/gdrive"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/broker/drivers/jazzhr"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/broker/drivers/slack"
@@ -24,5 +25,6 @@ func Factories() map[string]driver.Factory {
 		"slack":      slack.Factory,
 		"gdrive":     gdrive.Factory,
 		"jazzhr":     jazzhr.Factory,
+		"fastmail":   fastmail.Factory,
 	}
 }

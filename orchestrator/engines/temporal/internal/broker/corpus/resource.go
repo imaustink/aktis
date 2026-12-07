@@ -36,6 +36,7 @@ type Resource struct {
 			Channel  string `json:"channel,omitempty"`
 			FolderID string `json:"folderID,omitempty"`
 			JobID    string `json:"jobID,omitempty"`
+			Mailbox  string `json:"mailbox,omitempty"`
 			All      bool   `json:"all,omitempty"`
 		} `json:"scope"`
 		Sync *struct {
@@ -72,6 +73,7 @@ type Connection struct {
 			Channels  []string `json:"channels"`
 			FolderIDs []string `json:"folderIDs"`
 			JobIDs    []string `json:"jobIDs"`
+			Mailboxes []string `json:"mailboxes"`
 		} `json:"allowedScopes,omitempty"`
 		AutoJoin  bool `json:"autoJoin,omitempty"`
 		SecretEnv []struct {
@@ -163,7 +165,7 @@ func (b Binder) Bind(ctx context.Context, corpus *Resource, conn *Connection, re
 	}
 
 	s := corpus.Spec.Scope
-	scope := driver.Scope{Space: s.Space, Channel: s.Channel, FolderID: s.FolderID, JobID: s.JobID, All: s.All}
+	scope := driver.Scope{Space: s.Space, Channel: s.Channel, FolderID: s.FolderID, JobID: s.JobID, Mailbox: s.Mailbox, All: s.All}
 	if s.All {
 		// A wildcard carries its bound to the driver: the Connection's
 		// allowlist for this provider, or nil when it set none (enumerate
@@ -223,6 +225,8 @@ func assertWithinConnectionScopes(name string, scope driver.Scope, conn *Connect
 		unit, allowed = scope.Channel, caps.Channels
 	case scope.FolderID != "":
 		unit, allowed = scope.FolderID, caps.FolderIDs
+	case scope.Mailbox != "":
+		unit, allowed = scope.Mailbox, caps.Mailboxes
 	default:
 		unit, allowed = scope.JobID, caps.JobIDs
 	}
@@ -253,6 +257,8 @@ func allowedUnitsFor(conn *Connection) []string {
 		return caps.FolderIDs
 	case "jazzhr":
 		return caps.JobIDs
+	case "fastmail":
+		return caps.Mailboxes
 	default:
 		return nil
 	}

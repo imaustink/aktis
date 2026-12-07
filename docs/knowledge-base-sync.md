@@ -101,6 +101,19 @@ Connections share one bot token.
 | Confluence | Atlassian API token |
 | Slack | bot token with channel history + events scopes |
 | Drive | service-account JSON, folder shared to it |
+| Fastmail | the mailbox owner's Fastmail API token (JMAP mail read) |
+
+**Fastmail** is different in kind: a mailbox belongs to one person, so its
+Corpus should be private to them (`allowedPrincipals`, ADR 0060). Per-user reads
+use the caller's Fastmail OAuth link (integration-gateway
+`identityLink.fastmailClientId`; a public client, so the gateway uses PKCE and
+needs no secret). Each email is re-checked as that user before it is cited: their
+JMAP session must reach the account and the email must still exist there.
+A Corpus is scoped to one mailbox (`scope.mailbox`: a role such as `inbox`, a
+JMAP id, or a name path) or `scope.all` (every mailbox except Junk and Trash).
+Each mailbox indexes its most recent `connection-broker` `fastmail.maxEmails`
+emails (2000 by default). There is no webhook, so it syncs on its poll interval.
+See the `core_v1alpha1_*_fastmail.yaml` samples.
 
 Per-user delegation is deferred. A scheduled reconcile has no calling user, so
 syncs stay on a service credential regardless of what the interactive path

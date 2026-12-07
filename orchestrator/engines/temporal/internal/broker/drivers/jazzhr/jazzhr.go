@@ -177,7 +177,7 @@ var jobIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // ValidateScope implements driver.Driver.
 func (d *Driver) ValidateScope(scope driver.Scope) error {
-	if scope.Space != "" || scope.Channel != "" || scope.FolderID != "" {
+	if scope.Space != "" || scope.Channel != "" || scope.FolderID != "" || scope.Mailbox != "" {
 		return errors.New("a jazzhr corpus must be scoped to scope.jobID or scope.all, nothing else")
 	}
 	named := scope.JobID != ""

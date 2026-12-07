@@ -195,7 +195,7 @@ var spaceKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
 // ValidateScope implements driver.Driver.
 func (d *Driver) ValidateScope(scope driver.Scope) error {
-	if scope.Channel != "" || scope.FolderID != "" || scope.JobID != "" {
+	if scope.Channel != "" || scope.FolderID != "" || scope.JobID != "" || scope.Mailbox != "" {
 		return errors.New("a confluence connection must set scope.space (or scope.all) and nothing else")
 	}
 	named := scope.Space != ""

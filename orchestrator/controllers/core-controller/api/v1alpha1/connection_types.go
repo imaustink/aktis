@@ -83,6 +83,13 @@ type ConnectionAllowedScopes struct {
 	// can see.
 	// +optional
 	JobIDs []string `json:"jobIDs,omitempty"`
+
+	// mailboxes are Fastmail mailboxes, each named the way a Corpus's
+	// scope.mailbox names one (a role, a JMAP id or a name path). A wildcard
+	// fastmail Corpus with this set reaches exactly these mailboxes; without
+	// it, every mailbox but Junk and Trash.
+	// +optional
+	Mailboxes []string `json:"mailboxes,omitempty"`
 }
 
 // ConnectionSpec is an authenticated route to one external system (ADR 0043).
@@ -97,7 +104,7 @@ type ConnectionSpec struct {
 	// call this system. Adding a provider is an implementation of the driver
 	// interface, not a new CRD.
 	// +required
-	// +kubebuilder:validation:Enum=confluence;slack;gdrive;jazzhr
+	// +kubebuilder:validation:Enum=confluence;slack;gdrive;jazzhr;fastmail
 	Provider string `json:"provider"`
 
 	// displayName names the system for operators (e.g. "Bitovi Slack").

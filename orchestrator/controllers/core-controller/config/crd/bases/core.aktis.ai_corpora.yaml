@@ -163,6 +163,14 @@ spec:
                       to one opening.
                     minLength: 1
                     type: string
+                  mailbox:
+                    description: |-
+                      mailbox is a Fastmail mailbox: its role ("inbox", "sent", "archive"),
+                      its JMAP mailbox id, or its full name path ("Clients/Globex"). A role is
+                      preferred, being stable across renames.
+                    maxLength: 512
+                    minLength: 1
+                    type: string
                   space:
                     description: space is a Confluence space key (e.g. "GLOBEX").
                     minLength: 1
@@ -211,10 +219,10 @@ spec:
             type: object
             x-kubernetes-validations:
             - message: 'a Corpus must be scoped to exactly one of: a space, a channel,
-                a folderID, a jobID, or all (the wildcard)'
+                a folderID, a jobID, a mailbox, or all (the wildcard)'
               rule: '[has(self.scope.space), has(self.scope.channel), has(self.scope.folderID),
-                has(self.scope.jobID), (has(self.scope.all) && self.scope.all)].filter(x,
-                x).size() == 1'
+                has(self.scope.jobID), has(self.scope.mailbox), (has(self.scope.all)
+                && self.scope.all)].filter(x, x).size() == 1'
             - message: 'sync.reconcileInterval is required unless sync.mode is none:
                 webhooks are lossy and the reconcile pass is the source of truth'
               rule: '!has(self.sync) || self.sync.mode == ''none'' || has(self.sync.reconcileInterval)'

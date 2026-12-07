@@ -1,0 +1,45 @@
+# One person's Fastmail account as ONE Connection (ADR 0043), over JMAP.
+#
+# A mailbox belongs to a person, so the Corpora drawn from this Connection
+# should be private to its owner (allowedPrincipals, ADR 0060); see the Corpus
+# sample.
+apiVersion: core.aktis.ai/v1alpha1
+kind: Connection
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: ana-fastmail
+spec:
+  provider: fastmail
+
+  # Optional: the web app citations link into. Defaults to
+  # https://app.fastmail.com. The JMAP API origin is a deployment setting
+  # (connection-broker apiOrigins.fastmail), not a per-Connection one.
+  # site:
+  #   baseURL: https://app.fastmail.com
+
+  # The INGESTION credential: a Fastmail API token for this account
+  # (Settings > Privacy & Security > API tokens), with mail read access. It
+  # reads mail on the sync schedule, when no user is present.
+  secretEnv:
+    - name: SERVICE_TOKEN
+      secretRef:
+        name: ana-fastmail
+        key: apiToken
+
+  # Optional cap. With it set, a WILDCARD Corpus (scope.all) reaches exactly
+  # these mailboxes; without it, every mailbox except Junk and Trash. A NAMED
+  # mailbox Corpus outside this list is rejected. Entries name a mailbox the
+  # way scope.mailbox does: a role, a JMAP id, or a name path.
+  allowedScopes:
+    mailboxes:
+      - inbox
+      - Clients/Globex
+
+  # Per-user reads go through the asking user's own Fastmail OAuth link
+  # (integration-gateway identityLink.fastmailClientId). Each retrieved email
+  # is re-checked as that user: their session must reach this account and the
+  # email must still exist there, or it is withheld.
+  identityProviders:
+    - fastmail
