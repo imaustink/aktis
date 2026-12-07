@@ -102,6 +102,11 @@ type OAuthProviderConfig struct {
 	// checking it, a failed exchange reads as an empty token rather than an
 	// error.
 	ResultOkInBody bool
+	// PKCE sends an S256 code challenge on the authorize URL and the matching
+	// verifier on the code exchange (RFC 7636). Fastmail needs it: it
+	// registers PUBLIC clients, which have no client secret, so PKCE is what
+	// binds the code to the gateway that asked for it.
+	PKCE bool
 	// TokensDoNotExpire: a missing expires_in means "never" rather than
 	// "already expired". True for default Slack user tokens (token rotation
 	// is opt-in and out of scope here).
@@ -276,9 +281,70 @@ func slackConfig(getenv func(string) string) *OAuthProviderConfig {
 	}
 }
 
+// fastmailConfig is Fastmail, for per-user mailbox reads and for sending mail
+// as the user (JMAP, RFC 8620/8621; https://www.fastmail.com/dev/).
+//
+// Fastmail differs from the providers above in three ways, each a config flag
+// rather than a fork:
+//
+//   - it registers PUBLIC clients: there is no client secret, so the code is
+//     bound to this gateway by PKCE (S256) instead. FASTMAIL_CLIENT_SECRET is
+//     honoured if Fastmail ever issues one, but it is not required;
+//   - one endpoint, /oauth/refresh, serves both the code exchange and the
+//     refresh, with standard form encoding;
+//   - it ROTATES refresh tokens, and reusing a spent one revokes the whole
+//     authorization, so the new token must be persisted, as for Atlassian.
+//
+// There is no user-info endpoint. The JMAP session object's `username` (the
+// account's login address) is the closest thing, and the account id is read
+// from it.
+//
+// The default scopes cover what the knowledge base and the send tool need:
+// jmap:core (the session object, required with any other JMAP scope),
+// jmap:mail (read and search mail) and jmap:submission (identities and
+// sending). A deployment that only wants the knowledge base drops
+// jmap:submission through FASTMAIL_SCOPES; jmap:core is always kept.
+//
+// Registering a client with an https redirect URI is not self-serve: it is
+// requested from Fastmail (partnerships@fastmailteam.com), quoting the
+// redirect URI this gateway logs at startup.
+func fastmailConfig(getenv func(string) string) *OAuthProviderConfig {
+	clientID := getenv("FASTMAIL_CLIENT_ID")
+	if clientID == "" {
+		return nil
+	}
+	scopes := splitScopes(envOr(getenv, "FASTMAIL_SCOPES",
+		"urn:ietf:params:jmap:core urn:ietf:params:jmap:mail urn:ietf:params:jmap:submission"))
+	hasCore := false
+	for _, s := range scopes {
+		if s == "urn:ietf:params:jmap:core" {
+			hasCore = true
+		}
+	}
+	if !hasCore {
+		// Without it the session object, where every JMAP client starts, is
+		// unreachable, and every other scope is useless.
+		scopes = append([]string{"urn:ietf:params:jmap:core"}, scopes...)
+	}
+	origin := strings.TrimRight(envOr(getenv, "FASTMAIL_API_ORIGIN", "https://api.fastmail.com"), "/")
+	return &OAuthProviderConfig{
+		Name:                 "fastmail",
+		Kind:                 FlowAuthCode,
+		ClientID:             clientID,
+		ClientSecret:         getenv("FASTMAIL_CLIENT_SECRET"),
+		AuthorizeURL:         origin + "/oauth/authorize",
+		TokenURL:             origin + "/oauth/refresh",
+		Scopes:               scopes,
+		PKCE:                 true,
+		TokenRequestEncoding: TokenEncodingForm,
+		RotatesRefreshToken:  true,
+		Identity:             &IdentityEndpoint{URL: origin + "/jmap/session", Field: "username"},
+	}
+}
+
 // LoadOAuthProviders builds the provider registry from the environment
 // (getenv nil means os.Getenv), in registration order: github, atlassian,
-// google, slack.
+// google, slack, fastmail.
 //
 // A provider whose credentials are absent is simply not registered, rather
 // than registered-and-broken: an unconfigured provider then 400s at the
@@ -289,7 +355,7 @@ func LoadOAuthProviders(getenv func(string) string) []OAuthProviderConfig {
 		getenv = os.Getenv
 	}
 	var out []OAuthProviderConfig
-	for _, build := range []func(func(string) string) *OAuthProviderConfig{githubConfig, atlassianConfig, googleConfig, slackConfig} {
+	for _, build := range []func(func(string) string) *OAuthProviderConfig{githubConfig, atlassianConfig, googleConfig, slackConfig, fastmailConfig} {
 		if cfg := build(getenv); cfg != nil {
 			out = append(out, *cfg)
 		}

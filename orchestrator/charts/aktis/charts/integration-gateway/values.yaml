@@ -223,6 +223,23 @@ identityLink:
   #   - newer app: `search:read.public` (plus `.private`/`.im`/`.mpim` as needed)
   # It is sent as `user_scope`, not `scope`.
   slackScopes: ""
+  # Fastmail OAuth client id, for linking a user's own Fastmail account: the
+  # mailbox knowledge base reads and searches as them, and the fastmail-send
+  # tool sends as them. Public by design.
+  #
+  # Fastmail registers PUBLIC clients (no client secret), so the gateway binds
+  # the code with PKCE instead, and no secret is required. Registering an https
+  # redirect URI is done by request (partnerships@fastmailteam.com); the URI to
+  # register is the one the gateway logs at startup,
+  # <publicUrl>/identity-link/fastmail/callback.
+  fastmailClientId: ""
+  # Optional scope override. Empty means jmap:core + jmap:mail +
+  # jmap:submission. Drop urn:ietf:params:jmap:submission for a deployment
+  # that only wants the knowledge base and never sends; jmap:core is always
+  # kept.
+  fastmailScopes: ""
+  # Optional override of https://api.fastmail.com, for an e2e fake.
+  fastmailApiOrigin: ""
   # OAuth callback URL for the authorization-code (web) flow. MUST exactly
   # match the URL registered as this GitHub App's "Callback URL" -- GitHub
   # rejects the token exchange on any mismatch (scheme, host, path, or
@@ -346,6 +363,10 @@ secrets:
   googleClientSecretKey: GOOGLE_CLIENT_SECRET
   # Only read when identityLink.slackClientId is set.
   slackClientSecretKey: SLACK_CLIENT_SECRET
+  # Optional, and empty by default: Fastmail clients are public and have no
+  # secret. Set only if Fastmail issued one; read only when
+  # identityLink.fastmailClientId is set.
+  fastmailClientSecretKey: ""
   identityLinkStateSecretKey: IDENTITY_LINK_STATE_SECRET
   # Only read when connections.enabled.
   connectionsOidcClientSecretKey: GATEWAY_CONNECTIONS_OIDC_CLIENT_SECRET
