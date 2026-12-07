@@ -51,7 +51,7 @@ orchestrator/charts/aktis/
   and `<commit sha>` (pinned) — so set e.g. `image.repository:
   ghcr.io/imaustink/agent-controller/agent-orchestrator`, or `image:
   ghcr.io/imaustink/agent-controller/recipe-scraper:latest` for
-  `community-components` (which is what `values-production.yaml` does).
+  `community-components`.
 
 ## Fetching dependencies
 

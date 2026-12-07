@@ -271,7 +271,7 @@ Every image is published publicly to GitHub Container Registry by
 `latest` (tracks `main`) and with the full commit SHA (immutable, for pinning),
 e.g. `docker pull ghcr.io/imaustink/agent-controller/agent-orchestrator:latest`.
 The chart defaults are bare `<name>:latest`, so point `image` values at these
-paths (as `values-production.yaml` does).
+paths.
 
 | Image | Built from |
 | ----- | ---------- |

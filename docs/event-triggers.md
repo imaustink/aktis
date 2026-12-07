@@ -505,8 +505,8 @@ recorded.
 ### The factory recipe
 
 Shipped as `examples/event-triggers/` (`eventsource-runs.yaml`,
-`eventtrigger-factory-*.yaml`) and enabled for homelab in
-`orchestrator/charts/aktis/values-production.yaml`. All are repo-agnostic.
+`eventtrigger-factory-*.yaml`) and enabled for homelab through the aktis
+chart's `extraManifests`. All are repo-agnostic.
 
 | Trigger | Matches | Target | Reply |
 | --- | --- | --- | --- |

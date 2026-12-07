@@ -135,7 +135,8 @@ handling.)
 
 This Tool is defined in
 [orchestrator/charts/community-components/templates/tool-recipe-publisher.yaml](../../../orchestrator/charts/community-components/templates/tool-recipe-publisher.yaml)
-and enabled by default (`recipePublisher.enabled`). Set
+and off by default. Set `recipePublisher.enabled: true` (and
+`skills.recipeRefining.enabled: true` for the skill that uses it) and
 `recipePublisher.mealieBaseUrl` in your values to point at your Mealie
 instance, then install/upgrade the chart (see
 [orchestrator/charts/community-components/README.md](../../../orchestrator/charts/community-components/README.md)):

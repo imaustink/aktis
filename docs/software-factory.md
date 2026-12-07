@@ -311,8 +311,8 @@ error; it just leaves that branch of the chain with no listener, so the run
 completes and nothing happens next.
 
 If you deploy with GitOps (Argo CD / Helm values in another repo), commit the
-`--format helm` output to that repo's values. `orchestrator/charts/aktis/values-production.yaml`
-is a worked example of exactly this (`extraManifests`).
+`--format helm` output to that repo's values, under the aktis chart's
+`extraManifests`.
 
 ### 4.7 Labels
 
