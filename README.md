@@ -203,6 +203,7 @@ selects a Skill via RAG, plans an action, and creates a `ToolRun` or
 | **recipe-publisher** | recipe Markdown | published/updated recipe in a Mealie instance | [catalog/tools/recipe-publisher/README.md](catalog/tools/recipe-publisher/README.md) |
 | **github** | a single `gh` CLI command line | `gh`'s own output, authenticated as the calling user's own linked GitHub identity | [catalog/tools/github/README.md](catalog/tools/github/README.md) |
 | **glyph** | a JSON note/task command (create/read/update/search) | a Markdown summary of the result, authenticated as the calling user's own linked Glyph identity | [catalog/tools/glyph/README.md](catalog/tools/glyph/README.md) |
+| **fastmail-send** | a JSON email (to/cc/bcc, subject, body, optional HTML; `send` or `draft`) | a Markdown confirmation; the email is sent (or saved to Drafts) from the calling user's own Fastmail account over JMAP | [catalog/tools/fastmail-send/README.md](catalog/tools/fastmail-send/README.md) |
 
 ## Shared standards
 
@@ -289,6 +290,7 @@ paths (as `values-production.yaml` does).
 | `ghcr.io/imaustink/agent-controller/signoz-query` | [catalog/tools/signoz-query/Dockerfile](catalog/tools/signoz-query/Dockerfile) |
 | `ghcr.io/imaustink/agent-controller/github` | [catalog/tools/github/Dockerfile](catalog/tools/github/Dockerfile) |
 | `ghcr.io/imaustink/agent-controller/glyph` | [catalog/tools/glyph/Dockerfile](catalog/tools/glyph/Dockerfile) |
+| `ghcr.io/imaustink/agent-controller/fastmail-send` | [catalog/tools/fastmail-send/Dockerfile](catalog/tools/fastmail-send/Dockerfile) |
 | `ghcr.io/imaustink/agent-controller/ssh` | [catalog/tools/ssh/Dockerfile](catalog/tools/ssh/Dockerfile) |
 | `ghcr.io/imaustink/agent-controller/core-controller` | [orchestrator/controllers/core-controller/Dockerfile](orchestrator/controllers/core-controller/Dockerfile) |
 | `ghcr.io/imaustink/agent-controller/temporal-engine-worker` | [orchestrator/engines/temporal/Dockerfile.worker](orchestrator/engines/temporal/Dockerfile.worker) |

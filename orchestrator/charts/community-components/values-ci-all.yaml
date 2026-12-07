@@ -80,6 +80,12 @@ glyphTool:
     providers:
       - glyph
 
+# Container Tool that always uses per-user Fastmail identity delegation (no
+# shared-credential mode); enabled so its Tool + IdentityProvider render and
+# are validated.
+fastmailSendTool:
+  enabled: true
+
 # The Agent production runs, and previously the one the "full catalog"
 # validation never touched. Its template hard-`fail`s unless some model
 # credential is guaranteed at launch time, so identityLink must cover `claude`.
