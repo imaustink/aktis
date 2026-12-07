@@ -6,10 +6,11 @@
 
 enabled: true
 
-# recipe-scraper + recipe-publisher are on by default (see values.yaml).
-# mealieBaseUrl has no chart default (must point at your own Mealie
-# instance) -- this is the demo's own instance.
+# recipe-publisher and the recipe-refining skill are off by default (they
+# need a Mealie). mealieBaseUrl has no chart default (must point at your own
+# Mealie instance) -- this is the demo's own instance.
 recipePublisher:
+  enabled: true
   mealieBaseUrl: "https://recipes.kurpuis.com"
 # web-search needs the agent-controller release's searxng.enabled=true (see
 # ../aktis/values-minikube-demo.yaml) -- the default searxngBaseUrl
@@ -27,6 +28,8 @@ webFetch:
 opencodeSweAgent:
   enabled: true
 skills:
+  recipeRefining:
+    enabled: true
   # Delegates straight to the opencode-swe-agent Agent CR above (ADR 0021 --
   # no Tool wrapper needed) to draft+PR a new Skill/Tool CR from a
   # successful fallback turn.

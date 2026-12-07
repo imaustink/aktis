@@ -189,8 +189,7 @@ addition specific to it:
 
 [catalog/tools/github](../catalog/tools/github/) runs a single allowlisted `gh` CLI command,
 authenticated with a `GITHUB_TOKEN` that -- when
-`Tool.spec.identityProviders: [github]` is set (the recommended, default-in-
-`values-production.yaml` configuration) -- is the **calling user's own**
+`Tool.spec.identityProviders: [github]` is set (the recommended configuration) -- is the **calling user's own**
 identity-linked GitHub token, resolved and injected per-invocation via
 `ToolRunSpec.secretEnv` exactly the way `AgentRunSpec.secretEnv` already
 worked for `opencode-swe-agent` (ADR 0022), extended one CRD kind further

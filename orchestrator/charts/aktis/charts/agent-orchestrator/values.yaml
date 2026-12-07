@@ -345,8 +345,7 @@ qdrant:
   # out everything downstream -- agent-orchestrator blocks on its qdrant startup
   # check, and the temporal worker on `CollectionExists`.
   #
-  # Nothing here ever runs more than one replica (values-production.yaml calls
-  # it "this single-replica dev/demo instance"), so consensus buys nothing. Turn
+  # Nothing here ever runs more than one replica, so consensus buys nothing. Turn
   # it off in the base values rather than per-profile: every consumer inherits
   # replicaCount 1, so every consumer has the same bug.
   config:

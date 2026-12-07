@@ -39,9 +39,9 @@ helm install community-components oci://ghcr.io/imaustink/charts/community-compo
 | Values key | Kind | What it is | Default |
 | ---------- | ---- | ---------- | ------- |
 | `recipeScraper` | Tool | URL -> recipe Markdown extraction | on |
-| `recipePublisher` | Tool | publishes/updates a recipe on Mealie | on |
+| `recipePublisher` | Tool | publishes/updates a recipe on Mealie | off |
 | `webSearch` | Tool | queries an in-cluster SearXNG instance for web results | off |
-| `skills.recipeRefining` | Skill | extract -> confirm -> publish -> refine, using the two tools above | on |
+| `skills.recipeRefining` | Skill | extract -> confirm -> publish -> refine, using the two tools above | off |
 | `skills.softwareEngineering` | Skill | superseded by `opencodeSweAgent` below; keep disabled when that's enabled | off |
 | `opencodeSweAgent` | Agent | privileged GitHub coding sub-agent (opencode CLI + Anthropic API) | off |
 
@@ -56,8 +56,8 @@ out-of-band is:
 
 - `recipeScraper`: Secret with `OPENAI_API_KEY` (default
   `agent-orchestrator-secrets`).
-- `recipePublisher`: `recipePublisher.mealieBaseUrl` must be set to your own
-  Mealie instance (no default -- install fails without it); Secret
+- `recipePublisher` (if enabled): `recipePublisher.mealieBaseUrl` must be set
+  to your own Mealie instance (no default -- install fails without it); Secret
   `recipe-publisher-secrets` with `MEALIE_API_TOKEN`.
 - `webSearch` (if enabled): the `agent-controller` release's
   `searxng.enabled=true`, and `webSearch.searxngBaseUrl` pointed at that

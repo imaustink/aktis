@@ -63,9 +63,7 @@ at all. They compose freely:
   This is a deliberate escape hatch for a deployment that has decided the
   read-only posture isn't worth maintaining a list for -- e.g. a homelab the
   operator is fine with an agent breaking, not infrastructure that matters.
-  Choosing this is a real, per-deployment risk decision; see
-  `orchestrator/charts/community-components/values-production.yaml`'s `sshTool` block for
-  how it's documented there.
+  Choosing this is a real, per-deployment risk decision.
 
 **The plain-argument charset check always applies, in every mode,
 including `"*"`.** Every token -- including the command name -- must match
