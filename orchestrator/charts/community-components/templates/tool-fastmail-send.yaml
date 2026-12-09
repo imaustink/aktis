@@ -1,0 +1,89 @@
+{{- if .Values.fastmailSendTool.enabled }}
+{{/*
+  fastmail-send has exactly one credential path: the CALLING user's own
+  delegated Fastmail token, injected by agent-orchestrator per-invocation as
+  FASTMAIL_TOKEN (identityProviders: [fastmail] -> the IdentityProvider CR's
+  envVar). Unlike tool-glyph.yaml there is deliberately NO shared-credential
+  fallback and no identityLink toggle: a shared mailbox credential would let
+  every caller send mail as one person, so identityProviders is always set.
+  This requires agent-orchestrator's identityLink and an integration-gateway
+  `fastmail` OAuth provider; without them the tool cannot run (the user is
+  asked to link Fastmail instead).
+*/}}
+apiVersion: {{ .Values.crdApiVersion }}
+kind: Tool
+metadata:
+  name: fastmail-send
+  labels:
+    {{- include "tools.labels" . | nindent 4 }}
+spec:
+  description: >-
+    SENDS A REAL EMAIL from the CALLING user's own Fastmail account (as that
+    user, over JMAP, with their linked Fastmail identity -- not a shared bot),
+    or, with "action":"draft", only saves it to their Drafts folder without
+    sending. Sending cannot be undone: use "send" only when the user has
+    explicitly asked to send this specific email (recipients, subject and
+    content confirmed); when they asked to write, prepare or draft an email,
+    or anything is unclear, use "draft" instead. Supports to/cc/bcc, a plain
+    text body with an optional HTML alternative, replying to a Message-ID, and
+    choosing which of the user's own sending addresses it comes from.
+  input: >-
+    A single JSON object. Fields: "action" ("send" or "draft", default
+    "send"); "to" (required array of addresses, "addr@example.com" or
+    "Name <addr@example.com>"); optional "cc" and "bcc" arrays (at most 50
+    recipients in total); "subject" (required, one line); "body" (required,
+    plain text); optional "html" (an HTML version of the body); optional
+    "from" (one of the user's own Fastmail addresses; defaults to their main
+    address); optional "inReplyTo" (the Message-ID being replied to, e.g.
+    "<abc@example.com>"). Unknown keys are rejected. Examples:
+    {"action":"draft","to":["Ann Lee <ann@example.com>"],"subject":"Lunch Friday?","body":"Hi Ann,\n\nAre you free for lunch on Friday?\n\nAustin"};
+    {"action":"send","to":["bob@example.com"],"cc":["carol@example.com"],"subject":"Re: Q3 plan","body":"Looks good to me.","inReplyTo":"<plan-123@example.com>"}.
+    See catalog/tools/fastmail-send/README.md for the full field reference.
+  output: >-
+    A Markdown confirmation: "Sent ..." (recipients, From address, email and
+    submission ids) or "Saved draft ..." (recipients, From address, email id).
+    On failure, the reason -- e.g. the user must re-link Fastmail on the
+    Connections page, the From address is not theirs, or a recipient was
+    rejected.
+  # Sends email as the user, so this requires the writer role (a skill's
+  # audience is the intersection of its tools' roles, ADR 0011).
+  allowedRoles:
+    - writer
+  tier: standard
+  identityProviders:
+    - fastmail
+  image: {{ .Values.fastmailSendTool.image | quote }}
+  serviceAccountName: {{ .Values.fastmailSendTool.serviceAccountName | quote }}
+  env:
+    # Fixed, trusted JMAP session resource. Never derived from tool input; the
+    # tool only follows the session's apiUrl when it shares this origin (or is
+    # listed in allowedApiHosts below).
+    - name: FASTMAIL_SESSION_URL
+      value: {{ .Values.fastmailSendTool.sessionUrl | required "fastmailSendTool.sessionUrl is required when fastmailSendTool.enabled=true" | quote }}
+    {{- with .Values.fastmailSendTool.allowedApiHosts }}
+    - name: FASTMAIL_ALLOWED_API_HOSTS
+      value: {{ join "," . | quote }}
+    {{- end }}
+{{- if .Values.fastmailSendTool.installIdentityProvider }}
+---
+{{/*
+  The IdentityProvider CR agent-orchestrator resolves "fastmail" against (see
+  identityprovider-defaults.yaml's header comment). Behind its own toggle
+  because another consumer (e.g. a Fastmail knowledge-base connection) may
+  ship a `fastmail` IdentityProvider too: set installIdentityProvider=false
+  to avoid a name collision when one already exists. Its envVar must stay
+  FASTMAIL_TOKEN -- that is what the fastmail-send container reads. flow is
+  left at the CRD default ("oauth", integration-gateway's generic
+  authorization-code flow).
+*/}}
+apiVersion: {{ .Values.crdApiVersion }}
+kind: IdentityProvider
+metadata:
+  name: fastmail
+  labels:
+    {{- include "tools.labels" . | nindent 4 }}
+spec:
+  envVar: FASTMAIL_TOKEN
+  label: Fastmail
+{{- end }}
+{{- end }}

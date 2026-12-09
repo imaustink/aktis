@@ -266,7 +266,7 @@ func (d *Driver) Provider() string { return "gdrive" }
 
 // ValidateScope implements driver.Driver.
 func (d *Driver) ValidateScope(scope driver.Scope) error {
-	if scope.Space != "" || scope.Channel != "" || scope.JobID != "" {
+	if scope.Space != "" || scope.Channel != "" || scope.JobID != "" || scope.Mailbox != "" {
 		return errors.New("a gdrive connection must set scope.folderID (or scope.all) and nothing else")
 	}
 	if (scope.FolderID != "") == scope.All {

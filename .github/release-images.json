@@ -14,6 +14,7 @@
   {"image": "signoz-query", "filter": "signoz-query", "dockerfile": "catalog/tools/signoz-query/Dockerfile", "context": "."},
   {"image": "github", "filter": "github-tool", "dockerfile": "catalog/tools/github/Dockerfile", "context": "."},
   {"image": "glyph", "filter": "glyph", "dockerfile": "catalog/tools/glyph/Dockerfile", "context": "."},
+  {"image": "fastmail-send", "filter": "fastmail-send", "dockerfile": "catalog/tools/fastmail-send/Dockerfile", "context": "."},
   {"image": "ssh", "filter": "ssh-tool", "dockerfile": "catalog/tools/ssh/Dockerfile", "context": "."},
   {"image": "core-controller", "filter": "core-controller", "dockerfile": "orchestrator/controllers/core-controller/Dockerfile", "context": "orchestrator/controllers/core-controller"},
   {"image": "temporal-engine-worker", "filter": "temporal-engine", "dockerfile": "orchestrator/engines/temporal/Dockerfile.worker", "context": "orchestrator/engines/temporal"},

@@ -197,6 +197,49 @@ var _ = Describe("Corpus Controller", func() {
 			Expect(stored("senior-eng").Status.Provider).To(Equal("jazzhr"))
 		})
 
+		It("accepts a fastmail corpus scoped to a mailbox, and rejects one outside the cap", func() {
+			conn := &corev1alpha1.Connection{
+				ObjectMeta: metav1.ObjectMeta{Name: "fm-src", Namespace: "default"},
+				Spec: corev1alpha1.ConnectionSpec{
+					Provider:      "fastmail",
+					AllowedScopes: &corev1alpha1.ConnectionAllowedScopes{Mailboxes: []string{"inbox"}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, conn)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, conn) }()
+
+			inbox := jazzhrCorpusFor("fm-src", "fm-inbox", corev1alpha1.CorpusScope{Mailbox: "inbox"})
+			Expect(k8sClient.Create(ctx, inbox)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, inbox) }()
+			reconcileCorpus("fm-inbox")
+			Expect(stored("fm-inbox").Status.Provider).To(Equal("fastmail"))
+			Expect(stored("fm-inbox").Status.Conditions).NotTo(ContainElement(
+				HaveField("Reason", Equal("OutsideAllowedScopes"))))
+
+			sent := jazzhrCorpusFor("fm-src", "fm-sent", corev1alpha1.CorpusScope{Mailbox: "sent"})
+			Expect(k8sClient.Create(ctx, sent)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, sent) }()
+			reconcileCorpus("fm-sent")
+			Expect(stored("fm-sent").Status.Conditions).To(ContainElement(
+				HaveField("Reason", Equal("OutsideAllowedScopes"))))
+		})
+
+		It("rejects a fastmail corpus scoped to a job", func() {
+			conn := &corev1alpha1.Connection{
+				ObjectMeta: metav1.ObjectMeta{Name: "fm-mismatch", Namespace: "default"},
+				Spec:       corev1alpha1.ConnectionSpec{Provider: "fastmail"},
+			}
+			Expect(k8sClient.Create(ctx, conn)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, conn) }()
+
+			corpus := jazzhrCorpusFor("fm-mismatch", "fm-job", corev1alpha1.CorpusScope{JobID: "abc"})
+			Expect(k8sClient.Create(ctx, corpus)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, corpus) }()
+			reconcileCorpus("fm-job")
+			Expect(stored("fm-job").Status.Conditions).To(ContainElement(
+				HaveField("Reason", Equal(reasonScopeMismatch))))
+		})
+
 	})
 
 	// A wildcard Corpus reaches every unit the Connection permits, so it is not

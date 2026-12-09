@@ -595,6 +595,36 @@ glyphTool:
     providers:
       - glyph
 
+# fastmail-send: sends (or saves as a draft) one email from the CALLING
+# user's own Fastmail account over JMAP, authenticated with their delegated
+# Fastmail OAuth token -- see catalog/tools/fastmail-send/README.md. THIS
+# SENDS REAL EMAIL as the user. There is no shared-credential mode: the Tool
+# always declares identityProviders: [fastmail], so it needs
+# agent-orchestrator's identityLink.enabled=true and an integration-gateway
+# `fastmail` OAuth provider granting the urn:ietf:params:jmap:core, :mail and
+# :submission scopes.
+fastmailSendTool:
+  enabled: false
+  image: fastmail-send:latest
+  serviceAccountName: fastmail-send-tool
+  # Creates the ServiceAccount named above. Set to false and pre-create it
+  # yourself if you need annotations managed elsewhere that this chart doesn't
+  # own.
+  serviceAccount:
+    create: true
+    annotations: {}
+    automount: true
+  # JMAP session resource -- fixed, trusted config, never tool input.
+  sessionUrl: https://api.fastmail.com/jmap/session
+  # Extra hosts (host or host:port) the session's apiUrl may point at. Empty:
+  # the apiUrl must share sessionUrl's origin (Fastmail's does).
+  allowedApiHosts: []
+  # Render the `fastmail` IdentityProvider CR (envVar FASTMAIL_TOKEN) next to
+  # the Tool. Set to false if another component already installs a
+  # `fastmail` IdentityProvider (e.g. a Fastmail knowledge-base connection),
+  # to avoid a duplicate; that one must then also use envVar FASTMAIL_TOKEN.
+  installIdentityProvider: true
+
 # ssh: runs a single allowlisted read-only diagnostic command (df/ps/
 # systemctl status/docker ps/journalctl/...) over SSH against a fixed set of
 # allowlisted hosts, authenticated with one shared, operator-provisioned key

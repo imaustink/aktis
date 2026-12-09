@@ -3,6 +3,9 @@ package idlink
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -109,6 +112,10 @@ func (l *AuthCodeLinker) StartAuthCode(subject string) AuthCodeStart {
 	for _, p := range cfg.AuthorizeParams {
 		q.set(p.Key, p.Value)
 	}
+	if cfg.PKCE {
+		q.set("code_challenge", l.codeChallenge(state))
+		q.set("code_challenge_method", "S256")
+	}
 	return AuthCodeStart{Flow: "authcode", AuthorizeURL: q.url(), ExpiresInSeconds: AuthCodeStateTTLSeconds}
 }
 
@@ -125,11 +132,15 @@ func (l *AuthCodeLinker) CompleteAuthCode(ctx context.Context, state, code strin
 	if !valid || verified.Provider != l.Provider() {
 		return "", false, nil
 	}
-	tokens, err := l.exchange(ctx, []Param{
+	params := []Param{
 		{"grant_type", "authorization_code"},
 		{"code", code},
 		{"redirect_uri", l.o.RedirectURI},
-	})
+	}
+	if l.o.Config.PKCE {
+		params = append(params, Param{"code_verifier", l.codeVerifier(state)})
+	}
+	tokens, err := l.exchange(ctx, params)
 	if err != nil || tokens.accessToken == "" {
 		return "", false, nil
 	}
@@ -254,7 +265,12 @@ func (l *AuthCodeLinker) exchange(ctx context.Context, params []Param) (tokenRes
 	cfg := l.o.Config
 	fields := newOrderedFields()
 	fields.set("client_id", cfg.ClientID)
-	fields.set("client_secret", cfg.ClientSecret)
+	// A public client (Fastmail) has no secret, and sending an empty one is
+	// not the same as sending none: a server may read it as a confidential
+	// client presenting the wrong secret.
+	if cfg.ClientSecret != "" {
+		fields.set("client_secret", cfg.ClientSecret)
+	}
 	fields.set("redirect_uri", l.o.RedirectURI)
 	for _, p := range params {
 		fields.set(p.Key, p.Value)
@@ -312,6 +328,29 @@ func (l *AuthCodeLinker) exchange(ctx context.Context, params []Param) (tokenRes
 		out.expiresIn = &n
 	}
 	return out, nil
+}
+
+// codeVerifier is the PKCE verifier (RFC 7636) for one authorization
+// attempt, DERIVED from its signed state rather than stored.
+//
+// The state is already the one per-attempt value that survives the browser
+// round trip, and it is deliberately not stored (see StartAuthCode), so the
+// verifier is an HMAC of it under the state secret: the callback recomputes
+// the same verifier from the state it is handed, and nobody without the
+// secret can compute it from a state seen in a URL. That is the property PKCE
+// needs, since the state travels through the browser and the verifier must
+// not. 32 bytes of HMAC encode to 43 base64url characters: the RFC's minimum
+// length, from its unreserved alphabet.
+func (l *AuthCodeLinker) codeVerifier(state string) string {
+	mac := hmac.New(sha256.New, []byte(l.o.StateSecret))
+	mac.Write([]byte("pkce-verifier\x00" + l.Provider() + "\x00" + state))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// codeChallenge is the S256 challenge for codeVerifier(state).
+func (l *AuthCodeLinker) codeChallenge(state string) string {
+	sum := sha256.Sum256([]byte(l.codeVerifier(state)))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // fetchAccountID is best-effort: a missing account id costs provenance,

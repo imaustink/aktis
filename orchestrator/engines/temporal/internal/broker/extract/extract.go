@@ -40,6 +40,9 @@ const (
 	XLSXVersion = "ooxml-xlsx/1"
 	// StorageVersion: Confluence storage format (XHTML) rendered to Markdown.
 	StorageVersion = "confluence-storage/1"
+	// HTMLVersion: an HTML document (an email with no text/plain part)
+	// rendered to Markdown by the same parser as StorageVersion.
+	HTMLVersion = "html/1"
 )
 
 // IsPDF sniffs the "%PDF" magic. Reported MIME types are frequently wrong

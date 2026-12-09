@@ -118,6 +118,11 @@ jobs:
               - 'package-lock.json'
               - 'framework/messaging/**'
               - 'catalog/tools/glyph/**'
+            fastmail-send:
+              - 'package.json'
+              - 'package-lock.json'
+              - 'framework/messaging/**'
+              - 'catalog/tools/fastmail-send/**'
             ssh-tool:
               - 'package.json'
               - 'package-lock.json'

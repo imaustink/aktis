@@ -62,6 +62,10 @@ spec:
             - name: TEMPORAL_TASK_QUEUE
               value: {{ .Values.temporal.taskQueue | quote }}
             {{- end }}
+            {{- if and .Values.fastmail .Values.fastmail.maxEmails }}
+            - name: FASTMAIL_MAX_EMAILS
+              value: {{ .Values.fastmail.maxEmails | quote }}
+            {{- end }}
             {{- range $provider, $origin := .Values.apiOrigins }}
             {{- if $origin }}
             - name: {{ $provider | upper }}_API_ORIGIN

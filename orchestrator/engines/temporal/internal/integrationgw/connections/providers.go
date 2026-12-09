@@ -98,6 +98,15 @@ var descriptors = map[string]descriptor{
 		revokeURL:   "https://slack.com/apps/manage",
 		order:       5,
 	},
+	"fastmail": {
+		label:       "Fastmail",
+		description: "Answers from your mailbox and sends email as you when you ask.",
+		// Fastmail's Privacy & Security settings, where connected apps and API
+		// tokens are listed. Its exact sub-page is not documented, so this
+		// links to the section rather than guessing a deeper path.
+		revokeURL: "https://app.fastmail.com/settings/security",
+		order:     6,
+	},
 }
 
 func describe(id string) descriptor {

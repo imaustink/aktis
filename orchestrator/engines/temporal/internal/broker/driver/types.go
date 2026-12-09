@@ -37,6 +37,9 @@ type Scope struct {
 	FolderID string
 	// JobID is a JazzHR job id — the candidates attached to one opening.
 	JobID string
+	// Mailbox is a Fastmail (JMAP) mailbox: its role ("inbox", "sent",
+	// "archive"), its JMAP id, or its full name path ("Clients/Globex").
+	Mailbox string
 	// All is the wildcard (see the type doc). A driver MUST implement it by
 	// enumerating units and listing each (ListWildcard), and such a corpus
 	// reconciles in full each pass — the per-unit cursors do not compose into

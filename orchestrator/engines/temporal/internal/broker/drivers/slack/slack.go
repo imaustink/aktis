@@ -161,7 +161,7 @@ func (d *Driver) Provider() string { return "slack" }
 
 // ValidateScope implements driver.Driver.
 func (d *Driver) ValidateScope(scope driver.Scope) error {
-	if scope.Space != "" || scope.FolderID != "" || scope.JobID != "" {
+	if scope.Space != "" || scope.FolderID != "" || scope.JobID != "" || scope.Mailbox != "" {
 		return errors.New("a slack connection must set scope.channel (or scope.all) and nothing else")
 	}
 	// Exactly one of a named channel or the wildcard.

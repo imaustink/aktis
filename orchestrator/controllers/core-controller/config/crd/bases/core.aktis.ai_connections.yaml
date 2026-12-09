@@ -75,6 +75,15 @@ spec:
                     items:
                       type: string
                     type: array
+                  mailboxes:
+                    description: |-
+                      mailboxes are Fastmail mailboxes, each named the way a Corpus's
+                      scope.mailbox names one (a role, a JMAP id or a name path). A wildcard
+                      fastmail Corpus with this set reaches exactly these mailboxes; without
+                      it, every mailbox but Junk and Trash.
+                    items:
+                      type: string
+                    type: array
                   spaces:
                     description: spaces are Confluence space keys.
                     items:
@@ -124,6 +133,7 @@ spec:
                 - slack
                 - gdrive
                 - jazzhr
+                - fastmail
                 type: string
               secretEnv:
                 description: |-

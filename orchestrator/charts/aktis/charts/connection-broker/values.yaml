@@ -133,6 +133,15 @@ apiOrigins:
   slack: ""
   gdrive: ""
   jazzhr: ""
+  # FASTMAIL_API_ORIGIN: the JMAP session's origin (default
+  # https://api.fastmail.com). The session's apiUrl must share it.
+  fastmail: ""
+
+fastmail:
+  # How many of a mailbox's most recent emails one fastmail Corpus mailbox
+  # indexes (FASTMAIL_MAX_EMAILS). Older mail falls out of the index on the
+  # next full pass. 0 means the driver default, 2000.
+  maxEmails: 0
 
 embeddings:
   # Must match whatever the engines embed with: a knowledge base merges scores
