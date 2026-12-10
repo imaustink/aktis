@@ -161,12 +161,29 @@ type PlanAgentActionInput struct {
 	Tools       []catalog.ToolDescriptor  `json:"tools"`
 	Agents      []catalog.AgentDescriptor `json:"agents,omitempty"` // delegable (empty at the depth cap)
 	History     []ActionRecord            `json:"history,omitempty"`
+	// Model is the agent's model, from its revision's ModelConfig
+	// (docs/adr/0065 §4). Required: the builtin runtime has no default.
+	Model *catalog.ModelRef `json:"model,omitempty"`
 }
 
 // PlanAgentAction is the sub-agent's decision node: work a tool, ask the
 // human a question (the workflow waits durably — no pod idles on this),
 // delegate a sub-goal to another agent, or finish with the final message.
+// It runs on the agent's own model (in.Model), never the engine's.
 func (a *AgentLoopActivities) PlanAgentAction(ctx context.Context, in PlanAgentActionInput) (PlannedAgentAction, error) {
+	if in.Model == nil {
+		// The agent controller refuses a builtin agent without one
+		// (Compatible=False, ModelRequired); checked again rather than trusted.
+		return PlannedAgentAction{}, misconfigured("the agent has no model: a builtin agent's template needs a modelConfigRef")
+	}
+	if a.Models == nil {
+		return PlannedAgentAction{}, misconfigured("this worker has no model resolver configured")
+	}
+	model, err := a.Models.Client(ctx, *in.Model)
+	if err != nil {
+		return PlannedAgentAction{}, err
+	}
+
 	system := in.AgentPrompt + "\n\n---\n" +
 		"You are an autonomous agent working toward the goal below. Decide the next step:\n" +
 		"- call_tool: run one of the available tools (`tool_id`, `tool_input`).\n" +
@@ -200,7 +217,7 @@ func (a *AgentLoopActivities) PlanAgentAction(ctx context.Context, in PlanAgentA
 		}
 	}
 
-	raw, err := a.LLM.CompleteJSON(ctx, []llm.Message{
+	raw, err := model.CompleteJSON(ctx, []llm.Message{
 		{Role: "system", Content: system},
 		{Role: "user", Content: user.String()},
 	}, planAgentActionSchema)

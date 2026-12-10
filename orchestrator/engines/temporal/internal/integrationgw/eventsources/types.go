@@ -21,7 +21,7 @@
 // process could compile the source.
 package eventsources
 
-// The CR types below mirror core-controller's api/v1alpha1/eventsource_types.go
+// The CR types below mirror core-controller's api/v1alpha2/eventsource_types.go
 // (same JSON field names), which owns the CRD schema. Optional scalars whose absence must be told apart from a zero value
 // are pointers.
 

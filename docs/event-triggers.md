@@ -13,7 +13,7 @@ agent-orchestrator matches triggers with it, core-controller compiles against
 the same environment for `Ready`, and integration-gateway — which has no CEL
 runtime of its own — asks agent-orchestrator over `POST /events/prefilter` (§7).
 
-## 1. CRDs (`core.aktis.ai/v1alpha1`, namespaced)
+## 1. CRDs (`core.aktis.ai/v1alpha2`, namespaced)
 
 Both kinds live in the release namespace (the one agent-orchestrator,
 integration-gateway and the Temporal gateway watch).
@@ -23,7 +23,7 @@ integration-gateway and the Temporal gateway watch).
 How events arrive and how far they are trusted. Exactly one of `webhook` / `cron` / `run` / `conflicts`.
 
 ```yaml
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventSource
 metadata: { name: github }          # the name IS the route: POST /webhooks/github
 spec:
@@ -90,7 +90,7 @@ Rules:
 What a matching event dispatches.
 
 ```yaml
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata: { name: github-pr-review }
 spec:
@@ -148,10 +148,10 @@ Rules:
   same issue) makes it writable again. A read-only turn is never forwarded
   into an agent run that was launched writable; the turn fails instead.
 - `identity: agent | delegated | hybrid` overrides the identity mode of every
-  agent the turn authorizes, in place of the Agent's `defaultIdentity`
+  agent the turn authorizes, in place of the Agent's `identity.defaultIdentity`
   ([ADR 0049](adr/0049-configurable-agent-identity-mode.md)). Unlike
   `readOnly` it can **widen** what a run reaches, so it must be in the Agent's
-  `allowedIdentities` (the trigger is not `Ready` otherwise), it is invalid with
+  `identity.allowedIdentities` (the trigger is not `Ready` otherwise), it is invalid with
   `toolRef`, and it is honoured only by the Temporal engine. A turn that parks
   on an account link resumes under the same override. It is not a session mode.
 - `outcome: verdict | coordination` names the structured outcome the forced

@@ -136,66 +136,72 @@ func TestResolveSkillToolsInvisibleSkillIsNil(t *testing.T) {
 	require.Nil(t, result)
 }
 
-// --- an agent's own declared toolRefs (ADR 0028) ---
+// --- an agent's tools, from its revision's manifest (docs/adr/0065 §3.3) ---
 
-// The question is what the OPERATOR declared, not what the walk-in caller may
-// reach. Routing it through the role-filtered read would make an agent's
-// callable set depend on whoever's turn happened to launch it.
-func TestResolveAgentToolsIgnoresCallerRoles(t *testing.T) {
-	store := newFakeStore(
-		rec("kubectl-readonly", []string{"sre"}, false, catalog.ToolDescriptor{ID: "kubectl-readonly", AllowedRoles: []string{"sre"}}),
-		rec("signoz-query", []string{"sre"}, false, catalog.ToolDescriptor{ID: "signoz-query", AllowedRoles: []string{"sre"}}),
-	)
-	a := &activities.RetrievalActivities{Collections: vectorstore.Collections{Tools: store}}
-
-	// The caller holds no roles at all, and would see neither tool through any
-	// other read in this package.
-	visible, err := a.RetrieveTools(context.Background(), activities.RetrieveInput{
-		Caller: activities.Caller{Subject: "user:1"}, Request: "debug the cluster",
-	})
-	require.NoError(t, err)
-	require.Empty(t, visible, "role-filtered retrieval sees nothing, as it should")
-
-	declared, err := a.ResolveAgentTools(context.Background(), activities.ResolveAgentToolsInput{
-		AgentID: "cluster-debug", ToolRefs: []string{"kubectl-readonly", "signoz-query"},
-	})
-	require.NoError(t, err)
-	require.Len(t, declared, 2, "the operator's declaration stands regardless of the caller's roles")
+func revTool(name string, roles ...string) catalog.AgentTool {
+	return catalog.AgentTool{Name: name, Kind: catalog.ToolKindTool, Target: name, Execution: "job", AllowedRoles: roles, Approval: "never"}
 }
 
-// v1 scope cut, matching upstream: chaining sub-agent -> tool -> agent-backed
-// tool -> another sub-agent raises depth, cost and cycle questions this feature
-// does not need to answer.
-func TestResolveAgentToolsDropsAgentBackedTools(t *testing.T) {
-	store := newFakeStore(
-		rec("plain", nil, true, catalog.ToolDescriptor{ID: "plain"}),
-		rec("wrapped", nil, true, catalog.ToolDescriptor{ID: "wrapped", AgentRef: "some-agent"}),
-	)
-	a := &activities.RetrievalActivities{Collections: vectorstore.Collections{Tools: store}}
-
-	declared, err := a.ResolveAgentTools(context.Background(), activities.ResolveAgentToolsInput{
-		AgentID: "x", ToolRefs: []string{"plain", "wrapped"},
+// The revision decides what the agent may call; the caller's access decides
+// whether this caller may have it called: an entry whose effective access does
+// not admit the caller is not offered, and so can never be called.
+func TestResolveAgentToolsNarrowsTheRevisionToTheCallersAccess(t *testing.T) {
+	a := &activities.RetrievalActivities{Collections: vectorstore.Collections{Tools: newFakeStore()}}
+	private := revTool("private", "eng")
+	private.AllowedPrincipals = []string{"openwebui:someone-else"}
+	tools, err := a.ResolveAgentTools(context.Background(), activities.ResolveAgentToolsInput{
+		AgentID: "x",
+		Tools:   []catalog.AgentTool{revTool("kubectl", "sre"), revTool("search", "eng"), private},
+		Caller:  activities.Caller{Subject: "openwebui:u1", PerUser: true, Roles: []string{"eng"}},
 	})
 	require.NoError(t, err)
-	require.Len(t, declared, 1)
-	require.Equal(t, "plain", declared[0].ID)
+	require.Len(t, tools, 1)
+	require.Equal(t, "search", tools[0].ID)
+	require.Equal(t, "never", tools[0].Approval)
+	require.Nil(t, tools[0].LocalExec)
+	require.Nil(t, tools[0].MCPExec)
 }
 
-// A ref naming nothing is simply absent — an agent with a stale ref keeps
-// working with a narrower toolset rather than failing to start.
-func TestResolveAgentToolsSkipsMissingRefs(t *testing.T) {
-	store := newFakeStore(rec("real", nil, true, catalog.ToolDescriptor{ID: "real"}))
-	a := &activities.RetrievalActivities{Collections: vectorstore.Collections{Tools: store}}
-
-	declared, err := a.ResolveAgentTools(context.Background(), activities.ResolveAgentToolsInput{
-		AgentID: "x", ToolRefs: []string{"real", "deleted-last-week"},
+// An MCP entry dispatches through the broker under its revision name; its
+// approval is the revision's effective one.
+func TestResolveAgentToolsBuildsMCPDispatch(t *testing.T) {
+	a := &activities.RetrievalActivities{Collections: vectorstore.Collections{Tools: newFakeStore()}}
+	tools, err := a.ResolveAgentTools(context.Background(), activities.ResolveAgentToolsInput{
+		AgentID: "x",
+		Tools: []catalog.AgentTool{{
+			Name: "signoz__query_traces", Kind: catalog.ToolKindMCPServer, Target: "signoz", RemoteName: "query_traces",
+			InputSchema: json.RawMessage(`{"type":"object"}`), Approval: "always", AllowedRoles: []string{"eng"},
+		}},
+		Caller: activities.Caller{Subject: "u", Roles: []string{"eng"}},
 	})
 	require.NoError(t, err)
-	require.Len(t, declared, 1)
-	require.Equal(t, "real", declared[0].ID)
+	require.Len(t, tools, 1)
+	require.Equal(t, "signoz__query_traces", tools[0].ID)
+	require.Equal(t, "always", tools[0].Approval)
+	require.Equal(t, &catalog.MCPExecSpec{ServerRef: "signoz", RemoteToolName: "query_traces", InputSchema: `{"type":"object"}`}, tools[0].MCPExec)
 }
 
-func TestResolveAgentToolsNoRefs(t *testing.T) {
+// A local Tool's package is read from the catalog (unfiltered: the revision
+// already decided); one the catalog no longer has is dropped.
+func TestResolveAgentToolsFillsLocalPackagesFromTheCatalog(t *testing.T) {
+	store := newFakeStore(rec("fmt-json", []string{"admin"}, false, catalog.ToolDescriptor{
+		ID: "fmt-json", LocalExec: &catalog.LocalExecSpec{Runtime: "node", Package: "fmt-json", Version: "1.0.0"},
+	}))
+	a := &activities.RetrievalActivities{Collections: vectorstore.Collections{Tools: store}}
+	local := revTool("fmt-json", "eng")
+	local.Execution = "local"
+	gone := revTool("gone", "eng")
+	gone.Execution = "local"
+	tools, err := a.ResolveAgentTools(context.Background(), activities.ResolveAgentToolsInput{
+		AgentID: "x", Tools: []catalog.AgentTool{local, gone},
+		Caller: activities.Caller{Subject: "u", Roles: []string{"eng"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, tools, 1)
+	require.Equal(t, "node", tools[0].LocalExec.Runtime)
+}
+
+func TestResolveAgentToolsNoTools(t *testing.T) {
 	a := &activities.RetrievalActivities{Collections: vectorstore.Collections{Tools: newFakeStore()}}
 	declared, err := a.ResolveAgentTools(context.Background(), activities.ResolveAgentToolsInput{AgentID: "x"})
 	require.NoError(t, err)

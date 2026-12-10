@@ -38,7 +38,7 @@ const CORPUS = "alpha-docs";
 const KB = "e2e-alpha";
 
 const connectionManifest = (name = CONNECTION) => `
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Connection
 metadata:
   name: ${name}
@@ -59,7 +59,7 @@ spec:
 `;
 
 const corpusManifest = (name = CORPUS, connection = CONNECTION, space = "ALPHA") => `
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Corpus
 metadata:
   name: ${name}

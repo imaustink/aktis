@@ -16,8 +16,8 @@ imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
-# Namespace the broker watches for MCPServer CRs, reads discovery Secrets from,
-# and writes derived MCPTool CRs in (ADR 0045). Empty = the release namespace.
+# Namespace the broker watches for MCPServer CRs (writing their status) and
+# reads discovery Secrets from (ADR 0045). Empty = the release namespace.
 # Set this (or the umbrella chart's global.knowledgeBaseNamespace) to pin it to
 # the catalog namespace. The broker's Role and RoleBinding are created here; it
 # must exist, and the broker never reads or writes outside it.
@@ -25,8 +25,7 @@ mcpNamespace: ""
 
 serviceAccount:
   # This app talks to the k8s API: it watches MCPServer CRs, reads the Secrets
-  # they name, and writes/deletes derived MCPTool CRs — rbac.yaml grants exactly
-  # those.
+  # they name, and writes MCPServer status — rbac.yaml grants exactly those.
   create: true
   annotations: {}
   name: ""
@@ -34,7 +33,7 @@ serviceAccount:
 
 rbac:
   # Namespace-scoped and deliberately narrow: read MCPServers + their Secrets,
-  # own MCPTools, patch both statuses. Never cluster-wide. The broker holds
+  # patch MCPServer status. Never cluster-wide. The broker holds
   # third-party credentials and speaks an external protocol, so its cluster
   # reach is the thing most worth keeping small.
   create: true

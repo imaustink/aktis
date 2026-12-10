@@ -7,6 +7,11 @@ and every label, annotation and finalizer key from `controller-agent.dev` /
 unrelated, so nothing converts in place: every CR is recreated under the new
 group, and every credential Secret is relabelled.
 
+This migration lands objects as `core.aktis.ai/v1alpha1`. Moving on from
+there to `v1alpha2` (AgentRuntime, AgentTemplate, ModelConfig; LocalTool and
+MCPTool removed) is a separate step: see
+[Migrating from v1alpha1](crds.md#migrating-from-v1alpha1).
+
 **Skipping this loses data visibly.** The new release reads only the new group
 and the new keys, so on an unmigrated cluster it starts with an empty catalog
 and every linked account (GitHub, Claude, Atlassian…) disappears until each user

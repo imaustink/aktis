@@ -35,7 +35,7 @@ const DRIVE_CORPUS = "delivery-drive";
 const JAZZHR_CORPUS = "all-candidates";
 
 const manifests = `
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Connection
 metadata:
   name: e2e-fake-slack
@@ -56,7 +56,7 @@ spec:
   identityProviders:
     - slack
 ---
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Corpus
 metadata:
   name: ${SLACK_CORPUS}
@@ -74,7 +74,7 @@ spec:
   api:
     enabled: true
 ---
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Connection
 metadata:
   name: e2e-fake-gdrive
@@ -90,7 +90,7 @@ spec:
   identityProviders:
     - google
 ---
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Corpus
 metadata:
   name: ${DRIVE_CORPUS}
@@ -108,7 +108,7 @@ spec:
   api:
     enabled: true
 ---
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Connection
 metadata:
   name: e2e-fake-jazzhr
@@ -123,7 +123,7 @@ spec:
         name: e2e-connection-jazzhr
         key: apiKey
 ---
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Corpus
 metadata:
   name: ${JAZZHR_CORPUS}

@@ -211,14 +211,14 @@ fi
 # The catalog itself, not just the release: an installed community-components
 # with zero CRs would dispatch nothing, and the suite's failure for that is a
 # silent timeout rather than a missing-object error.
-cr_count="$(kubectl -n "$NS" get tools,skills,agents --no-headers 2>/dev/null | wc -l | tr -d ' ')"
+cr_count="$(kubectl -n "$NS" get tools,skills,agents,agentruntimes --no-headers 2>/dev/null | wc -l | tr -d ' ')"
 if [[ "$cr_count" -eq 0 ]]; then
   echo "" >&2
-  echo "✗ community-components is deployed but no Tool/Skill/Agent CRs exist." >&2
+  echo "✗ community-components is deployed but no Tool/Skill/Agent/AgentRuntime CRs exist." >&2
   echo "  Nothing can be dispatched, so every agent turn in the suite would time out." >&2
   exit 1
 fi
-echo "  ✓ both releases deployed, $cr_count Tool/Skill/Agent CRs"
+echo "  ✓ both releases deployed, $cr_count Tool/Skill/Agent/AgentRuntime CRs"
 # Same reasoning for the event-trigger catalog (docs/adr/0048): with no
 # EventSources the gateway serves no /webhooks/* route, and every webhook spec
 # fails on a 404 that reads like a routing bug.
@@ -247,7 +247,7 @@ step "Pre-pulling agent images onto every node..."
 # and the run sat in ImagePullBackOff until its spec timed out. The specs run
 # concurrently, so that overlap is the normal case, not bad luck. Doing every
 # pull here, on an idle cluster, means no spec ever waits on one.
-agent_images="$(kubectl -n "$NS" get agents -o jsonpath='{range .items[*]}{.spec.image}{"\n"}{end}' | sort -u | grep -v '^$' || true)"
+agent_images="$(kubectl -n "$NS" get agentruntimes -o jsonpath='{range .items[*]}{.spec.workload.image}{"\n"}{end}' | sort -u | grep -v '^$' || true)"
 if [[ -n "$agent_images" ]]; then
   init_containers=""
   i=0

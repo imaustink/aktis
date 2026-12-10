@@ -29,7 +29,7 @@
 {{- if $aliases }}{{ $firstHost = first $aliases }}{{ end }}
 {{- $targetsProse := "the configured hosts" }}
 {{- if $aliases }}{{ $targetsProse = join ", " $aliases }}{{ end }}
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: Skill
 metadata:
   name: ssh-skill
@@ -52,9 +52,9 @@ spec:
     multiple checks were run, with a grounded diagnosis citing what each
     command actually showed.
   # No allowedRoles here (ADR 0011): derived from ssh's own
-  # Tool.spec.allowedRoles.
-  toolRefs:
-    - ssh
+  # Tool.spec.access.allowedRoles.
+  tools:
+    - toolRef: { kind: Tool, name: ssh }
   markdown: |
     # SSH Host Operations
 

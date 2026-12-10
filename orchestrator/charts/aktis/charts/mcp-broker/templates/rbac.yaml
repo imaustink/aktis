@@ -14,7 +14,7 @@ kind: Role
 metadata:
   name: {{ include "mcp-broker.fullname" . }}
   # The MCP namespace, pinned to the catalog namespace (ADR 0045). The broker
-  # only reads MCPServers and their Secrets and writes derived MCPTools here, so
+  # only reads MCPServers and their Secrets and writes MCPServer status here, so
   # its reach stays one namespace wide — never a ClusterRole — even when that
   # namespace is not the broker's own.
   namespace: {{ include "mcp-broker.namespace" . }}
@@ -27,19 +27,11 @@ rules:
   - apiGroups: ["core.aktis.ai"]
     resources: ["mcpservers"]
     verbs: ["get", "list", "watch"]
-  # Reporting discovered tools and Ready/Degraded back onto the server.
+  # Reporting status.discoveredTools and Ready/Degraded back onto the server
+  # (merged with core-controller's Accepted, never replacing it). There is no
+  # derived kind to write any more: MCPTool is gone (ADR 0065).
   - apiGroups: ["core.aktis.ai"]
     resources: ["mcpservers/status"]
-    verbs: ["get", "patch", "update"]
-  # The broker OWNS MCPTools: it materializes the exposed tools, reconciles them
-  # on every discovery pass, and deletes the ones a server stops advertising
-  # (the existence rule, ADR 0045 §6). This is the one place in the system that
-  # writes this kind.
-  - apiGroups: ["core.aktis.ai"]
-    resources: ["mcptools"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["core.aktis.ai"]
-    resources: ["mcptools/status"]
     verbs: ["get", "patch", "update"]
   # The DISCOVERY credentials MCPServers name (spec.secretEnv). Read only, and in
   # this namespace only: the broker holds third-party credentials and speaks an

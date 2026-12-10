@@ -50,7 +50,7 @@ import (
 type Config struct {
 	Namespace  string // NAMESPACE, default "default"
 	CRDGroup   string // CRD_GROUP, default "core.aktis.ai"
-	CRDVersion string // CRD_VERSION, default "v1alpha1"
+	CRDVersion string // CRD_VERSION, default "v1alpha2"
 	Port       int    // PORT, default 8080
 	// OrchestratorToken (ORCHESTRATOR_TOKEN) is required.
 	OrchestratorToken string
@@ -83,7 +83,7 @@ func ConfigFromEnv(getenv func(string) string, environ []string) (Config, error)
 	c := Config{
 		Namespace:         or("NAMESPACE", "default"),
 		CRDGroup:          or("CRD_GROUP", "core.aktis.ai"),
-		CRDVersion:        or("CRD_VERSION", "v1alpha1"),
+		CRDVersion:        or("CRD_VERSION", "v1alpha2"),
 		OrchestratorToken: getenv("ORCHESTRATOR_TOKEN"),
 		SyncTokens:        prefixed(environ, "SYNC_TOKEN_"),
 		WebhookSecrets:    prefixed(environ, "WEBHOOK_SECRET_"),

@@ -1,5 +1,5 @@
 {{- /*
-  An E2E-only stub Agent, rendered once per stub (agent-stub.yaml,
+  An E2E-only stub (AgentRuntime + Agent), rendered once per stub (agent-stub.yaml,
   agent-stub-swe.yaml). The two differ only in name and which
   identityProviders they declare, so the definition lives here once.
 
@@ -19,33 +19,68 @@
 {{- if not $v.acknowledgeNotForProduction }}
 {{- fail (printf "%s is an e2e-only test double that answers every request with a canned reply. Set its acknowledgeNotForProduction=true to enable it." $name) }}
 {{- end }}
-apiVersion: {{ $root.Values.crdApiVersion }}
+{{- /*
+  The stub's pod: a byo runtime (docs/adr/0065 §4), since the stub implements
+  runtime contract v2 itself (it is the conformance fixture). Named like the
+  Agent, so resilience.e2e.ts patches the pacing env on the AgentRuntime of
+  the same name.
+*/}}
+apiVersion: {{ include "communityComponents.apiVersion" $root }}
+kind: AgentRuntime
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "tools.labels" $root | nindent 4 }}
+    e2e: "true"
+spec:
+  type: byo
+  workload:
+    image: {{ $v.image }}
+    serviceAccountName: {{ $v.serviceAccountName }}
+    {{- /*
+      Turn pacing (catalog/agents/stub-agent/src/pacing.ts). Absent, the stub replies
+      immediately and behaves exactly as before. resilience.e2e.ts PATCHES these
+      on this CR between tests -- it needs a turn still in flight while it rolls
+      the engine or the orchestrator, and a silent turn to trip the idle window.
+      Declared here (rather than only patched in) so the field exists to patch and
+      so the default is visible.
+    */}}
+    env:
+      - name: STUB_NARRATE_FOR_MS
+        value: {{ $v.pacing.narrateForMs | quote }}
+      - name: STUB_NARRATE_EVERY_MS
+        value: {{ $v.pacing.narrateEveryMs | quote }}
+      - name: STUB_SILENT_FOR_MS
+        value: {{ $v.pacing.silentForMs | quote }}
+      {{- if $v.replyAckTimeoutMs }}
+      - name: AGENT_REPLY_ACK_TIMEOUT_MS
+        value: {{ $v.replyAckTimeoutMs | quote }}
+      {{- end }}
+    resources:
+      requests:
+        cpu: "50m"
+        memory: "64Mi"
+      limits:
+        cpu: "500m"
+        memory: "256Mi"
+---
+apiVersion: {{ include "communityComponents.apiVersion" $root }}
 kind: Agent
 metadata:
   name: {{ $name }}
   labels:
     {{- include "tools.labels" $root | nindent 4 }}
     e2e: "true"
-  annotations:
-    # Mirrors claude-code-swe-agent/opencode-swe-agent (the bridged pod
-    # agents this stands in for): without this, the Temporal engine's
-    # agentWorkflowNameFor (orchestrator/engines/temporal/internal/temporal/workflows/agent_workflow.go)
-    # would route this Agent to the declarative planner loop instead of
-    # BridgedAgentWorkflow, making the stub an unfaithful stand-in once a
-    # cluster routes turns through the Temporal engine.
-    durable-agents.dev/bridged: "true"
 spec:
-  description: >-
-    E2E test double. Speaks the real agent protocol (over the HTTP callback
-    channel) and returns a canned reply without calling a model. Not for production use.
-  input: Anything; the goal is echoed back rather than acted on.
-  output: A fixed acknowledgement carrying the goal and the credential env var names that arrived.
-  allowedRoles:
-    - writer
-  # Unprivileged, unlike claude-code-swe-agent: the stub needs only the HTTP
-  # callback channel (AKTIS_CALLBACK_URL / AKTIS_CALLBACK_SECRET, injected by
-  # the controller) -- no repo checkout, no git/gh, no egress.
-  tier: standard
+  runtimeRef:
+    name: {{ $name }}
+  access:
+    allowedRoles:
+      - writer
+    # Unprivileged, unlike claude-code-swe-agent: the stub needs only the HTTP
+    # callback channel (AKTIS_CALLBACK_URL / AKTIS_CALLBACK_SECRET, injected by
+    # the controller) -- no repo checkout, no git/gh, no egress.
+    tier: standard
   {{- if $v.identityLink.enabled }}
   {{- /*
     Mirrors the agent this stands in for. The authorization pre-flight derives
@@ -56,41 +91,21 @@ spec:
     the identity-keying spec's negative controls assert. A stub that declared
     no providers would sail past the gate and make that suite vacuous.
   */}}
-  identityProviders:
-    {{- range $v.identityLink.providers }}
-    - {{ . }}
-    {{- end }}
+  identity:
+    identityProviders:
+      {{- range $v.identityLink.providers }}
+      - {{ . }}
+      {{- end }}
   {{- end }}
-  image: {{ $v.image }}
-  serviceAccountName: {{ $v.serviceAccountName }}
-  {{- /*
-    Turn pacing (catalog/agents/stub-agent/src/pacing.ts). Absent, the stub replies
-    immediately and behaves exactly as before. resilience.e2e.ts PATCHES these
-    on this CR between tests -- it needs a turn still in flight while it rolls
-    the engine or the orchestrator, and a silent turn to trip the idle window.
-    Declared here (rather than only patched in) so the field exists to patch and
-    so the default is visible.
-  */}}
-  env:
-    - name: STUB_NARRATE_FOR_MS
-      value: {{ $v.pacing.narrateForMs | quote }}
-    - name: STUB_NARRATE_EVERY_MS
-      value: {{ $v.pacing.narrateEveryMs | quote }}
-    - name: STUB_SILENT_FOR_MS
-      value: {{ $v.pacing.silentForMs | quote }}
-    {{- if $v.replyAckTimeoutMs }}
-    - name: AGENT_REPLY_ACK_TIMEOUT_MS
-      value: {{ $v.replyAckTimeoutMs | quote }}
-    {{- end }}
-  resources:
-    requests:
-      cpu: "50m"
-      memory: "64Mi"
-    limits:
-      cpu: "500m"
-      memory: "256Mi"
-  orchestratorPrompt: |
-    {{- $v.orchestratorPrompt | default "Do not delegate to this agent. It is an end-to-end test double that\nreturns a canned reply without doing the requested work." | nindent 4 }}
-  agentPrompt: |
-    Unused: this agent makes no model call.
+  template:
+    inline:
+      description: >-
+        E2E test double. Speaks the real agent protocol (over the HTTP callback
+        channel) and returns a canned reply without calling a model. Not for production use.
+      input: Anything; the goal is echoed back rather than acted on.
+      output: A fixed acknowledgement carrying the goal and the credential env var names that arrived.
+      orchestratorPrompt: |
+        {{- $v.orchestratorPrompt | default "Do not delegate to this agent. It is an end-to-end test double that\nreturns a canned reply without doing the requested work." | nindent 8 }}
+      systemPrompt: |
+        Unused: this agent makes no model call.
 {{- end }}

@@ -81,8 +81,8 @@ type Store interface {
 	// The one deliberate exception to this package's RBAC discipline, and it
 	// answers a different question. Every other read here asks "which records
 	// may this CALLER reach?", because the system is deciding on that caller's
-	// behalf. An Agent's own `toolRefs` (upstream ADR 0028) asks "which tools
-	// did the OPERATOR declare this agent may call?" — a property of deployed
+	// behalf. An Agent revision's tool list (ADR 0028, 0065) asks "which tools
+	// did the OPERATOR declare this agent may call?" (here: the local Tool's package to run) — a property of deployed
 	// configuration, independent of whoever's turn happened to launch the
 	// agent, and the same question the upstream reconciler's own validation
 	// asks.

@@ -11,19 +11,22 @@ import {
 
 /**
  * MCP support against the REAL deployed stack (ADR 0045): the mcp-broker
- * discovering a real in-cluster MCP server, materializing MCPTool CRs, and
- * proxying a real tools/call under a per-user token.
+ * discovering a real in-cluster MCP server into its status, enforcing the
+ * server's per-tool policy (`spec.tools[]`, default-deny), and proxying a real
+ * tools/call under a per-user token. There is no MCPTool kind any more
+ * (docs/adr/0065): agents bind a server's tools directly.
  *
  * The contract between the engine client, the broker and the Go activity is
  * covered hermetically by `mcp-broker-contract.e2e.ts`. This covers the hops
  * that one cannot see, each of which has a scalp in this repo's history:
  *
- *   - whether the chart's hand-copied Role grants each process the mcptools it
- *     watches. core-controller's ClusterRole shipped missing a kind twice, the
+ *   - whether the chart's hand-copied Role grants each process the mcpservers
+ *     it watches. core-controller's ClusterRole shipped missing a kind twice, the
  *     broker's Role once, the orchestrator's once — every one crashloops rather
  *     than degrading, several screens into a log about something else.
- *   - whether the broker's REAL informer picks up an MCPServer and writes the
- *     derived MCPTools a fake k8s client cannot prove it would.
+ *   - whether the broker's REAL informer picks up an MCPServer and writes its
+ *     discoveredTools and Ready condition, which a fake k8s client cannot
+ *     prove it would.
  *   - whether the delegated token actually survives the whole path — engine →
  *     broker → the upstream server — and arrives as the CALLER, which the fake
  *     server's `whoami` reflects back so the test can see it.
@@ -41,12 +44,8 @@ const BROKER_SERVICE = "agent-controller-mcp-broker";
 const BROKER_TOKEN = "e2e-mcp-broker-token";
 const FAKE_URL = "http://fake-mcp-server.controller-agent.svc.cluster.local:8080/mcp";
 
-// The broker's CatalogIDFor sanitizes `mcp-<server>-<remoteTool>` to a legal k8s name
-// (clean names like these get no hash suffix).
-const toolName = (remote: string) => `mcp-${SERVER}-${remote}`;
-
-const serverManifest = (exposure: string) => `
-apiVersion: core.aktis.ai/v1alpha1
+const serverManifest = (tools: string) => `
+apiVersion: core.aktis.ai/v1alpha2
 kind: MCPServer
 metadata:
   name: ${SERVER}
@@ -57,26 +56,23 @@ spec:
   displayName: "Fake MCP"
   # Declaring an identity provider makes invocation run AS THE USER: the broker
   # requires a delegated token and never falls back to a shared credential.
-  identityProviders:
-    - github
-  exposure:
-${exposure}
+  identity:
+    identityProviders:
+      - github
+  access:
+    allowedRoles: [engineering]
+  # Default-deny: only the tools listed here are exposed.
+  tools:
+${tools}
 `;
 
-const expose = (remote: string, extra = "") =>
-  `    - remoteToolName: ${remote}\n      allowedRoles: [engineering]\n${extra}`;
+const expose = (remote: string, extra = "") => `    - name: ${remote}\n${extra}`;
 
 interface MCPServerStatus {
   status?: {
-    exposedTools?: number;
-    discoveredTools?: { name: string; exposed?: boolean }[];
+    discoveredTools?: { name: string; description?: string; inputSchema?: unknown }[];
     conditions?: { type: string; status: string }[];
   };
-}
-
-interface MCPToolCR {
-  metadata: { name: string; labels?: Record<string, string>; ownerReferences?: { kind: string; name: string }[] };
-  spec: { serverRef: string; remoteToolName: string; allowedRoles: string[]; identityProviders?: string[] };
 }
 
 async function deleteIfPresent(kind: string, name: string) {
@@ -88,15 +84,21 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  // Deleting the server cascades its MCPTools via their ownerReferences.
   await deleteIfPresent("mcpserver", SERVER);
 });
 
 describe("the CRDs this branch generates are the ones installed", () => {
-  it("has the mcpservers and mcptools CRDs", async () => {
+  it("has the mcpservers CRD, serving v1alpha2", async () => {
     const names = await kubectl(["get", "crd", "-o", "name"]);
     expect(names).toContain("mcpservers.core.aktis.ai");
-    expect(names).toContain("mcptools.core.aktis.ai");
+    const served = await kubectl([
+      "get",
+      "crd",
+      "mcpservers.core.aktis.ai",
+      "-o",
+      "jsonpath={.spec.versions[?(@.served==true)].name}",
+    ]);
+    expect(served.trim()).toBe("v1alpha2");
   });
 
   it("serves the MCPServer.spec fields the broker reads", async () => {
@@ -105,9 +107,9 @@ describe("the CRDs this branch generates are the ones installed", () => {
       "crd",
       "mcpservers.core.aktis.ai",
       "-o",
-      "jsonpath={.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties}",
+      'jsonpath={.spec.versions[?(@.name=="v1alpha2")].schema.openAPIV3Schema.properties.spec.properties}',
     ]);
-    for (const field of ["transport", "url", "exposure", "identityProviders", "secretEnv"]) {
+    for (const field of ["transport", "url", "tools", "exposeUnlistedTools", "identity", "access", "secretEnv"]) {
       expect(props, `MCPServer.spec is missing ${field}`).toContain(field);
     }
   });
@@ -144,14 +146,16 @@ const grantedKinds = (role: { rules: { apiGroups: string[]; resources: string[] 
       .flatMap((rule) => rule.resources),
   );
 
-describe("the chart grants every process the mcptools it watches", () => {
-  it("lets the mcp-broker read MCPServers and own MCPTools", async () => {
-    // The broker's watch 403s at startup and crashloops without these; the owned
-    // kind is what it must create, patch and delete (the existence rule §6).
+describe("the chart grants every process the MCP kinds it watches", () => {
+  it("lets the mcp-broker read MCPServers and write their status", async () => {
+    // The broker's watch 403s at startup and crashloops without these; it
+    // writes discoveredTools and Ready/Degraded to the status subresource.
     const granted = grantedKinds(await roleForSelector("app.kubernetes.io/name=mcp-broker"));
-    for (const kind of ["mcpservers", "mcpservers/status", "mcptools", "mcptools/status"]) {
+    for (const kind of ["mcpservers", "mcpservers/status"]) {
       expect([...granted], `the mcp-broker Role is missing ${kind}`).toContain(kind);
     }
+    // MCPTool is gone (docs/adr/0065); nothing should still ask for it.
+    expect([...granted]).not.toContain("mcptools");
   });
 
   it("lets the mcp-broker read the discovery Secrets a server names", async () => {
@@ -162,25 +166,22 @@ describe("the chart grants every process the mcptools it watches", () => {
     expect(secretVerbs).toContain("get");
   });
 
-  it("lets catalog-sync read MCPTools, so the planner can see them", async () => {
-    // Without this the mcptools informer's initial LIST 403s and catalog-sync
-    // crashloops; with it missing-but-quiet, every MCP tool is simply absent.
+  it("lets catalog-sync read MCPServers, so the planner can see their tools", async () => {
+    // MCP tools reach the catalog from each server's discoveredTools and
+    // spec.tools[] policy. Without this the informer's initial LIST 403s and
+    // catalog-sync crashloops; missing-but-quiet, every MCP tool is absent.
     const granted = grantedKinds(await roleForSelector("app.kubernetes.io/component=catalog-sync"));
-    expect([...granted]).toContain("mcptools");
-  });
-
-  it("does not grant the orchestrator MCPTools: catalog-sync owns the catalog (docs/adr/0053)", async () => {
-    const granted = grantedKinds(await roleForSelector("app.kubernetes.io/name=agent-orchestrator"));
+    expect([...granted]).toContain("mcpservers");
     expect([...granted]).not.toContain("mcptools");
   });
 });
 
-describe("the broker discovers the fake server and materializes its tools", () => {
+describe("the broker discovers the fake server into its status", () => {
   beforeAll(async () => {
     await kubectlApplyStdin(serverManifest(`${expose("echo")}${expose("whoami")}`));
   });
 
-  it("reports the server's full inventory on status, marking the exposed ones", async () => {
+  it("reports the server's full inventory on status, with schemas", async () => {
     const status = await waitFor(
       "the MCPServer status carries the discovered tools",
       async () => {
@@ -190,77 +191,63 @@ describe("the broker discovers the fake server and materializes its tools", () =
       { timeoutMs: 90_000 },
     );
 
-    const byName = new Map((status.discoveredTools ?? []).map((t) => [t.name, t.exposed]));
-    // The fake server advertises all three; the status reports all three.
+    // discoveredTools is a report, not a grant: the fake server advertises all
+    // three, so the status lists all three, boom included, though only echo and
+    // whoami are in spec.tools[].
+    const names = (status.discoveredTools ?? []).map((t) => t.name);
     for (const t of ["echo", "whoami", "boom"]) {
-      expect([...byName.keys()], `status is missing ${t}`).toContain(t);
+      expect(names, `status is missing ${t}`).toContain(t);
     }
-    // Exposed per the operator's map: echo/whoami yes, boom no.
-    expect(byName.get("echo")).toBe(true);
-    expect(byName.get("whoami")).toBe(true);
-    expect(byName.get("boom")).toBe(false);
-    expect(status.exposedTools).toBe(2);
+    const echo = status.discoveredTools?.find((t) => t.name === "echo");
+    expect(echo?.inputSchema, "echo's inputSchema is copied verbatim").toBeDefined();
     expect(status.conditions?.find((c) => c.type === "Ready")?.status).toBe("True");
   });
 
-  it("materializes an MCPTool for each exposed tool, owned by the server", async () => {
-    const tool = await waitFor(
-      "the echo MCPTool is materialized",
-      async () => {
-        const got = await kubectlJson<MCPToolCR | { metadata?: undefined }>([
-          "get",
-          "mcptool",
-          toolName("echo"),
-          "-o",
-          "json",
-        ]).catch(() => ({}) as { metadata?: undefined });
-        return got.metadata ? (got as MCPToolCR) : undefined;
-      },
-      { timeoutMs: 90_000 },
-    );
-
-    expect(tool.spec.serverRef).toBe(SERVER);
-    expect(tool.spec.remoteToolName).toBe("echo");
-    expect(tool.spec.allowedRoles).toEqual(["engineering"]);
-    expect(tool.spec.identityProviders).toEqual(["github"]);
-    // Owned by its MCPServer, so deleting the server cascades the tool.
-    expect(tool.metadata.ownerReferences?.some((o) => o.kind === "MCPServer" && o.name === SERVER)).toBe(true);
-
-    // boom was advertised but never exposed → no MCPTool.
-    const boom = await kubectl(["get", "mcptool", toolName("boom"), "--ignore-not-found", "-o", "name"]);
-    expect(boom.trim()).toBe("");
-  });
-
-  it("deletes a tool's MCPTool when the operator withdraws its exposure (§6)", async () => {
-    // Re-apply the server exposing only echo. whoami's derived tool must leave
-    // the catalog rather than linger as a tombstone that fails when invoked.
-    await kubectlApplyStdin(serverManifest(expose("echo")));
+  it("stops proxying a tool once the operator disables it", async () => {
+    // Re-apply the server with whoami withdrawn (disabled keeps the policy on
+    // record). The broker must refuse it, rather than keep a stale grant.
+    await kubectlApplyStdin(serverManifest(`${expose("echo")}${expose("whoami", "      disabled: true\n")}`));
 
     await waitFor(
-      "the whoami MCPTool is removed",
-      async () => {
-        const got = await kubectl(["get", "mcptool", toolName("whoami"), "--ignore-not-found", "-o", "name"]);
-        return got.trim() === "" ? true : undefined;
-      },
+      "the broker refuses the disabled whoami",
+      async () => ((await callStatus("whoami", 18084)) === 404 ? true : undefined),
       { timeoutMs: 90_000 },
     );
-
-    // The still-exposed tool stays.
-    const echo = await kubectl(["get", "mcptool", toolName("echo"), "--ignore-not-found", "-o", "name"]);
-    expect(echo.trim()).not.toBe("");
+    // The still-listed tool keeps working.
+    expect(await callStatus("echo", 18084)).toBe(200);
 
     // Restore both for the invocation block below.
     await kubectlApplyStdin(serverManifest(`${expose("echo")}${expose("whoami")}`));
     await waitFor(
-      "whoami is materialized again",
-      async () => {
-        const got = await kubectl(["get", "mcptool", toolName("whoami"), "--ignore-not-found", "-o", "name"]);
-        return got.trim() !== "" ? true : undefined;
-      },
+      "whoami is proxied again",
+      async () => ((await callStatus("whoami", 18084)) === 200 ? true : undefined),
       { timeoutMs: 90_000 },
     );
   });
 });
+
+/**
+ * Who the engine says is calling (the broker checks it against the server's
+ * and the tool's access, and fails closed without it). Holds the test
+ * server's allowedRoles.
+ */
+const CALLER = { roles: ["engineering"], principals: [] as string[] };
+
+/** POSTs a call to `tool` through the broker with a delegated token; returns the HTTP status. */
+async function callStatus(tool: string, localPort: number): Promise<number> {
+  return withPortForward(BROKER_SERVICE, 8080, localPort, async (_url, forward) => {
+    const res = await fetchThrough(forward, `/servers/${SERVER}/tools/${tool}/call`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${BROKER_TOKEN}`,
+        "x-delegated-token": "t",
+      },
+      body: JSON.stringify({ arguments: { text: "probe" }, caller: CALLER }),
+    });
+    return res.status;
+  });
+}
 
 describe("the broker proxies a real call as the caller", () => {
   const callPath = (tool: string) => `/servers/${SERVER}/tools/${tool}/call`;
@@ -278,7 +265,7 @@ describe("the broker proxies a real call as the caller", () => {
           authorization: `Bearer ${BROKER_TOKEN}`,
           "x-delegated-token": DELEGATED,
         },
-        body: JSON.stringify({ arguments: {} }),
+        body: JSON.stringify({ arguments: {}, caller: CALLER }),
       });
       expect(res.status).toBe(200);
       return (await res.json()) as { result: string; isError: boolean };
@@ -297,7 +284,7 @@ describe("the broker proxies a real call as the caller", () => {
           authorization: `Bearer ${BROKER_TOKEN}`,
           "x-delegated-token": "t",
         },
-        body: JSON.stringify({ arguments: { text: "e2e-hello" } }),
+        body: JSON.stringify({ arguments: { text: "e2e-hello" }, caller: CALLER }),
       });
       expect(res.status).toBe(200);
       return (await res.json()) as { result: string };
@@ -312,7 +299,7 @@ describe("the broker proxies a real call as the caller", () => {
       const res = await fetchThrough(forward, callPath("whoami"), {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${BROKER_TOKEN}` },
-        body: JSON.stringify({ arguments: {} }),
+        body: JSON.stringify({ arguments: {}, caller: CALLER }),
       });
       return res.status;
     });
@@ -328,16 +315,17 @@ describe("the broker proxies a real call as the caller", () => {
           authorization: "Bearer not-the-token",
           "x-delegated-token": "t",
         },
-        body: JSON.stringify({ arguments: {} }),
+        body: JSON.stringify({ arguments: {}, caller: CALLER }),
       });
       return res.status;
     });
     expect(status).toBe(401);
   });
 
-  it("refuses an unexposed tool with 404", async () => {
-    // boom is advertised by the server but never exposed; the broker refuses to
-    // proxy it even though it exists (the operator is truth for permission, §6).
+  it("refuses an unlisted tool with 404", async () => {
+    // boom is advertised by the server but not in spec.tools[] and the server
+    // does not set exposeUnlistedTools, so the broker refuses to proxy it even
+    // though it exists (default-deny; the operator is truth for permission).
     const status = await withPortForward(BROKER_SERVICE, 8080, 18089, async (_url, forward) => {
       const res = await fetchThrough(forward, callPath("boom"), {
         method: "POST",
@@ -346,7 +334,7 @@ describe("the broker proxies a real call as the caller", () => {
           authorization: `Bearer ${BROKER_TOKEN}`,
           "x-delegated-token": "t",
         },
-        body: JSON.stringify({ arguments: {} }),
+        body: JSON.stringify({ arguments: {}, caller: CALLER }),
       });
       return res.status;
     });

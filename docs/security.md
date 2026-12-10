@@ -283,7 +283,7 @@ Copilot-CLI-based `copilot-swe`/`copilot-swe-agent` (see
   radius to **the linked human's own GitHub permissions** rather than
   whatever the shared PAT/App installation was scoped to, and correspondingly
   widens `agent-orchestrator`'s own k8s RBAC with `secrets: create`/`patch`
-  (gated behind `identityLink.enabled`, same discipline as the LocalTool-
+  (gated behind `identityLink.enabled`, same discipline as the local-Tool-
   gated `secrets: get` grant below). The deny-rule/branch-protection layers
   immediately below are unchanged and still required either way — a
   compromised per-user token is still live for its own lifetime (~8h, or up
@@ -341,14 +341,14 @@ Copilot-CLI-based `copilot-swe`/`copilot-swe-agent` (see
   user or the LLM planner reads. Blast radius, if the workflow's state
   were compromised, remains bounded to the App's installed repositories.
 
-## LocalTool: registry code execution inside the orchestrator pod (ADR 0014)
+## Local Tools: registry code execution inside the orchestrator pod (ADR 0014)
 
-`LocalTool` CRs run tool code **inside the orchestrator pod** — pulled from a
-language registry at runtime and executed by a per-language bubblewrap sidecar —
-instead of as an isolated k8s Job. This is a deliberate isolation-for-latency
+`Tool` CRs with `kind: local` (formerly the `LocalTool` kind) run tool code
+**inside the orchestrator pod** — pulled from a language registry at runtime
+and executed by a per-language bubblewrap sidecar — instead of as an isolated k8s Job. This is a deliberate isolation-for-latency
 trade and the highest-trust surface in the repo. Threats and mitigations:
 
-- **Arbitrary registry code execution.** Creating a `LocalTool` causes
+- **Arbitrary registry code execution.** Creating a `kind: local` Tool causes
   third-party code to be fetched and run in-pod. Treat CR create/update as a
   **privileged operation** and gate it with k8s RBAC. Integrity is enforced
   fail-closed: exact version pinning (ranges/tags rejected), sha256 checksum
@@ -365,7 +365,7 @@ trade and the highest-trust surface in the repo. Threats and mitigations:
   resolved by the orchestrator and passed over the pod-local unix socket. (The
   PID namespace is deliberately not unshared — a fresh `/proc` mount is rejected
   under a container runtime's masked `/proc`; the bound `/proc` is reused.)
-- **Network is default-deny, per-tool opt-in** (`spec.network`). Enforced by the
+- **Network is default-deny, per-tool opt-in** (`spec.local.network`). Enforced by the
   sidecar's own network namespace (unshared, interface-less, unless opted in).
   **Caveat:** sidecars share the *pod's* network namespace with the orchestrator,
   so a k8s `NetworkPolicy` cannot distinguish them — the bwrap namespace is the
@@ -382,7 +382,7 @@ trade and the highest-trust surface in the repo. Threats and mitigations:
   `automountServiceAccountToken: false` and projects the ServiceAccount token
   only into the orchestrator container, so a compromised tool/sidecar cannot use
   the orchestrator's cluster credentials. The orchestrator's Role gains only
-  `secrets: get` (for `secretEnv`) when LocalTools are enabled.
+  `secrets: get` (for `secretEnv`) when local Tools are enabled.
 - **Disabled by default.** The Helm feature (`localTool.enabled`) is off unless
   turned on, and operators trim `localTool.runtimes` to the languages they use.
 

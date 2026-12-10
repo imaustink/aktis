@@ -1,5 +1,5 @@
 // Package registry holds what the broker needs to act on each MCPServer: the
-// CR itself (for its url, exposure map and identityProviders) and the resolved
+// CR itself (for its url, spec.tools policy and identity) and the resolved
 // DISCOVERY credential.
 package registry
 
@@ -15,7 +15,7 @@ import (
 // `secretEnv` (ADR 0045 §5) — not on the request path, which would put a Secret
 // read in front of every discovery pass and every invocation. It is used ONLY
 // for tools/list and for a tools/call to a server that declares no
-// identityProviders; a server that runs as the user never has it spent on a
+// identity.identityProviders; a server that runs as the user never has it spent on a
 // call (see the server package).
 type Binding struct {
 	Name string

@@ -141,7 +141,7 @@ func ConfigFromEnv(getenv func(string) string) Config {
 	return Config{
 		Namespace:               orDefault("AGENT_NAMESPACE", "default"),
 		CRDGroup:                orDefault("AGENT_CRD_GROUP", "core.aktis.ai"),
-		CRDVersion:              orDefault("AGENT_CRD_VERSION", "v1alpha1"),
+		CRDVersion:              orDefault("AGENT_CRD_VERSION", "v1alpha2"),
 		QdrantURL:               orDefault("AGENT_QDRANT_URL", "http://localhost:6333"),
 		QdrantAPIKey:            getenv("AGENT_QDRANT_API_KEY"),
 		QdrantGRPCPort:          int(num("AGENT_QDRANT_GRPC_PORT", 6334)),

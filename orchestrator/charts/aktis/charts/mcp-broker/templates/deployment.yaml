@@ -37,8 +37,8 @@ spec:
           env:
             - name: PORT
               value: {{ .Values.service.port | quote }}
-            # The namespace the broker watches for MCPServer CRs, reads their
-            # discovery Secrets from, and writes derived MCPTool CRs in. Defaults
+            # The namespace the broker watches for MCPServer CRs (writing their
+            # status) and reads their discovery Secrets from. Defaults
             # to the release namespace; set mcpNamespace (or the umbrella chart's
             # global.knowledgeBaseNamespace) to pin it to the catalog namespace.
             - name: NAMESPACE

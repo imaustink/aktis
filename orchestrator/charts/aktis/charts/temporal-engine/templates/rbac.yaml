@@ -45,13 +45,22 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "get", "update", "patch"]
-  # An agent-identity Tool or MCPTool (docs/adr/0049 step 5) presents its
+  # An agent-identity Tool or MCPServer (docs/adr/0049 step 5) presents its
   # providers' IdentityProvider.spec.agentCredential: the worker reads the
   # IdentityProvider, then the Secret it names (with the `get` above), only
   # when that Secret is labelled core.aktis.ai/agent-credential=true.
   - apiGroups: ["core.aktis.ai"]
     resources: ["identityproviders"]
     verbs: ["get"]
+  # The v1alpha2 run chain (docs/adr/0065 §2): a run launches from its Agent's
+  # serving AgentRevision (the compiled, immutable config the `config`
+  # down-message is built from); the builtin loop takes its model from the
+  # revision's ModelConfig, whose credential Secret it reads with the `get`
+  # above. Tools and MCPServers are read per call to check the revision's
+  # binding against the live policy. Read-only.
+  - apiGroups: ["core.aktis.ai"]
+    resources: ["agents", "agentrevisions", "agenttemplates", "agentruntimes", "modelconfigs", "tools", "skills", "mcpservers"]
+    verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

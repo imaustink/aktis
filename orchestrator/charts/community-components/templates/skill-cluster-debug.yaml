@@ -1,5 +1,5 @@
 {{- if .Values.skills.clusterDebug.enabled }}
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: Skill
 metadata:
   name: cluster-debug-skill
@@ -23,11 +23,11 @@ spec:
     to investigate.
   # No allowedRoles here (ADR 0011): a Skill carries no RBAC of its own.
   # Who can retrieve this skill is derived as the intersection of its
-  # toolRefs' Tool.spec.allowedRoles (here: kubectl-readonly ∩ signoz-query,
+  # tools' Tool.spec.access.allowedRoles (here: kubectl-readonly ∩ signoz-query,
   # both reader-only).
-  toolRefs:
-    - kubectl-readonly
-    - signoz-query
+  tools:
+    - toolRef: { kind: Tool, name: kubectl-readonly }
+    - toolRef: { kind: Tool, name: signoz-query }
   markdown: |
     # Cluster Debugging
 

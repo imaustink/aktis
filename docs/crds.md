@@ -71,18 +71,8 @@ namespace, or `"*"`. Everything else is same-namespace.
 
 ## How they relate
 
-```
-Agent ──runtimeRef──▶ AgentRuntime ──egressPolicyRefs──▶ EgressPolicy
-  │  └─template.ref──▶ AgentTemplate ──modelConfigRef──▶ ModelConfig
-  │                       ├─tools[].toolRef──▶ Tool | MCPServer
-  │                       ├─skills[].skillRef──▶ Skill ──tools[]/subAgents[]──▶ …
-  │                       └─subAgents[].agentRef──▶ Agent
-  └─(compiled)──▶ AgentRevision ◀──revisionRef── AgentRun ──▶ Job
-Tool ◀──toolRef── ToolRun ──▶ Job
-Tool, MCPServer, Agent, AgentRuntime, ModelConfig, Connection ──▶ IdentityProvider
-KnowledgeBase ──corpusRefs──▶ Corpus ──connectionRef──▶ Connection
-EventTrigger ──sourceRef──▶ EventSource;  target ──▶ Agent | Skill | Tool
-```
+![The custom resources by group and the references between them: an Agent names an AgentRuntime (runtimeRef) and an AgentTemplate (template.ref), which names a ModelConfig, Skills, Tools and MCPServers and sub-agents; the Agent compiles to an immutable AgentRevision that AgentRuns name; ToolRuns name Tools; the runtime names EgressPolicies; a KnowledgeBase derives a Skill from Corpora and Connections; an EventTrigger names an EventSource and targets an Agent, Skill or Tool; Tool, MCPServer, Agent, AgentRuntime, ModelConfig and Connection reference IdentityProvider](diagrams/crds-light.svg#gh-light-mode-only)
+![The custom resources by group and the references between them: an Agent names an AgentRuntime (runtimeRef) and an AgentTemplate (template.ref), which names a ModelConfig, Skills, Tools and MCPServers and sub-agents; the Agent compiles to an immutable AgentRevision that AgentRuns name; ToolRuns name Tools; the runtime names EgressPolicies; a KnowledgeBase derives a Skill from Corpora and Connections; an EventTrigger names an EventSource and targets an Agent, Skill or Tool; Tool, MCPServer, Agent, AgentRuntime, ModelConfig and Connection reference IdentityProvider](diagrams/crds-dark.svg#gh-dark-mode-only)
 
 ### Shared blocks
 

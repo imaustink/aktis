@@ -18,7 +18,7 @@ recipePublisher:
 webSearch:
   enabled: true
 # web-fetch has no external dependency -- it's on here so the web-search-skill
-# (which needs both toolRefs) actually has a non-empty audience.
+# (which needs both tools) actually has a non-empty audience.
 webFetch:
   enabled: true
 # opencode-swe (the privileged GitHub coding agent, calling Anthropic

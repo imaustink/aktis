@@ -33,8 +33,11 @@ type LaunchAgentRunInput struct {
 	// RunID names the AgentRun CR and is the protocol's agent_run_id. The
 	// workflow generates it once (SideEffect) so activity retries stay
 	// idempotent.
-	RunID          string `json:"runId"`
-	AgentRef       string `json:"agentRef"`
+	RunID    string `json:"runId"`
+	AgentRef string `json:"agentRef"`
+	// RevisionRef is the AgentRevision the run starts on (docs/adr/0065 §2):
+	// the serving revision the workflow's agent descriptor was read from.
+	RevisionRef    string `json:"revisionRef"`
 	Goal           string `json:"goal"`
 	WorkflowID     string `json:"workflowId"`
 	TimeoutSeconds int32  `json:"timeoutSeconds,omitempty"`
@@ -137,9 +140,10 @@ func (a *AgentRunActivities) LaunchAgentRun(ctx context.Context, in LaunchAgentR
 
 	capture := contentCapture(a.ContentCeiling, in.ContentEligible)
 	err := a.Launcher.Launch(ctx, agentrun.LaunchSpec{
-		Name:     in.RunID,
-		AgentRef: in.AgentRef,
-		Goal:     in.Goal,
+		Name:        in.RunID,
+		AgentRef:    in.AgentRef,
+		RevisionRef: in.RevisionRef,
+		Goal:        in.Goal,
 		CallbackURL: fmt.Sprintf("%s/callback/%s/%s",
 			strings.TrimRight(a.CallbackBaseURL, "/"), in.WorkflowID, in.RunID),
 		TimeoutSeconds: in.TimeoutSeconds,

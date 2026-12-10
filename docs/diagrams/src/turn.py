@@ -42,7 +42,7 @@ def build():
     e = EY
     s.plate(0, e, 42, 15.4, color="amber", label="EXECUTE")
     execs = [("amber", "Tool Job", "container · ToolRun CR"), ("amber", "child agent", "loop · steps · AgentRun"),
-             ("blue", "executor sidecar", "LocalTool · ADR 0014"), ("blue", "knowledge base", "in-worker · ADR 0039"),
+             ("blue", "executor sidecar", "local Tool · ADR 0014"), ("blue", "knowledge base", "in-worker · ADR 0039"),
              ("blue", "mcp-broker", "MCP tool · ADR 0045"), ("purple", "caller tool", "turn ends · ADR 0035")]
     for i, (c, n, sub) in enumerate(execs):
         x = 1 + i * 6.8
