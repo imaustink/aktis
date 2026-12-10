@@ -45,22 +45,6 @@ type AgentUpMessage struct {
 	Result *structpb.Value `protobuf:"bytes,9,opt,name=result,proto3" json:"result,omitempty"`
 	// failed.
 	Code *string `protobuf:"bytes,10,opt,name=code,proto3,oneof" json:"code,omitempty"`
-	// opencode_event: one raw event from the agent's local session server,
-	// forwarded verbatim for a live viewer. Best-effort. Unused; kept for wire
-	// compatibility (ADR 0064).
-	Event *structpb.Value `protobuf:"bytes,11,opt,name=event,proto3" json:"event,omitempty"`
-	// opencode_response: the reply to a down `opencode_request`, correlated by
-	// requestId. Unused; kept for wire compatibility (ADR 0064).
-	RequestId *string         `protobuf:"bytes,12,opt,name=request_id,json=requestId,proto3,oneof" json:"request_id,omitempty"`
-	Status    *int32          `protobuf:"varint,13,opt,name=status,proto3,oneof" json:"status,omitempty"`
-	Body      *structpb.Value `protobuf:"bytes,14,opt,name=body,proto3" json:"body,omitempty"`
-	// session_idle: the agent has replied but stays resident (and tunnelable)
-	// until this ISO 8601 time unless it sees more activity first. Unused; kept
-	// for wire compatibility (ADR 0064).
-	LiveUntil *string `protobuf:"bytes,15,opt,name=live_until,json=liveUntil,proto3,oneof" json:"live_until,omitempty"`
-	// session_ended: the agent is about to exit. Unused; kept for wire
-	// compatibility (ADR 0064).
-	Reason *string `protobuf:"bytes,16,opt,name=reason,proto3,oneof" json:"reason,omitempty"`
 	// tool_call: the agent's own loop calling a tool it was granted. Answered
 	// by a down `tool_result` with the same callId; several may be outstanding.
 	CallId *string `protobuf:"bytes,17,opt,name=call_id,json=callId,proto3,oneof" json:"call_id,omitempty"`
@@ -71,9 +55,12 @@ type AgentUpMessage struct {
 	// with, a review verdict). Carried to the invocation record and delivered
 	// in the run-completion event (docs/adr/0052 §2). Distinct from `result`,
 	// which agents use as an opaque continuation token.
-	Outcome       *structpb.Struct `protobuf:"bytes,20,opt,name=outcome,proto3" json:"outcome,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Outcome *structpb.Struct `protobuf:"bytes,20,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	// ready: the contract version this runtime implements (ADR 0065). The
+	// orchestrator refuses a runtime older than it supports.
+	ContractVersion *uint32 `protobuf:"varint,21,opt,name=contract_version,json=contractVersion,proto3,oneof" json:"contract_version,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *AgentUpMessage) Reset() {
@@ -176,48 +163,6 @@ func (x *AgentUpMessage) GetCode() string {
 	return ""
 }
 
-func (x *AgentUpMessage) GetEvent() *structpb.Value {
-	if x != nil {
-		return x.Event
-	}
-	return nil
-}
-
-func (x *AgentUpMessage) GetRequestId() string {
-	if x != nil && x.RequestId != nil {
-		return *x.RequestId
-	}
-	return ""
-}
-
-func (x *AgentUpMessage) GetStatus() int32 {
-	if x != nil && x.Status != nil {
-		return *x.Status
-	}
-	return 0
-}
-
-func (x *AgentUpMessage) GetBody() *structpb.Value {
-	if x != nil {
-		return x.Body
-	}
-	return nil
-}
-
-func (x *AgentUpMessage) GetLiveUntil() string {
-	if x != nil && x.LiveUntil != nil {
-		return *x.LiveUntil
-	}
-	return ""
-}
-
-func (x *AgentUpMessage) GetReason() string {
-	if x != nil && x.Reason != nil {
-		return *x.Reason
-	}
-	return ""
-}
-
 func (x *AgentUpMessage) GetCallId() string {
 	if x != nil && x.CallId != nil {
 		return *x.CallId
@@ -246,6 +191,13 @@ func (x *AgentUpMessage) GetOutcome() *structpb.Struct {
 	return nil
 }
 
+func (x *AgentUpMessage) GetContractVersion() uint32 {
+	if x != nil && x.ContractVersion != nil {
+		return *x.ContractVersion
+	}
+	return 0
+}
+
 // orchestrator -> agent.
 type AgentDownMessage struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
@@ -260,13 +212,6 @@ type AgentDownMessage struct {
 	// signal: a generic out-of-band control signal (extension point).
 	Name *string         `protobuf:"bytes,7,opt,name=name,proto3,oneof" json:"name,omitempty"`
 	Data *structpb.Value `protobuf:"bytes,8,opt,name=data,proto3" json:"data,omitempty"`
-	// opencode_request: an HTTP call to forward into the agent's local session
-	// server; answered by an up `opencode_response` with the same requestId.
-	// Unused; kept for wire compatibility (ADR 0064).
-	RequestId *string         `protobuf:"bytes,9,opt,name=request_id,json=requestId,proto3,oneof" json:"request_id,omitempty"`
-	Method    *string         `protobuf:"bytes,10,opt,name=method,proto3,oneof" json:"method,omitempty"`
-	Path      *string         `protobuf:"bytes,11,opt,name=path,proto3,oneof" json:"path,omitempty"`
-	Body      *structpb.Value `protobuf:"bytes,12,opt,name=body,proto3" json:"body,omitempty"`
 	// reply_ack: confirms the up `reply`/`failed` with this seq was received.
 	// The agent holds its concluding message, re-offering it, until acked, so a
 	// lost delivery does not lose the turn's outcome. Over HTTP the
@@ -276,10 +221,13 @@ type AgentDownMessage struct {
 	AckSeq *uint32 `protobuf:"varint,13,opt,name=ack_seq,json=ackSeq,proto3,oneof" json:"ack_seq,omitempty"`
 	// tool_result: the answer to an up `tool_call` with the same callId.
 	// `result` is meaningful when ok, `error` when not.
-	CallId        *string         `protobuf:"bytes,14,opt,name=call_id,json=callId,proto3,oneof" json:"call_id,omitempty"`
-	Ok            *bool           `protobuf:"varint,15,opt,name=ok,proto3,oneof" json:"ok,omitempty"`
-	Result        *structpb.Value `protobuf:"bytes,16,opt,name=result,proto3" json:"result,omitempty"`
-	Error         *string         `protobuf:"bytes,17,opt,name=error,proto3,oneof" json:"error,omitempty"`
+	CallId *string         `protobuf:"bytes,14,opt,name=call_id,json=callId,proto3,oneof" json:"call_id,omitempty"`
+	Ok     *bool           `protobuf:"varint,15,opt,name=ok,proto3,oneof" json:"ok,omitempty"`
+	Result *structpb.Value `protobuf:"bytes,16,opt,name=result,proto3" json:"result,omitempty"`
+	Error  *string         `protobuf:"bytes,17,opt,name=error,proto3,oneof" json:"error,omitempty"`
+	// config: everything this run needs, sent once after `ready` and before
+	// the first `prompt` (ADR 0065 §3).
+	Config        *AgentRunConfig `protobuf:"bytes,18,opt,name=config,proto3" json:"config,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -370,34 +318,6 @@ func (x *AgentDownMessage) GetData() *structpb.Value {
 	return nil
 }
 
-func (x *AgentDownMessage) GetRequestId() string {
-	if x != nil && x.RequestId != nil {
-		return *x.RequestId
-	}
-	return ""
-}
-
-func (x *AgentDownMessage) GetMethod() string {
-	if x != nil && x.Method != nil {
-		return *x.Method
-	}
-	return ""
-}
-
-func (x *AgentDownMessage) GetPath() string {
-	if x != nil && x.Path != nil {
-		return *x.Path
-	}
-	return ""
-}
-
-func (x *AgentDownMessage) GetBody() *structpb.Value {
-	if x != nil {
-		return x.Body
-	}
-	return nil
-}
-
 func (x *AgentDownMessage) GetAckSeq() uint32 {
 	if x != nil && x.AckSeq != nil {
 		return *x.AckSeq
@@ -433,43 +353,391 @@ func (x *AgentDownMessage) GetError() string {
 	return ""
 }
 
+func (x *AgentDownMessage) GetConfig() *AgentRunConfig {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
+// The compiled configuration of one agent run (ADR 0065 §3). Built by the
+// orchestrator from the Agent (and, from v1alpha2, its AgentRevision) plus
+// the run's own settings. A runtime uses what it can and ignores the rest.
+type AgentRunConfig struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The contract version this config follows. 2 is the first.
+	Version *uint32 `protobuf:"varint,1,opt,name=version,proto3,oneof" json:"version,omitempty"`
+	// The agent's system prompt (appended to the runtime's own, if it has one).
+	SystemPrompt *string `protobuf:"bytes,2,opt,name=system_prompt,json=systemPrompt,proto3,oneof" json:"system_prompt,omitempty"`
+	// The model to use. Absent: the runtime's default.
+	Model *ModelSpec `protobuf:"bytes,3,opt,name=model,proto3" json:"model,omitempty"`
+	// The tools this run may call through `tool_call`, as granted to the agent
+	// (the orchestrator re-checks every call).
+	Tools []*ToolSpec `protobuf:"bytes,4,rep,name=tools,proto3" json:"tools,omitempty"`
+	// Skills materialised into the pod's filesystem.
+	Skills []*SkillSpec `protobuf:"bytes,5,rep,name=skills,proto3" json:"skills,omitempty"`
+	// A JSON Schema the final reply's `result` must satisfy, when set.
+	OutputSchema *structpb.Struct `protobuf:"bytes,6,opt,name=output_schema,json=outputSchema,proto3" json:"output_schema,omitempty"`
+	// Upper bound on the runtime's own loop, when set.
+	MaxIterations *uint32 `protobuf:"varint,7,opt,name=max_iterations,json=maxIterations,proto3,oneof" json:"max_iterations,omitempty"`
+	// The run's own settings (formerly AGENT_* env).
+	// Whether the run must not write (ADR 0048). Enforcing it is the agent's job.
+	ReadOnly *bool `protobuf:"varint,8,opt,name=read_only,json=readOnly,proto3,oneof" json:"read_only,omitempty"`
+	// Structured run parameters (ADR 0048).
+	Params map[string]string `protobuf:"bytes,9,rep,name=params,proto3" json:"params,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// The structured outcome the run reports (ADR 0055), e.g. "verdict".
+	Outcome *string `protobuf:"bytes,10,opt,name=outcome,proto3,oneof" json:"outcome,omitempty"`
+	// Whose identity writes act as (ADR 0049), e.g. "user", "app".
+	IdentityMode *string `protobuf:"bytes,11,opt,name=identity_mode,json=identityMode,proto3,oneof" json:"identity_mode,omitempty"`
+	// Whether telemetry may record prompt and output text (ADR 0050 §5).
+	CaptureContent *bool `protobuf:"varint,12,opt,name=capture_content,json=captureContent,proto3,oneof" json:"capture_content,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *AgentRunConfig) Reset() {
+	*x = AgentRunConfig{}
+	mi := &file_aktis_protocol_v1_agent_protocol_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentRunConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentRunConfig) ProtoMessage() {}
+
+func (x *AgentRunConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_aktis_protocol_v1_agent_protocol_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentRunConfig.ProtoReflect.Descriptor instead.
+func (*AgentRunConfig) Descriptor() ([]byte, []int) {
+	return file_aktis_protocol_v1_agent_protocol_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *AgentRunConfig) GetVersion() uint32 {
+	if x != nil && x.Version != nil {
+		return *x.Version
+	}
+	return 0
+}
+
+func (x *AgentRunConfig) GetSystemPrompt() string {
+	if x != nil && x.SystemPrompt != nil {
+		return *x.SystemPrompt
+	}
+	return ""
+}
+
+func (x *AgentRunConfig) GetModel() *ModelSpec {
+	if x != nil {
+		return x.Model
+	}
+	return nil
+}
+
+func (x *AgentRunConfig) GetTools() []*ToolSpec {
+	if x != nil {
+		return x.Tools
+	}
+	return nil
+}
+
+func (x *AgentRunConfig) GetSkills() []*SkillSpec {
+	if x != nil {
+		return x.Skills
+	}
+	return nil
+}
+
+func (x *AgentRunConfig) GetOutputSchema() *structpb.Struct {
+	if x != nil {
+		return x.OutputSchema
+	}
+	return nil
+}
+
+func (x *AgentRunConfig) GetMaxIterations() uint32 {
+	if x != nil && x.MaxIterations != nil {
+		return *x.MaxIterations
+	}
+	return 0
+}
+
+func (x *AgentRunConfig) GetReadOnly() bool {
+	if x != nil && x.ReadOnly != nil {
+		return *x.ReadOnly
+	}
+	return false
+}
+
+func (x *AgentRunConfig) GetParams() map[string]string {
+	if x != nil {
+		return x.Params
+	}
+	return nil
+}
+
+func (x *AgentRunConfig) GetOutcome() string {
+	if x != nil && x.Outcome != nil {
+		return *x.Outcome
+	}
+	return ""
+}
+
+func (x *AgentRunConfig) GetIdentityMode() string {
+	if x != nil && x.IdentityMode != nil {
+		return *x.IdentityMode
+	}
+	return ""
+}
+
+func (x *AgentRunConfig) GetCaptureContent() bool {
+	if x != nil && x.CaptureContent != nil {
+		return *x.CaptureContent
+	}
+	return false
+}
+
+// The model a run uses. Credentials are not here: they reach the runtime as
+// env (and, from ADR 0065 §5, only as placeholders the egress proxy replaces).
+type ModelSpec struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// "anthropic", "openai", ...
+	Provider *string `protobuf:"bytes,1,opt,name=provider,proto3,oneof" json:"provider,omitempty"`
+	// The provider's model id.
+	Model *string `protobuf:"bytes,2,opt,name=model,proto3,oneof" json:"model,omitempty"`
+	// Base URL, when not the provider's default.
+	Endpoint      *string `protobuf:"bytes,3,opt,name=endpoint,proto3,oneof" json:"endpoint,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ModelSpec) Reset() {
+	*x = ModelSpec{}
+	mi := &file_aktis_protocol_v1_agent_protocol_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ModelSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ModelSpec) ProtoMessage() {}
+
+func (x *ModelSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_aktis_protocol_v1_agent_protocol_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ModelSpec.ProtoReflect.Descriptor instead.
+func (*ModelSpec) Descriptor() ([]byte, []int) {
+	return file_aktis_protocol_v1_agent_protocol_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *ModelSpec) GetProvider() string {
+	if x != nil && x.Provider != nil {
+		return *x.Provider
+	}
+	return ""
+}
+
+func (x *ModelSpec) GetModel() string {
+	if x != nil && x.Model != nil {
+		return *x.Model
+	}
+	return ""
+}
+
+func (x *ModelSpec) GetEndpoint() string {
+	if x != nil && x.Endpoint != nil {
+		return *x.Endpoint
+	}
+	return ""
+}
+
+// One tool a run may call.
+type ToolSpec struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The name to send as `tool_call.tool`.
+	Name        *string `protobuf:"bytes,1,opt,name=name,proto3,oneof" json:"name,omitempty"`
+	Description *string `protobuf:"bytes,2,opt,name=description,proto3,oneof" json:"description,omitempty"`
+	// What the tool takes, in words (Tool.spec.input), when it has no schema.
+	Input *string `protobuf:"bytes,3,opt,name=input,proto3,oneof" json:"input,omitempty"`
+	// A JSON Schema for the tool's input, when it has one. Without one the
+	// input is a single string.
+	InputSchema *structpb.Struct `protobuf:"bytes,4,opt,name=input_schema,json=inputSchema,proto3" json:"input_schema,omitempty"`
+	// A call pauses for a human's approval before it runs. Informational: the
+	// orchestrator enforces it.
+	RequireApproval *bool `protobuf:"varint,5,opt,name=require_approval,json=requireApproval,proto3,oneof" json:"require_approval,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ToolSpec) Reset() {
+	*x = ToolSpec{}
+	mi := &file_aktis_protocol_v1_agent_protocol_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ToolSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ToolSpec) ProtoMessage() {}
+
+func (x *ToolSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_aktis_protocol_v1_agent_protocol_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ToolSpec.ProtoReflect.Descriptor instead.
+func (*ToolSpec) Descriptor() ([]byte, []int) {
+	return file_aktis_protocol_v1_agent_protocol_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ToolSpec) GetName() string {
+	if x != nil && x.Name != nil {
+		return *x.Name
+	}
+	return ""
+}
+
+func (x *ToolSpec) GetDescription() string {
+	if x != nil && x.Description != nil {
+		return *x.Description
+	}
+	return ""
+}
+
+func (x *ToolSpec) GetInput() string {
+	if x != nil && x.Input != nil {
+		return *x.Input
+	}
+	return ""
+}
+
+func (x *ToolSpec) GetInputSchema() *structpb.Struct {
+	if x != nil {
+		return x.InputSchema
+	}
+	return nil
+}
+
+func (x *ToolSpec) GetRequireApproval() bool {
+	if x != nil && x.RequireApproval != nil {
+		return *x.RequireApproval
+	}
+	return false
+}
+
+// One skill available to the run.
+type SkillSpec struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  *string                `protobuf:"bytes,1,opt,name=name,proto3,oneof" json:"name,omitempty"`
+	// Absolute path of the skill's directory in the pod.
+	Path          *string `protobuf:"bytes,2,opt,name=path,proto3,oneof" json:"path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SkillSpec) Reset() {
+	*x = SkillSpec{}
+	mi := &file_aktis_protocol_v1_agent_protocol_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SkillSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SkillSpec) ProtoMessage() {}
+
+func (x *SkillSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_aktis_protocol_v1_agent_protocol_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SkillSpec.ProtoReflect.Descriptor instead.
+func (*SkillSpec) Descriptor() ([]byte, []int) {
+	return file_aktis_protocol_v1_agent_protocol_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *SkillSpec) GetName() string {
+	if x != nil && x.Name != nil {
+		return *x.Name
+	}
+	return ""
+}
+
+func (x *SkillSpec) GetPath() string {
+	if x != nil && x.Path != nil {
+		return *x.Path
+	}
+	return ""
+}
+
 var File_aktis_protocol_v1_agent_protocol_proto protoreflect.FileDescriptor
 
 const file_aktis_protocol_v1_agent_protocol_proto_rawDesc = "" +
 	"\n" +
-	"&aktis/protocol/v1/agent_protocol.proto\x12\x11aktis.protocol.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/protobuf/struct.proto\"\xa3\x11\n" +
+	"&aktis/protocol/v1/agent_protocol.proto\x12\x11aktis.protocol.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1cgoogle/protobuf/struct.proto\"\x9a\f\n" +
 	"\x0eAgentUpMessage\x12/\n" +
 	"\fagent_run_id\x18\x01 \x01(\tB\x06\xbaH\x03\xc8\x01\x01H\x00R\fagent_run_id\x88\x01\x01\x12\x1d\n" +
 	"\x03seq\x18\x02 \x01(\rB\x06\xbaH\x03\xc8\x01\x01H\x01R\x03seq\x88\x01\x01\x12\x1b\n" +
-	"\x02ts\x18\x03 \x01(\tB\x06\xbaH\x03\xc8\x01\x01H\x02R\x02ts\x88\x01\x01\x12\x95\x01\n" +
-	"\x04type\x18\x04 \x01(\tB|\xbaHy\xc8\x01\x01rtR\x05readyR\bprogressR\awarningR\x05replyR\x06failedR\x0eopencode_eventR\x11opencode_responseR\fsession_idleR\rsession_endedR\ttool_callH\x03R\x04type\x88\x01\x01\x12\x19\n" +
+	"\x02ts\x18\x03 \x01(\tB\x06\xbaH\x03\xc8\x01\x01H\x02R\x02ts\x88\x01\x01\x12U\n" +
+	"\x04type\x18\x04 \x01(\tB<\xbaH9\xc8\x01\x01r4R\x05readyR\bprogressR\awarningR\x05replyR\x06failedR\ttool_callH\x03R\x04type\x88\x01\x01\x12\x19\n" +
 	"\x05stage\x18\x05 \x01(\tH\x04R\x05stage\x88\x01\x01\x12\x1d\n" +
 	"\amessage\x18\x06 \x01(\tH\x05R\amessage\x88\x01\x01\x12.\n" +
 	"\x03pct\x18\a \x01(\x01B\x17\xbaH\x14\x12\x12\x19\x00\x00\x00\x00\x00\x00Y@)\x00\x00\x00\x00\x00\x00\x00\x00H\x06R\x03pct\x88\x01\x01\x12\x19\n" +
 	"\x05final\x18\b \x01(\bH\aR\x05final\x88\x01\x01\x12.\n" +
 	"\x06result\x18\t \x01(\v2\x16.google.protobuf.ValueR\x06result\x12\x17\n" +
 	"\x04code\x18\n" +
-	" \x01(\tH\bR\x04code\x88\x01\x01\x12,\n" +
-	"\x05event\x18\v \x01(\v2\x16.google.protobuf.ValueR\x05event\x12\"\n" +
-	"\n" +
-	"request_id\x18\f \x01(\tH\tR\trequestId\x88\x01\x01\x12\x1b\n" +
-	"\x06status\x18\r \x01(\x05H\n" +
-	"R\x06status\x88\x01\x01\x12*\n" +
-	"\x04body\x18\x0e \x01(\v2\x16.google.protobuf.ValueR\x04body\x12\"\n" +
-	"\n" +
-	"live_until\x18\x0f \x01(\tH\vR\tliveUntil\x88\x01\x01\x12\x1b\n" +
-	"\x06reason\x18\x10 \x01(\tH\fR\x06reason\x88\x01\x01\x12\x1c\n" +
-	"\acall_id\x18\x11 \x01(\tH\rR\x06callId\x88\x01\x01\x12\x17\n" +
-	"\x04tool\x18\x12 \x01(\tH\x0eR\x04tool\x88\x01\x01\x12\x19\n" +
-	"\x05input\x18\x13 \x01(\tH\x0fR\x05input\x88\x01\x01\x121\n" +
-	"\aoutcome\x18\x14 \x01(\v2\x17.google.protobuf.StructR\aoutcome:\xaf\t\xbaH\xab\t\x1aw\n" +
+	" \x01(\tH\bR\x04code\x88\x01\x01\x12\x1c\n" +
+	"\acall_id\x18\x11 \x01(\tH\tR\x06callId\x88\x01\x01\x12\x17\n" +
+	"\x04tool\x18\x12 \x01(\tH\n" +
+	"R\x04tool\x88\x01\x01\x12\x19\n" +
+	"\x05input\x18\x13 \x01(\tH\vR\x05input\x88\x01\x01\x121\n" +
+	"\aoutcome\x18\x14 \x01(\v2\x17.google.protobuf.StructR\aoutcome\x12.\n" +
+	"\x10contract_version\x18\x15 \x01(\rH\fR\x0fcontractVersion\x88\x01\x01:\xd9\x05\xbaH\xd5\x05\x1aw\n" +
 	"\"agent_up.progress_requires_message\x12#a progress message requires message\x1a,this.type != 'progress' || has(this.message)\x1at\n" +
 	"!agent_up.warning_requires_message\x12\"a warning message requires message\x1a+this.type != 'warning' || has(this.message)\x1a\x8f\x01\n" +
 	")agent_up.reply_requires_message_and_final\x12\"a reply requires message and final\x1a>this.type != 'reply' || (has(this.message) && has(this.final))\x1a\x97\x01\n" +
-	")agent_up.failed_requires_code_and_message\x12*a failed message requires code and message\x1a>this.type != 'failed' || (has(this.code) && has(this.message))\x1a\xbf\x01\n" +
-	"9agent_up.opencode_response_requires_request_id_and_status\x122an opencode_response requires requestId and status\x1aNthis.type != 'opencode_response' || (has(this.request_id) && has(this.status))\x1a\x8b\x01\n" +
-	")agent_up.session_idle_requires_live_until\x12)a session_idle message requires liveUntil\x1a3this.type != 'session_idle' || has(this.live_until)\x1a\x83\x01\n" +
-	"&agent_up.session_ended_requires_reason\x12'a session_ended message requires reason\x1a0this.type != 'session_ended' || has(this.reason)\x1a\xb7\x01\n" +
+	")agent_up.failed_requires_code_and_message\x12*a failed message requires code and message\x1a>this.type != 'failed' || (has(this.code) && has(this.message))\x1a\xb7\x01\n" +
 	"2agent_up.tool_call_requires_call_id_tool_and_input\x12+a tool_call requires callId, tool and input\x1aTthis.type != 'tool_call' || (has(this.call_id) && has(this.tool) && has(this.input))B\x0f\n" +
 	"\r_agent_run_idB\x06\n" +
 	"\x04_seqB\x05\n" +
@@ -480,40 +748,35 @@ const file_aktis_protocol_v1_agent_protocol_proto_rawDesc = "" +
 	"\b_messageB\x06\n" +
 	"\x04_pctB\b\n" +
 	"\x06_finalB\a\n" +
-	"\x05_codeB\r\n" +
-	"\v_request_idB\t\n" +
-	"\a_statusB\r\n" +
-	"\v_live_untilB\t\n" +
-	"\a_reasonB\n" +
+	"\x05_codeB\n" +
 	"\n" +
 	"\b_call_idB\a\n" +
 	"\x05_toolB\b\n" +
-	"\x06_input\"\xe3\v\n" +
+	"\x06_inputB\x13\n" +
+	"\x11_contract_versionJ\x04\b\v\x10\fJ\x04\b\f\x10\rJ\x04\b\r\x10\x0eJ\x04\b\x0e\x10\x0fJ\x04\b\x0f\x10\x10J\x04\b\x10\x10\x11R\x05eventR\n" +
+	"request_idR\x06statusR\x04bodyR\n" +
+	"live_untilR\x06reason\"\xb7\n" +
+	"\n" +
 	"\x10AgentDownMessage\x12/\n" +
 	"\fagent_run_id\x18\x01 \x01(\tB\x06\xbaH\x03\xc8\x01\x01H\x00R\fagent_run_id\x88\x01\x01\x12\x1d\n" +
 	"\x03seq\x18\x02 \x01(\rB\x06\xbaH\x03\xc8\x01\x01H\x01R\x03seq\x88\x01\x01\x12\x1b\n" +
-	"\x02ts\x18\x03 \x01(\tB\x06\xbaH\x03\xc8\x01\x01H\x02R\x02ts\x88\x01\x01\x12c\n" +
-	"\x04type\x18\x04 \x01(\tBJ\xbaHG\xc8\x01\x01rBR\x06promptR\x06cancelR\x06signalR\x10opencode_requestR\treply_ackR\vtool_resultH\x03R\x04type\x88\x01\x01\x12\x1d\n" +
+	"\x02ts\x18\x03 \x01(\tB\x06\xbaH\x03\xc8\x01\x01H\x02R\x02ts\x88\x01\x01\x12Y\n" +
+	"\x04type\x18\x04 \x01(\tB@\xbaH=\xc8\x01\x01r8R\x06promptR\x06cancelR\x06signalR\treply_ackR\vtool_resultR\x06configH\x03R\x04type\x88\x01\x01\x12\x1d\n" +
 	"\amessage\x18\x05 \x01(\tH\x04R\amessage\x88\x01\x01\x12\x1b\n" +
 	"\x06reason\x18\x06 \x01(\tH\x05R\x06reason\x88\x01\x01\x12\x17\n" +
 	"\x04name\x18\a \x01(\tH\x06R\x04name\x88\x01\x01\x12*\n" +
-	"\x04data\x18\b \x01(\v2\x16.google.protobuf.ValueR\x04data\x12\"\n" +
-	"\n" +
-	"request_id\x18\t \x01(\tH\aR\trequestId\x88\x01\x01\x12\x1b\n" +
-	"\x06method\x18\n" +
-	" \x01(\tH\bR\x06method\x88\x01\x01\x12\x17\n" +
-	"\x04path\x18\v \x01(\tH\tR\x04path\x88\x01\x01\x12*\n" +
-	"\x04body\x18\f \x01(\v2\x16.google.protobuf.ValueR\x04body\x12\x1c\n" +
-	"\aack_seq\x18\r \x01(\rH\n" +
-	"R\x06ackSeq\x88\x01\x01\x12\x1c\n" +
-	"\acall_id\x18\x0e \x01(\tH\vR\x06callId\x88\x01\x01\x12\x13\n" +
-	"\x02ok\x18\x0f \x01(\bH\fR\x02ok\x88\x01\x01\x12.\n" +
+	"\x04data\x18\b \x01(\v2\x16.google.protobuf.ValueR\x04data\x12\x1c\n" +
+	"\aack_seq\x18\r \x01(\rH\aR\x06ackSeq\x88\x01\x01\x12\x1c\n" +
+	"\acall_id\x18\x0e \x01(\tH\bR\x06callId\x88\x01\x01\x12\x13\n" +
+	"\x02ok\x18\x0f \x01(\bH\tR\x02ok\x88\x01\x01\x12.\n" +
 	"\x06result\x18\x10 \x01(\v2\x16.google.protobuf.ValueR\x06result\x12\x19\n" +
-	"\x05error\x18\x11 \x01(\tH\rR\x05error\x88\x01\x01:\xc4\x05\xbaH\xc0\x05\x1ak\n" +
+	"\x05error\x18\x11 \x01(\tH\n" +
+	"R\x05error\x88\x01\x01\x129\n" +
+	"\x06config\x18\x12 \x01(\v2!.aktis.protocol.v1.AgentRunConfigR\x06config:\xd8\x04\xbaH\xd4\x04\x1ak\n" +
 	"\"agent_down.prompt_requires_message\x12\x19a prompt requires message\x1a*this.type != 'prompt' || has(this.message)\x1ab\n" +
-	"\x1fagent_down.signal_requires_name\x12\x16a signal requires name\x1a'this.type != 'signal' || has(this.name)\x1a\xdb\x01\n" +
-	"?agent_down.opencode_request_requires_request_id_method_and_path\x127an opencode_request requires requestId, method and path\x1a_this.type != 'opencode_request' || (has(this.request_id) && has(this.method) && has(this.path))\x1as\n" +
-	"%agent_down.reply_ack_requires_ack_seq\x12\x1ba reply_ack requires ackSeq\x1a-this.type != 'reply_ack' || has(this.ack_seq)\x1a\x99\x01\n" +
+	"\x1fagent_down.signal_requires_name\x12\x16a signal requires name\x1a'this.type != 'signal' || has(this.name)\x1as\n" +
+	"%agent_down.reply_ack_requires_ack_seq\x12\x1ba reply_ack requires ackSeq\x1a-this.type != 'reply_ack' || has(this.ack_seq)\x1ap\n" +
+	"!agent_down.config_requires_config\x12 a config message requires config\x1a)this.type != 'config' || has(this.config)\x1a\x99\x01\n" +
 	".agent_down.tool_result_requires_call_id_and_ok\x12$a tool_result requires callId and ok\x1aAthis.type != 'tool_result' || (has(this.call_id) && has(this.ok))B\x0f\n" +
 	"\r_agent_run_idB\x06\n" +
 	"\x04_seqB\x05\n" +
@@ -522,16 +785,65 @@ const file_aktis_protocol_v1_agent_protocol_proto_rawDesc = "" +
 	"\n" +
 	"\b_messageB\t\n" +
 	"\a_reasonB\a\n" +
-	"\x05_nameB\r\n" +
-	"\v_request_idB\t\n" +
-	"\a_methodB\a\n" +
-	"\x05_pathB\n" +
+	"\x05_nameB\n" +
 	"\n" +
 	"\b_ack_seqB\n" +
 	"\n" +
 	"\b_call_idB\x05\n" +
 	"\x03_okB\b\n" +
-	"\x06_errorBOZMgithub.com/imaustink/aktis/framework/protocol/go/aktis/protocol/v1;protocolv1b\x06proto3"
+	"\x06_errorJ\x04\b\t\x10\n" +
+	"J\x04\b\n" +
+	"\x10\vJ\x04\b\v\x10\fJ\x04\b\f\x10\rR\n" +
+	"request_idR\x06methodR\x04pathR\x04body\"\xf4\x05\n" +
+	"\x0eAgentRunConfig\x12%\n" +
+	"\aversion\x18\x01 \x01(\rB\x06\xbaH\x03\xc8\x01\x01H\x00R\aversion\x88\x01\x01\x12(\n" +
+	"\rsystem_prompt\x18\x02 \x01(\tH\x01R\fsystemPrompt\x88\x01\x01\x122\n" +
+	"\x05model\x18\x03 \x01(\v2\x1c.aktis.protocol.v1.ModelSpecR\x05model\x121\n" +
+	"\x05tools\x18\x04 \x03(\v2\x1b.aktis.protocol.v1.ToolSpecR\x05tools\x124\n" +
+	"\x06skills\x18\x05 \x03(\v2\x1c.aktis.protocol.v1.SkillSpecR\x06skills\x12<\n" +
+	"\routput_schema\x18\x06 \x01(\v2\x17.google.protobuf.StructR\foutputSchema\x12*\n" +
+	"\x0emax_iterations\x18\a \x01(\rH\x02R\rmaxIterations\x88\x01\x01\x12 \n" +
+	"\tread_only\x18\b \x01(\bH\x03R\breadOnly\x88\x01\x01\x12E\n" +
+	"\x06params\x18\t \x03(\v2-.aktis.protocol.v1.AgentRunConfig.ParamsEntryR\x06params\x12\x1d\n" +
+	"\aoutcome\x18\n" +
+	" \x01(\tH\x04R\aoutcome\x88\x01\x01\x12(\n" +
+	"\ridentity_mode\x18\v \x01(\tH\x05R\fidentityMode\x88\x01\x01\x12,\n" +
+	"\x0fcapture_content\x18\f \x01(\bH\x06R\x0ecaptureContent\x88\x01\x01\x1a9\n" +
+	"\vParamsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\n" +
+	"\n" +
+	"\b_versionB\x10\n" +
+	"\x0e_system_promptB\x11\n" +
+	"\x0f_max_iterationsB\f\n" +
+	"\n" +
+	"_read_onlyB\n" +
+	"\n" +
+	"\b_outcomeB\x10\n" +
+	"\x0e_identity_modeB\x12\n" +
+	"\x10_capture_content\"\x94\x01\n" +
+	"\tModelSpec\x12\x1f\n" +
+	"\bprovider\x18\x01 \x01(\tH\x00R\bprovider\x88\x01\x01\x12!\n" +
+	"\x05model\x18\x02 \x01(\tB\x06\xbaH\x03\xc8\x01\x01H\x01R\x05model\x88\x01\x01\x12\x1f\n" +
+	"\bendpoint\x18\x03 \x01(\tH\x02R\bendpoint\x88\x01\x01B\v\n" +
+	"\t_providerB\b\n" +
+	"\x06_modelB\v\n" +
+	"\t_endpoint\"\x91\x02\n" +
+	"\bToolSpec\x12\x1f\n" +
+	"\x04name\x18\x01 \x01(\tB\x06\xbaH\x03\xc8\x01\x01H\x00R\x04name\x88\x01\x01\x12%\n" +
+	"\vdescription\x18\x02 \x01(\tH\x01R\vdescription\x88\x01\x01\x12\x19\n" +
+	"\x05input\x18\x03 \x01(\tH\x02R\x05input\x88\x01\x01\x12:\n" +
+	"\finput_schema\x18\x04 \x01(\v2\x17.google.protobuf.StructR\vinputSchema\x12.\n" +
+	"\x10require_approval\x18\x05 \x01(\bH\x03R\x0frequireApproval\x88\x01\x01B\a\n" +
+	"\x05_nameB\x0e\n" +
+	"\f_descriptionB\b\n" +
+	"\x06_inputB\x13\n" +
+	"\x11_require_approval\"_\n" +
+	"\tSkillSpec\x12\x1f\n" +
+	"\x04name\x18\x01 \x01(\tB\x06\xbaH\x03\xc8\x01\x01H\x00R\x04name\x88\x01\x01\x12\x1f\n" +
+	"\x04path\x18\x02 \x01(\tB\x06\xbaH\x03\xc8\x01\x01H\x01R\x04path\x88\x01\x01B\a\n" +
+	"\x05_nameB\a\n" +
+	"\x05_pathBOZMgithub.com/imaustink/aktis/framework/protocol/go/aktis/protocol/v1;protocolv1b\x06proto3"
 
 var (
 	file_aktis_protocol_v1_agent_protocol_proto_rawDescOnce sync.Once
@@ -545,26 +857,35 @@ func file_aktis_protocol_v1_agent_protocol_proto_rawDescGZIP() []byte {
 	return file_aktis_protocol_v1_agent_protocol_proto_rawDescData
 }
 
-var file_aktis_protocol_v1_agent_protocol_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_aktis_protocol_v1_agent_protocol_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_aktis_protocol_v1_agent_protocol_proto_goTypes = []any{
 	(*AgentUpMessage)(nil),   // 0: aktis.protocol.v1.AgentUpMessage
 	(*AgentDownMessage)(nil), // 1: aktis.protocol.v1.AgentDownMessage
-	(*structpb.Value)(nil),   // 2: google.protobuf.Value
-	(*structpb.Struct)(nil),  // 3: google.protobuf.Struct
+	(*AgentRunConfig)(nil),   // 2: aktis.protocol.v1.AgentRunConfig
+	(*ModelSpec)(nil),        // 3: aktis.protocol.v1.ModelSpec
+	(*ToolSpec)(nil),         // 4: aktis.protocol.v1.ToolSpec
+	(*SkillSpec)(nil),        // 5: aktis.protocol.v1.SkillSpec
+	nil,                      // 6: aktis.protocol.v1.AgentRunConfig.ParamsEntry
+	(*structpb.Value)(nil),   // 7: google.protobuf.Value
+	(*structpb.Struct)(nil),  // 8: google.protobuf.Struct
 }
 var file_aktis_protocol_v1_agent_protocol_proto_depIdxs = []int32{
-	2, // 0: aktis.protocol.v1.AgentUpMessage.result:type_name -> google.protobuf.Value
-	2, // 1: aktis.protocol.v1.AgentUpMessage.event:type_name -> google.protobuf.Value
-	2, // 2: aktis.protocol.v1.AgentUpMessage.body:type_name -> google.protobuf.Value
-	3, // 3: aktis.protocol.v1.AgentUpMessage.outcome:type_name -> google.protobuf.Struct
-	2, // 4: aktis.protocol.v1.AgentDownMessage.data:type_name -> google.protobuf.Value
-	2, // 5: aktis.protocol.v1.AgentDownMessage.body:type_name -> google.protobuf.Value
-	2, // 6: aktis.protocol.v1.AgentDownMessage.result:type_name -> google.protobuf.Value
-	7, // [7:7] is the sub-list for method output_type
-	7, // [7:7] is the sub-list for method input_type
-	7, // [7:7] is the sub-list for extension type_name
-	7, // [7:7] is the sub-list for extension extendee
-	0, // [0:7] is the sub-list for field type_name
+	7,  // 0: aktis.protocol.v1.AgentUpMessage.result:type_name -> google.protobuf.Value
+	8,  // 1: aktis.protocol.v1.AgentUpMessage.outcome:type_name -> google.protobuf.Struct
+	7,  // 2: aktis.protocol.v1.AgentDownMessage.data:type_name -> google.protobuf.Value
+	7,  // 3: aktis.protocol.v1.AgentDownMessage.result:type_name -> google.protobuf.Value
+	2,  // 4: aktis.protocol.v1.AgentDownMessage.config:type_name -> aktis.protocol.v1.AgentRunConfig
+	3,  // 5: aktis.protocol.v1.AgentRunConfig.model:type_name -> aktis.protocol.v1.ModelSpec
+	4,  // 6: aktis.protocol.v1.AgentRunConfig.tools:type_name -> aktis.protocol.v1.ToolSpec
+	5,  // 7: aktis.protocol.v1.AgentRunConfig.skills:type_name -> aktis.protocol.v1.SkillSpec
+	8,  // 8: aktis.protocol.v1.AgentRunConfig.output_schema:type_name -> google.protobuf.Struct
+	6,  // 9: aktis.protocol.v1.AgentRunConfig.params:type_name -> aktis.protocol.v1.AgentRunConfig.ParamsEntry
+	8,  // 10: aktis.protocol.v1.ToolSpec.input_schema:type_name -> google.protobuf.Struct
+	11, // [11:11] is the sub-list for method output_type
+	11, // [11:11] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_aktis_protocol_v1_agent_protocol_proto_init() }
@@ -574,13 +895,17 @@ func file_aktis_protocol_v1_agent_protocol_proto_init() {
 	}
 	file_aktis_protocol_v1_agent_protocol_proto_msgTypes[0].OneofWrappers = []any{}
 	file_aktis_protocol_v1_agent_protocol_proto_msgTypes[1].OneofWrappers = []any{}
+	file_aktis_protocol_v1_agent_protocol_proto_msgTypes[2].OneofWrappers = []any{}
+	file_aktis_protocol_v1_agent_protocol_proto_msgTypes[3].OneofWrappers = []any{}
+	file_aktis_protocol_v1_agent_protocol_proto_msgTypes[4].OneofWrappers = []any{}
+	file_aktis_protocol_v1_agent_protocol_proto_msgTypes[5].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_aktis_protocol_v1_agent_protocol_proto_rawDesc), len(file_aktis_protocol_v1_agent_protocol_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

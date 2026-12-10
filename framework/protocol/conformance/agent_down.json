@@ -6,11 +6,6 @@
     { "name": "cancel without a reason", "valid": true, "json": { "agent_run_id": "r1", "seq": 1, "ts": "t", "type": "cancel" } },
     { "name": "cancel with a reason", "valid": true, "json": { "agent_run_id": "r1", "seq": 1, "ts": "t", "type": "cancel", "reason": "user left" } },
     { "name": "signal with arbitrary data", "valid": true, "json": { "agent_run_id": "r1", "seq": 2, "ts": "t", "type": "signal", "name": "pause", "data": [true, null, "x", 3] } },
-    {
-      "name": "opencode_request",
-      "valid": true,
-      "json": { "agent_run_id": "r1", "seq": 3, "ts": "t", "type": "opencode_request", "requestId": "q1", "method": "POST", "path": "/session", "body": { "a": 1 } }
-    },
     { "name": "reply_ack of seq 0", "valid": true, "json": { "agent_run_id": "r1", "seq": 4, "ts": "t", "type": "reply_ack", "ackSeq": 0 } },
     {
       "name": "tool_result ok",
@@ -22,13 +17,42 @@
       "valid": true,
       "json": { "agent_run_id": "r1", "seq": 5, "ts": "t", "type": "tool_result", "callId": "c1", "ok": false, "error": "denied" }
     },
+    { "name": "config, minimal", "valid": true, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "config", "config": { "version": 2 } } },
+    {
+      "name": "config, full",
+      "valid": true,
+      "json": {
+        "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "config",
+        "config": {
+          "version": 2,
+          "systemPrompt": "You are a careful engineer.",
+          "model": { "provider": "anthropic", "model": "claude-sonnet-4-5", "endpoint": "https://llm.example" },
+          "tools": [
+            { "name": "web-search", "description": "Search the web", "input": "a query", "requireApproval": false },
+            { "name": "create-issue", "inputSchema": { "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"] }, "requireApproval": true }
+          ],
+          "skills": [{ "name": "git", "path": "/skills/git" }],
+          "outputSchema": { "type": "object" },
+          "maxIterations": 20,
+          "readOnly": true,
+          "params": { "repo": "o/r", "pr": "12" },
+          "outcome": "verdict",
+          "identityMode": "user",
+          "captureContent": false
+        }
+      }
+    },
     { "name": "unknown type", "valid": false, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "resume" } },
     { "name": "an up-message type sent down", "valid": false, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "reply", "message": "m", "final": true } },
     { "name": "prompt without message", "valid": false, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "prompt" } },
     { "name": "signal without name", "valid": false, "json": { "agent_run_id": "r1", "seq": 2, "ts": "t", "type": "signal" } },
-    { "name": "opencode_request without path", "valid": false, "json": { "agent_run_id": "r1", "seq": 3, "ts": "t", "type": "opencode_request", "requestId": "q1", "method": "GET" } },
     { "name": "reply_ack without ackSeq", "valid": false, "json": { "agent_run_id": "r1", "seq": 4, "ts": "t", "type": "reply_ack" } },
     { "name": "reply_ack with a negative ackSeq", "valid": false, "json": { "agent_run_id": "r1", "seq": 4, "ts": "t", "type": "reply_ack", "ackSeq": -1 } },
+    { "name": "config without config", "valid": false, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "config" } },
+    { "name": "config without version", "valid": false, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "config", "config": { "readOnly": true } } },
+    { "name": "config with a tool without name", "valid": false, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "config", "config": { "version": 2, "tools": [{ "description": "d" }] } } },
+    { "name": "config with a skill without path", "valid": false, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "config", "config": { "version": 2, "skills": [{ "name": "git" }] } } },
+    { "name": "config with a model without model", "valid": false, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "config", "config": { "version": 2, "model": { "provider": "anthropic" } } } },
     { "name": "tool_result without ok", "valid": false, "json": { "agent_run_id": "r1", "seq": 5, "ts": "t", "type": "tool_result", "callId": "c1" } }
   ]
 }
