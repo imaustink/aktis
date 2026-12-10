@@ -1,0 +1,174 @@
+# 0065. AgentRuntime, AgentTemplate and Agent: one runtime image serves many agents
+
+Date: 2026-12-10
+
+## Status
+
+Proposed. Breaking: a new API version, `core.aktis.ai/v1alpha2`, replaces
+`v1alpha1` with no conversion and no compatibility fields. aktis is early
+alpha with two users, so we cut over in one release instead of carrying both
+shapes.
+
+## Context
+
+Today one `Agent` CR is a catalog entry, a pod spec and an LLM loop at once,
+and the pod is told almost nothing:
+
+- **Each agent is its own image.** The prompt, phases and GitHub workflow of
+  `claude-code-swe-agent` and `opencode-swe-agent` are compiled in. Nothing
+  about *how* an agent runs can be reused by a second agent.
+- **The spec doesn't reach the pod.** The controller passes env only
+  (`AGENT_GOAL`, `AGENT_PARAMS`, `RECIPE_CALLBACK_*`, ...). `spec.model` and
+  `spec.agentPrompt` are read by no code that launches a pod; the model comes
+  from `CLAUDE_CODE_MODEL`/`OPENCODE_MODEL` in env and the declarative loop
+  uses the engine-wide `OPENAI_MODEL`. The pod is never told which tools it
+  may call, so neither SWE agent uses `callTool`, and pods have no MCP access.
+- **The run mode is an annotation** (`durable-agents.dev/bridged`,
+  `durable-agents.dev/step-tool`), not part of the spec.
+- **The two SWE agents are copy-pasted.** `outcome.ts`, `phases.ts`,
+  `reviewSettle.ts` and `closingRef.ts` are byte-identical; `continuation.ts`,
+  `marker.ts`, `identityDelegation.ts`, `redact.ts`, `git.ts` nearly so.
+- **Fields repeat across kinds.** Agent, Tool, LocalTool and MCPTool each
+  declare description, input, output, allowedRoles, allowedPrincipals, tier
+  and approval. "Skill" means two things (`skillRefs` and ConfigMap `skills`).
+  AgentRun borrows `ToolRunCallback` and `ToolRunPhase`.
+- **Pods hold real credentials.** Model keys, the Claude OAuth credential and
+  GitHub tokens arrive as env or are written to disk by an initContainer, and
+  pod egress is unrestricted.
+
+kagent 1.0 splits the same problem well: a **Harness** (how to run: runtime
+kind, image, infrastructure), an **AgentTemplate** (what the agent does:
+prompt, model, tools, skills) and an **Agent** that pairs them. The
+controller compiles each Agent into an immutable revision in the runtime's own
+format, and credentials never enter the runtime. We take that shape. We don't
+take: the name "Harness" (overloaded; we say *agent runtime*), its hard
+dependency on Substrate, a runtime CR without status, literal-only env,
+approval per MCP server instead of per tool, a private gRPC/TaskStore contract
+for bring-your-own runtimes, and feature gaps reported at runtime instead of
+at admission.
+
+## Decision
+
+### 1. CRs (`core.aktis.ai/v1alpha2`)
+
+| Kind | Holds |
+| ---- | ----- |
+| **AgentRuntime** | `type`: exactly one of `builtin` (the Temporal-hosted loop, no pod), `claudeCode`, `opencode`, `byo`. `workload`: image (by digest), command, args, serviceAccountName, resources, env, secretEnv, initContainers. `identityProviders`, default `egressPolicyRefs`. Has status (image resolved, conformance version, Ready). |
+| **ModelConfig** | provider, model, endpoint, credential (`secretKeyRef` or `identityProvider`), `allowedNamespaces`. The only place a model is named. |
+| **AgentTemplate** | the shared catalog block, `systemPrompt` or `systemPromptFrom`, `modelConfigRef`, `outputSchema`, `maxIterations`, `tools[]`, `skills[]`, `subAgents[]`. Portable across runtimes. |
+| **Agent** | `runtimeRef`, `template` (exactly one of `inline`, `ref`), access (allowedRoles, allowedPrincipals, tier), identity, `egressPolicyRefs`. Nothing else. |
+| **Tool** | `kind`: `job` or `local` (absorbs LocalTool). Shares the catalog block with AgentTemplate and the workload block with AgentRuntime. |
+| **MCPServer** | transport, url, auth, `allowedNamespaces`; `spec.tools[]` per-tool policy (remote name, allowedRoles, allowedPrincipals, tier, approval; unlisted tools inherit the server's); `status.discoveredTools`. MCPTool is removed. |
+| **Skill** | one concept: markdown inline or from a ConfigMap or OCI artifact, plus `toolRefs`. The ConfigMap `Agent.skills[]` variant is removed. |
+| **EgressPolicy** | `destinations[]{origin, auth{header, prefix, secretKeyRef \| identityProvider}}`. |
+| **AgentRevision** | written by the controller: the compiled, immutable config for one Agent generation. |
+
+Typed references replace the per-kind ref lists:
+
+```yaml
+tools:
+  - toolRef: { kind: Tool, name: web-fetch }
+  - toolRef: { kind: MCPServer, name: signoz }
+    tools: [query_logs, query_traces]   # subset; omitted = all the caller may use
+    requireApproval: [query_traces]     # per tool
+```
+
+Unions are `ExactlyOneOf` with CEL. A binding is rejected at admission when
+the runtime type can't honour it (for example a feature only `builtin`
+supports) or when it names an MCP tool outside the server's policy.
+Cross-namespace references to ModelConfig, MCPServer and Tool need the
+target's `allowedNamespaces` to list the referrer.
+
+Unchanged in spirit, reworked for the new types: AgentRun (own phase and
+callback types), ToolRun, EventSource, EventTrigger, Connection, Corpus,
+KnowledgeBase, IdentityProvider.
+
+### 2. Revisions and status
+
+The controller compiles each Agent generation into an AgentRevision: the
+template resolved, refs resolved, tool manifest built from Tool schemas and
+MCP discovery. New runs use the latest Ready revision; a failed edit leaves
+the last good revision serving, and a running AgentRun stays on the revision
+it started with. Agent conditions: `Accepted`, `ResolvedRefs`, `Compatible`,
+`Ready`, with `observedGeneration`, `latestRevision`, `servingRevision`.
+AgentRuntime and MCPServer report their own conditions, so a broken runtime
+shows on the runtime, not only on each Agent.
+
+### 3. Runtime contract v2 (`framework/protocol`)
+
+1. **Bootstrap env only:** `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET`,
+   `AKTIS_RUN_ID`, `AKTIS_REVISION`, telemetry. The `RECIPE_*` names and
+   `AGENT_GOAL`/`AGENT_PARAMS`/`AGENT_OUTCOME`/... env are removed.
+2. **`config` down-message**, sent once after `ready` and before the first
+   `prompt`: the revision's system prompt, model (provider, model, endpoint,
+   placeholder credential), tool manifest (name, description, JSON schema,
+   approval), skills (name, path), output schema, limits, run params,
+   read-only flag and identity mode. Its schema is versioned; a runtime
+   declares the version it implements in `ready`.
+3. **Tools over MCP:** `@aktis/agent-runtime` serves the tool manifest as a
+   local MCP server backed by the existing `tool_call`/`tool_result` pair. Any
+   runtime that speaks MCP (Claude Code, opencode) gets every Tool, local
+   tool and MCP-server tool with no per-image code. The workflow still checks
+   each call against the revision and the caller's RBAC.
+4. **Approval** is enforced by the workflow, not the runtime: a call to a
+   tool marked `requireApproval` pauses as a human-in-the-loop question and
+   only runs once approved.
+5. **Skills** are materialised to a directory before the runtime starts.
+6. The unused `opencode_*`, `session_idle` and `session_ended` types are
+   deleted.
+7. A conformance suite in `framework/protocol/conformance` covers the
+   contract; `byo` runtimes pass it to be Ready. `stub-agent` is its fixture.
+
+### 4. Runtimes
+
+- `builtin`: today's declarative `AgentWorkflow`, now taking the model from
+  ModelConfig.
+- `claudeCode` and `opencode`: two **generic** images, the SDK plus the CLI,
+  with no prompts and no GitHub logic. Both ship in the first release.
+- The SWE workflow moves out of the images: prompt and phases into an
+  AgentTemplate in the catalog chart, GitHub and PR steps into skills and
+  tools, and the code that must stay code (outcome, phases, review settle,
+  closing ref, continuation, git, redaction) into one `framework/swe`
+  package. The same SWE AgentTemplate runs on both runtimes.
+
+### 5. Egress and credentials
+
+- Every agent pod gets a default-deny egress NetworkPolicy allowing only DNS,
+  the callback and the **aktis egress proxy**, and runs with `HTTPS_PROXY`
+  and the proxy's CA bundle (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`).
+- The proxy allows the origins implied by the revision (model endpoint, bound
+  MCP servers, skill sources) plus those in the Agent's and runtime's
+  EgressPolicies, per run.
+- For a destination with `auth`, the proxy terminates TLS and sets the real
+  header. The pod only ever sees placeholders: model keys, the Claude OAuth
+  token, `GH_TOKEN`, git-over-HTTPS credentials. Per-user credentials
+  (identity link, ADRs 0022/0030) are fetched from connection-broker for the
+  run's actor. Rotation needs no restart.
+- This replaces `secretEnv` for model and GitHub credentials and the
+  credential-seeding initContainer. `secretEnv` remains for values a runtime
+  must hold in-process.
+- The CNI must enforce NetworkPolicy; the chart documents it.
+
+## Consequences
+
+- One runtime image serves every agent of its type; a new agent is YAML.
+- Swapping Claude Code for opencode is a one-line `runtimeRef` change.
+- Pods can call tools and MCP servers for the first time, under the same
+  RBAC as the orchestrator.
+- A compromised agent pod can reach only allowed origins and holds no
+  reusable credential.
+- Every v1alpha1 object, the catalog chart and deployments' catalog values
+  are rewritten in one cutover. Running AgentRuns are drained first.
+- The egress proxy is new critical path for every pod agent; it needs to be
+  HA and observable.
+
+## Plan
+
+1. Contract v2: `config` message, versioned schema, MCP shim in
+   `@aktis/agent-runtime`, conformance suite.
+2. v1alpha2 CRDs, revision compiler, statuses, admission (CEL + webhook);
+   the engine reads revisions and picks the workflow from the runtime type.
+3. `framework/swe`, the generic `claudeCode` and `opencode` images, the SWE
+   AgentTemplate.
+4. Egress proxy, EgressPolicy, per-run NetworkPolicy, credential injection.
+5. Rewrite `community-components` and cut deployments over.
