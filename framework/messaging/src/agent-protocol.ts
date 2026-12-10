@@ -10,12 +10,14 @@ import { z } from "zod";
  * - **up** (agent -> orchestrator): `ready`, `progress`, `warning`,
  *   `reply` (the concluding assistant message for the current turn), `failed`,
  *   `tool_call`.
- * - **down** (orchestrator -> agent): `prompt` (a user turn — the initial
- *   goal or any follow-up), `cancel`, `signal`, `reply_ack`, `tool_result`.
+ * - **down** (orchestrator -> agent): `config` (everything the run needs,
+ *   sent once after `ready`), `prompt` (a user turn — the initial goal or any
+ *   follow-up), `cancel`, `signal`, `reply_ack`, `tool_result`.
  *
- * `opencode_event`, `opencode_response`, `opencode_request`, `session_idle`
- * and `session_ended` are unused, kept only for wire compatibility
- * (docs/adr/0064).
+ * **Contract v2 (docs/adr/0065 §3).** The agent's `ready` declares the
+ * `contractVersion` it implements; the orchestrator answers with one `config`
+ * and then the goal as the first `prompt`. The pod's env carries only
+ * bootstrap values (callback URL and secret, run id, telemetry).
  *
  * The protocol is transport-agnostic: messages are plain JSON validated by the
  * schemas below. The reference carrier is HTTP on the engine gateway's
@@ -33,26 +35,9 @@ import { z } from "zod";
  * synchronous request/reply) is deliberate: a human may take arbitrarily long
  * and answer across chat turns, so no reply timeout can apply.
  *
- * **Live session tunnel (issue #81 follow-up, ADR 0026; unused since ADR
- * 0064).** An agent that runs
- * its own local HTTP+SSE server (today: `opencode-swe-agent` running
- * `opencode serve` on `127.0.0.1`, never exposed on the network) can be
- * driven live through this same up/down pair instead of a new network path:
- * the agent forwards every local SSE event as `opencode_event`, and the
- * orchestrator forwards an HTTP call into the local server as
- * `opencode_request`, correlated back via `opencode_response`. This is a
- * capability layered ON TOP of the ordinary `reply`/`prompt` contract, not a
- * replacement — an agent using it still emits a normal final `reply` when its
- * task concludes; `session_idle`/`session_ended` only describe whether the
- * agent is choosing to stay resident (and therefore tunnelable) afterward.
- * No agent or orchestrator sends these messages since ADR 0064; the types
- * stay in the schemas for wire compatibility.
- *
  * **Sub-agent tool calls (issue #87, docs/adr/0028).** `tool_call`/
- * `tool_result` is the same request/response shape as `opencode_request`/
- * `opencode_response` (correlated by an id, here `callId`) but for a
- * completely different purpose: letting a sub-agent's OWN internal loop call
- * a `Tool` CR named in its launching `Agent.spec.toolRefs`, dispatched by the
+ * `tool_result` (correlated by `callId`) let a sub-agent's OWN internal loop
+ * call a `Tool` CR named in its launching `Agent.spec.toolRefs`, dispatched by the
  * orchestrator exactly the way a Skill's tool call already is. The
  * `@aktis/agent-runtime` SDK layers `AgentSession.callTool()` over
  * this pair the same way it layers `askUser()` over a non-final `reply` --
@@ -73,7 +58,11 @@ type AgentMessageBase = z.infer<typeof AgentMessageBaseSchema>;
 /** agent -> orchestrator. */
 export const AgentUpMessageSchema = z.discriminatedUnion("type", [
   // Agent has booted, is receiving down-messages, and is ready to work.
-  AgentMessageBaseSchema.extend({ type: z.literal("ready") }),
+  // `contractVersion` is the runtime contract it implements (ADR 0065).
+  AgentMessageBaseSchema.extend({
+    type: z.literal("ready"),
+    contractVersion: z.number().int().nonnegative().optional(),
+  }),
   // Incremental progress narration surfaced to the user.
   AgentMessageBaseSchema.extend({
     type: z.literal("progress"),
@@ -103,39 +92,6 @@ export const AgentUpMessageSchema = z.discriminatedUnion("type", [
     code: z.string(),
     message: z.string(),
   }),
-  // One raw event read off the agent's local opencode server's `GET /event`
-  // SSE stream, forwarded verbatim for a live viewer to render. Best-effort:
-  // never required for the ordinary reply/prompt contract to function.
-  // Unused; kept for wire compatibility (ADR 0064).
-  AgentMessageBaseSchema.extend({
-    type: z.literal("opencode_event"),
-    event: z.unknown(),
-  }),
-  // Reply to a `opencode_request` down-message, correlated by `requestId`.
-  // Unused; kept for wire compatibility (ADR 0064).
-  AgentMessageBaseSchema.extend({
-    type: z.literal("opencode_response"),
-    requestId: z.string(),
-    status: z.number().int(),
-    body: z.unknown().optional(),
-  }),
-  // The agent has sent its final `reply` but is choosing to stay resident
-  // (its local opencode server still tunnelable) until `liveUntil` unless it
-  // sees more activity first. Purely informational -- the orchestrator uses
-  // it to know a live tunnel still has somewhere to point.
-  // Unused; kept for wire compatibility (ADR 0064).
-  AgentMessageBaseSchema.extend({
-    type: z.literal("session_idle"),
-    liveUntil: z.string(),
-  }),
-  // The agent is about to exit (idle timeout or hard run timeout reached) --
-  // lets the orchestrator proactively close any open live tunnel rather than
-  // waiting for a stall/timeout on the consuming end.
-  // Unused; kept for wire compatibility (ADR 0064).
-  AgentMessageBaseSchema.extend({
-    type: z.literal("session_ended"),
-    reason: z.string(),
-  }),
   // A sub-agent's own internal loop calling a Tool CR named in its launching
   // Agent's toolRefs (docs/adr/0028). Replied to via `tool_result`,
   // correlated by `callId` -- unlike `ask()`/`pendingAsk`, more than one may
@@ -148,8 +104,71 @@ export const AgentUpMessageSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
+/** The model a run uses (credentials reach the runtime separately). */
+export const ModelSpecSchema = z.object({
+  provider: z.string().optional(),
+  model: z.string(),
+  endpoint: z.string().optional(),
+});
+export type ModelSpec = z.infer<typeof ModelSpecSchema>;
+
+/** One tool a run may call through `tool_call`. */
+export const ToolSpecSchema = z.object({
+  /** The name to send as `tool_call.tool`. */
+  name: z.string(),
+  description: z.string().optional(),
+  /** What the tool takes, in words, when it has no `inputSchema`. */
+  input: z.string().optional(),
+  /** A JSON Schema for the tool's input; without one the input is a single string. */
+  inputSchema: z.record(z.string(), z.unknown()).optional(),
+  /** Informational: the orchestrator enforces approval. */
+  requireApproval: z.boolean().optional(),
+});
+export type ToolSpec = z.infer<typeof ToolSpecSchema>;
+
+/** One skill materialised into the pod's filesystem. */
+export const SkillSpecSchema = z.object({
+  name: z.string(),
+  /** Absolute path of the skill's directory in the pod. */
+  path: z.string(),
+});
+export type SkillSpec = z.infer<typeof SkillSpecSchema>;
+
+/**
+ * The compiled configuration of one agent run (ADR 0065 §3), carried by the
+ * down `config` message. A runtime uses what it can and ignores the rest.
+ */
+export const AgentRunConfigSchema = z.object({
+  /** The contract version this config follows. 2 is the first. */
+  version: z.number().int().nonnegative(),
+  systemPrompt: z.string().optional(),
+  model: ModelSpecSchema.optional(),
+  tools: z.array(ToolSpecSchema).optional(),
+  skills: z.array(SkillSpecSchema).optional(),
+  /** A JSON Schema the final reply's `result` must satisfy, when set. */
+  outputSchema: z.record(z.string(), z.unknown()).optional(),
+  maxIterations: z.number().int().nonnegative().optional(),
+  /** The run must not write (ADR 0048). */
+  readOnly: z.boolean().optional(),
+  /** Structured run parameters (ADR 0048). */
+  params: z.record(z.string(), z.string()).optional(),
+  /** The structured outcome the run reports (ADR 0055), e.g. "verdict". */
+  outcome: z.string().optional(),
+  /** Whose identity writes act as (ADR 0049), e.g. "user", "app". */
+  identityMode: z.string().optional(),
+  /** Telemetry may record prompt and output text (ADR 0050 §5). */
+  captureContent: z.boolean().optional(),
+});
+export type AgentRunConfig = z.infer<typeof AgentRunConfigSchema>;
+
 /** orchestrator -> agent. */
 export const AgentDownMessageSchema = z.discriminatedUnion("type", [
+  // Everything this run needs, sent once after `ready` and before the first
+  // `prompt` (ADR 0065 §3).
+  AgentMessageBaseSchema.extend({
+    type: z.literal("config"),
+    config: AgentRunConfigSchema,
+  }),
   // A user turn for the agent to act on: the initial goal (first `prompt`) or
   // any follow-up turn in the same conversation (HITL continuation).
   AgentMessageBaseSchema.extend({
@@ -166,17 +185,6 @@ export const AgentDownMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("signal"),
     name: z.string(),
     data: z.unknown().optional(),
-  }),
-  // Forward an HTTP call into the agent's local opencode server (create/
-  // continue a session, submit a prompt, fetch history, reply to a
-  // permission request, ...). Replied to via `opencode_response`.
-  // Unused; kept for wire compatibility (ADR 0064).
-  AgentMessageBaseSchema.extend({
-    type: z.literal("opencode_request"),
-    requestId: z.string(),
-    method: z.string(),
-    path: z.string(),
-    body: z.unknown().optional(),
   }),
   // Confirms a specific `reply`/`failed` up-message was actually RECEIVED,
   // identified by that message's `seq`. Only the concluding message carries
@@ -208,25 +216,18 @@ export const AgentDownMessageSchema = z.discriminatedUnion("type", [
 
 /** agent -> orchestrator message, parameterized by the agent's `final.result` shape. */
 export type AgentUpMessage<TResult = unknown> =
-  | (AgentMessageBase & { type: "ready" })
+  | (AgentMessageBase & { type: "ready"; contractVersion?: number })
   | (AgentMessageBase & { type: "progress"; stage?: string; message: string; pct?: number })
   | (AgentMessageBase & { type: "warning"; message: string })
   | (AgentMessageBase & { type: "reply"; message: string; final: boolean; result?: TResult; outcome?: Record<string, unknown> })
   | (AgentMessageBase & { type: "failed"; code: string; message: string })
-  // `event?` (not required) matches Zod's own inference for a `z.unknown()`
-  // field (which admits `undefined`) -- keeping the hand-written type and
-  // the schema's `z.infer` shape assignable to each other.
-  | (AgentMessageBase & { type: "opencode_event"; event?: unknown })
-  | (AgentMessageBase & { type: "opencode_response"; requestId: string; status: number; body?: unknown })
-  | (AgentMessageBase & { type: "session_idle"; liveUntil: string })
-  | (AgentMessageBase & { type: "session_ended"; reason: string })
   | (AgentMessageBase & { type: "tool_call"; callId: string; tool: string; input: string });
 
 /** orchestrator -> agent message. */
 export type AgentDownMessage =
+  | (AgentMessageBase & { type: "config"; config: AgentRunConfig })
   | (AgentMessageBase & { type: "prompt"; message: string })
   | (AgentMessageBase & { type: "cancel"; reason?: string })
   | (AgentMessageBase & { type: "signal"; name: string; data?: unknown })
   | (AgentMessageBase & { type: "reply_ack"; ackSeq: number })
-  | (AgentMessageBase & { type: "opencode_request"; requestId: string; method: string; path: string; body?: unknown })
   | (AgentMessageBase & { type: "tool_result"; callId: string; ok: boolean; result?: unknown; error?: string });

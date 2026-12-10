@@ -1,7 +1,7 @@
 /**
  * The identity a run acts as on GitHub (docs/adr/0049), decided ONCE by the
- * launching engine's authorization pre-flight and handed to the run as
- * `AGENT_IDENTITY_MODE`:
+ * launching engine's authorization pre-flight and handed to the run as the
+ * `identityMode` of its config (`session.identityMode`, docs/adr/0065 §3):
  *
  * - `agent`: the agent's own credential (the GitHub App, or a static PAT) for
  *   reads and writes. No caller token is involved.
@@ -18,8 +18,6 @@
 export const IDENTITY_MODES = ["agent", "delegated", "hybrid"] as const;
 export type IdentityMode = (typeof IDENTITY_MODES)[number];
 
-export const IDENTITY_MODE_ENV = "AGENT_IDENTITY_MODE";
-
 /** A run's identity mode cannot be honoured. Fatal before any work starts. */
 export class IdentityModeError extends Error {
   constructor(message: string) {
@@ -29,7 +27,7 @@ export class IdentityModeError extends Error {
 }
 
 export interface IdentityModeInputs {
-  /** `AGENT_IDENTITY_MODE` as the run received it; absent or empty if unset. */
+  /** The run's declared mode (`session.identityMode`); absent or empty if unset. */
   declared?: string;
   /** The caller's GitHub token (`GITHUB_TOKEN`), if the engine injected one. */
   githubToken?: string;
@@ -65,18 +63,18 @@ export function resolveIdentityMode(inputs: IdentityModeInputs): IdentityMode {
   }
   if (!isIdentityMode(declared)) {
     throw new IdentityModeError(
-      `${IDENTITY_MODE_ENV}="${declared}" is not one of ${IDENTITY_MODES.join(", ")}`,
+      `identityMode "${declared}" is not one of ${IDENTITY_MODES.join(", ")}`,
     );
   }
   if ((declared === "delegated" || declared === "hybrid") && !hasCallerToken) {
     throw new IdentityModeError(
-      `${IDENTITY_MODE_ENV}=${declared} acts as the caller, but this run was not given the caller's GITHUB_TOKEN; ` +
+      `identityMode ${declared} acts as the caller, but this run was not given the caller's GITHUB_TOKEN; ` +
         "refusing rather than running with the App's wider credential",
     );
   }
   if (declared === "hybrid" && !inputs.hasAppCredentials) {
     throw new IdentityModeError(
-      `${IDENTITY_MODE_ENV}=hybrid writes as the GitHub App, but this run has no GitHub App configuration`,
+      `identityMode hybrid writes as the GitHub App, but this run has no GitHub App configuration`,
     );
   }
   return declared;

@@ -208,7 +208,7 @@ by a per-test, higher-priority twin and its own selection through `/invoke`.
 | Concern | Where |
 | --- | --- |
 | issue labeled ai-triage -> writable run, ack before result, label removed, also on failure | `event-triggers-github` |
-| ai-review (issue, PR) -> `spec.readOnly`, `AGENT_READ_ONLY=true`, stub line; triage controls `readOnly=false` | `event-triggers-readonly`, `event-triggers-github` |
+| ai-review (issue, PR) -> `spec.readOnly`, no retired `AGENT_*` env on the Job (contract v2), stub line; triage controls `readOnly=false` | `event-triggers-readonly`, `event-triggers-github` |
 | readOnly sticky: a later triage label and a session-page follow-up on a reviewed session | `event-triggers-readonly` |
 | non-matching deliveries, Bot sender, unresolvable sender -> 202, no run, no comment | `event-triggers-filtering` |
 | bad/missing signature per scheme -> 401; unknown/wrong-kind source -> 404; Slack challenge; stale Slack ts; tick auth | `event-triggers-verification` |

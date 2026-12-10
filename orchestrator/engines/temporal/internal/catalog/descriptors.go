@@ -180,6 +180,10 @@ const StepToolAnnotation = "durable-agents.dev/step-tool"
 // waiting on them changes.
 const BridgedAnnotation = "durable-agents.dev/bridged"
 
+// AgentSkillsDir is where core-controller mounts an Agent's file skills in its
+// run pod, one directory per skill (its skillsMountDir; docs/adr/0051).
+const AgentSkillsDir = "/etc/aktis/skills"
+
 type AgentDescriptor struct {
 	ID           string   `json:"id"`
 	Description  string   `json:"description"`
@@ -230,6 +234,11 @@ type AgentDescriptor struct {
 	// call time — the CRD-level check upstream performs is a static-config
 	// sanity check, not the authorization boundary.
 	ToolRefs []string `json:"toolRefs,omitempty"`
+
+	// FileSkills names the Agent's file-based skill bundles (spec.skills,
+	// docs/adr/0051), which core-controller mounts in the run pod at
+	// AgentSkillsDir/<name>. Listed in the run's `config` (docs/adr/0065 §3).
+	FileSkills []string `json:"fileSkills,omitempty"`
 
 	// StepToolRef (from StepToolAnnotation) switches execution from the
 	// declarative agent loop to checkpoint-resume Jobs of the named tool.

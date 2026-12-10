@@ -14,22 +14,55 @@ the same parent-facing protocol, so a conversation cannot tell them apart.
 workflow over HTTP on the engine gateway's callback listener
 ([ADR 0064](../../../../docs/adr/0064-remove-nats-and-redis.md) §3,
 [`internal/gateway/agentchannel.go`](../internal/gateway/agentchannel.go)).
-The channel reuses the run's `RECIPE_CALLBACK_URL`
-(`<base>/callback/<workflowId>/<runId>`) and `RECIPE_CALLBACK_SECRET`, which
-every `AgentRun` already gets, so the controller injects nothing new:
+The channel is the run's HMAC callback: the controller gives the pod
+`AKTIS_CALLBACK_URL` (`<base>/callback/<workflowId>/<runId>`),
+`AKTIS_CALLBACK_SECRET` and `AKTIS_RUN_ID`. With the telemetry variables
+(`OTEL_*`, `TRACEPARENT`) and the Agent's own `env`/`secretEnv` plus the run's
+credential `secretEnv`, that is the pod's whole environment: runtime contract
+v2 ([ADR 0065](../../../../docs/adr/0065-agent-runtime-cr-hierarchy.md) §3).
 
 - **Up:** the agent POSTs each message to `<callbackUrl>/up`, HMAC-signed like
   a tool event. The gateway validates it against the wire contract and
   signals the workflow (`agent-run-up::<runId>`). It answers 202 once Temporal
   has the signal, 410 if the workflow is gone, 401 for a bad signature, 400
   for a contract violation and 502 if the signal could not be delivered.
-- **Down:** the workflow appends down-messages (`prompt`, `cancel`,
+- **Down:** the workflow appends down-messages (`config`, `prompt`, `cancel`,
   `tool_result`) to an outbox in its own state and serves it from the
   `agent-down` query. The agent long-polls `<callbackUrl>/down` with the
   signed body `{"after": <highest seq it has>}`; the gateway queries the
   outbox every 500 ms and answers as soon as there is something newer, or with
   an empty list after 25 s. Queries write no history, so an idle agent costs
   the workflow nothing.
+
+### Startup: `ready`, `config`, goal
+
+The agent's first message is `ready` with `contractVersion: 2`. On it the
+workflow queues, once:
+
+1. a `config` carrying everything the run needs (built by `runConfig` in
+   [`bridged_agent_workflow.go`](../internal/temporal/workflows/bridged_agent_workflow.go)):
+
+   | `config` field | From |
+   | -------------- | ---- |
+   | `version` | `2` |
+   | `systemPrompt` | `Agent.spec.agentPrompt` |
+   | `model.model` | `Agent.spec.model`, if set (no provider: the runtime knows it) |
+   | `maxIterations` | `Agent.spec.maxIterations`, if set |
+   | `tools` | the Agent's `toolRefs`, resolved for the run: name, description, input, an MCP tool's `inputSchema`, and `requireApproval` from the Tool's `approval` (or the Agent's `approvalDefault`) |
+   | `skills` | `Agent.spec.skills`: each name and `/etc/aktis/skills/<name>`, where the controller mounts it |
+   | `readOnly`, `params`, `outcome` | the run (its EventTrigger target) |
+   | `identityMode` | the authorization pre-flight's decision |
+   | `captureContent` | the launch's content decision after the deployment ceiling (ADR 0050 §5) |
+
+2. the goal, as the first `prompt`.
+
+A `ready` without `contractVersion`, or with one below 2, fails the run with
+code `contract_version` and stops its `AgentRun`: an older runtime would wait
+for a goal in an env var the controller no longer sets. The same values stay
+on the `AgentRun` spec (`goal`, `readOnly`, `params`, ...) as a record of the
+run; the controller does not put them in the pod. Runs started before
+contract v2 replay without the config (workflow version
+`agent-runtime-contract-v2`).
 
 Because the workflow owns both sides, any gateway replica can carry any
 message and a rollout strands nothing: there is no subscription to re-attach.

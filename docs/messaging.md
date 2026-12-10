@@ -101,18 +101,20 @@ Both halves of the framework run with no broker and no cluster:
 - **A tool:** give its `JobEmitter` a `MemorySink`. Every event is still
   JSON round-tripped and validated against the wire schema, so a stream that
   works in memory works on the wire.
-- **An agent:** `startLocalAgent(handler, { goal, onAsk, tools })` from
-  `@aktis/agent-runtime` runs a handler to completion against an
-  in-process peer that plays the orchestrator's part. It acknowledges replies,
-  answers `session.ask()` through `onAsk`, and serves `session.callTool()` from
-  `tools`. For finer control, `createInProcessChannel()` returns the channel to
-  hand `runAgent` and a `peer` to drive it from.
+- **An agent:** `startLocalAgent(handler, { goal, config, onAsk, tools })`
+  from `@aktis/agent-runtime` runs a handler to completion against an
+  in-process peer that plays the orchestrator's part. It answers `ready` with
+  `config` and the goal, acknowledges replies, answers `session.ask()` through
+  `onAsk`, and serves `session.callTool()` from `tools`. For finer control,
+  `createInProcessChannel()` returns the channel to hand `runAgent` and a
+  `peer` to drive it from.
 
 ```ts
 import { startLocalAgent } from "@aktis/agent-runtime";
 
 const { outcome } = startLocalAgent(myAgent, {
   goal: "Summarize the open issues",
+  config: { readOnly: true, params: { repo: "acme/widgets" } },
   onAsk: (question) => prompt(question),
   tools: { "web-search": async (input) => search(JSON.parse(input).q) },
 });
@@ -120,15 +122,17 @@ console.log(await outcome); // { status: "replied", message, result }
 ```
 
 The same handler runs unchanged in a cluster, where `runAgent()` reads its
-config from the environment and talks to its workflow over HTTP (see
-[Agents in a cluster](#agents-in-a-cluster)).
+bootstrap values from the environment and talks to its workflow over HTTP
+(see [Agents in a cluster](#agents-in-a-cluster)).
 
 ## Agents in a cluster
 
-A pod agent's conversation with its workflow is two-way, but it rides the
-same callback URL and secret a tool run gets (`RECIPE_CALLBACK_URL`,
-`<base>/callback/<workflowId>/<runId>`, and `RECIPE_CALLBACK_SECRET`), so
-core-controller injects nothing agent-specific. `HttpChannel` in
+A pod agent's conversation with its workflow is two-way. It rides the run's
+callback URL and secret, named for agents `AKTIS_CALLBACK_URL`
+(`<base>/callback/<workflowId>/<runId>`) and `AKTIS_CALLBACK_SECRET`, with the
+run id in `AKTIS_RUN_ID`. That and telemetry (`OTEL_EXPORTER_OTLP_ENDPOINT`,
+`TRACEPARENT`) is all the pod's env carries (runtime contract v2,
+ADR 0065 §3). `HttpChannel` in
 [`@aktis/agent-runtime`](../framework/agent-runtime/src/channel.ts) is the
 runtime's side; the engine gateway's
 [agentchannel.go](../orchestrator/engines/temporal/internal/gateway/agentchannel.go)
@@ -151,6 +155,19 @@ is the other ([ADR 0064](adr/0064-remove-nats-and-redis.md) §3).
 
 The workflow de-duplicates every up-message by `seq`, so a retry after a lost
 response is harmless.
+
+**Start-up.** The agent's first up-message is `ready` with
+`contractVersion: 2`. The workflow answers with one `config` (system prompt,
+model, tools, skills, output schema, limits, `params`, `readOnly`, `outcome`,
+`identityMode`, `captureContent`) and then the goal as the first `prompt`. The
+runtime waits for both before it calls the handler, and exposes them on the
+session; a later `config` is ignored. A cancel before then ends the run
+quietly.
+
+**Tools over MCP.** `startToolServer(session)` serves `session.tools` as an
+MCP server (Streamable HTTP on `127.0.0.1`, random port) backed by
+`session.callTool`, so an MCP-speaking CLI can call the run's tools through
+the `tool_call`/`tool_result` pair.
 
 ## HTTP callback security
 

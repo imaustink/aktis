@@ -49,27 +49,28 @@ const DownQuery = "agent-down"
 
 // Up-message types (agent → orchestrator).
 const (
-	UpReady            = "ready"
-	UpProgress         = "progress"
-	UpWarning          = "warning"
-	UpReply            = "reply"
-	UpFailed           = "failed"
-	UpToolCall         = "tool_call"
-	UpOpencodeEvent    = "opencode_event"
-	UpOpencodeResponse = "opencode_response"
-	UpSessionIdle      = "session_idle"
-	UpSessionEnded     = "session_ended"
+	UpReady    = "ready"
+	UpProgress = "progress"
+	UpWarning  = "warning"
+	UpReply    = "reply"
+	UpFailed   = "failed"
+	UpToolCall = "tool_call"
 )
 
 // Down-message types (orchestrator → agent).
 const (
-	DownPrompt          = "prompt"
-	DownCancel          = "cancel"
-	DownSignal          = "signal"
-	DownReplyAck        = "reply_ack"
-	DownToolResult      = "tool_result"
-	DownOpencodeRequest = "opencode_request"
+	DownPrompt     = "prompt"
+	DownCancel     = "cancel"
+	DownSignal     = "signal"
+	DownReplyAck   = "reply_ack"
+	DownToolResult = "tool_result"
+	DownConfig     = "config"
 )
+
+// ContractVersion is the runtime contract this engine speaks (docs/adr/0065
+// §3): the version of the `config` it sends, and the lowest version an agent
+// may declare in its `ready`.
+const ContractVersion = 2
 
 // UpMessage is one agent → orchestrator message. A superset of every variant;
 // Type says which fields are meaningful.
@@ -109,6 +110,10 @@ type UpMessage struct {
 	CallID string `json:"callId,omitempty"`
 	Tool   string `json:"tool,omitempty"`
 	Input  string `json:"input,omitempty"`
+
+	// ready: the contract version the agent implements (docs/adr/0065 §3).
+	// Zero when the agent declared none: a runtime older than v2.
+	ContractVersion uint32 `json:"contractVersion,omitempty"`
 }
 
 // IsConcluding reports whether this message carries the turn's whole outcome,
@@ -176,6 +181,128 @@ type DownMessage struct {
 	OK     *bool           `json:"ok,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  string          `json:"error,omitempty"`
+
+	// config
+	Config *RunConfig `json:"config,omitempty"`
+}
+
+// RunConfig is the compiled configuration of one agent run, the body of the
+// `config` down-message (docs/adr/0065 §3; framework/protocol's
+// AgentRunConfig). A plain struct rather than the generated message because
+// it lives in workflow state (the outbox) and crosses a query, both of which
+// serialize with encoding/json; wire() converts it.
+type RunConfig struct {
+	Version       uint32            `json:"version"`
+	SystemPrompt  string            `json:"systemPrompt,omitempty"`
+	Model         *ModelConfig      `json:"model,omitempty"`
+	Tools         []ToolConfig      `json:"tools,omitempty"`
+	Skills        []SkillConfig     `json:"skills,omitempty"`
+	OutputSchema  json.RawMessage   `json:"outputSchema,omitempty"`
+	MaxIterations uint32            `json:"maxIterations,omitempty"`
+	ReadOnly      bool              `json:"readOnly,omitempty"`
+	Params        map[string]string `json:"params,omitempty"`
+	Outcome       string            `json:"outcome,omitempty"`
+	IdentityMode  string            `json:"identityMode,omitempty"`
+	// CaptureContent: telemetry may record prompt and output text.
+	CaptureContent bool `json:"captureContent,omitempty"`
+}
+
+// ModelConfig is the model a run uses. Provider may be empty.
+type ModelConfig struct {
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model"`
+	Endpoint string `json:"endpoint,omitempty"`
+}
+
+// ToolConfig is one tool a run may call through tool_call.
+type ToolConfig struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Input       string `json:"input,omitempty"`
+	// InputSchema is a JSON Schema object, when the tool has one.
+	InputSchema     json.RawMessage `json:"inputSchema,omitempty"`
+	RequireApproval bool            `json:"requireApproval,omitempty"`
+}
+
+// SkillConfig is one skill materialised in the pod's filesystem at Path.
+type SkillConfig struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// optString is s, or absent when empty, so the contract's `required` refuses
+// an empty name, model or path rather than taking "" as set.
+func optString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return proto.String(s)
+}
+
+// wire converts c to the contract message. Zero values stay absent.
+func (c RunConfig) wire() (*protocolv1.AgentRunConfig, error) {
+	w := &protocolv1.AgentRunConfig{Version: proto.Uint32(c.Version)}
+	if c.SystemPrompt != "" {
+		w.SystemPrompt = proto.String(c.SystemPrompt)
+	}
+	if c.Model != nil {
+		w.Model = &protocolv1.ModelSpec{Model: optString(c.Model.Model)}
+		if c.Model.Provider != "" {
+			w.Model.Provider = proto.String(c.Model.Provider)
+		}
+		if c.Model.Endpoint != "" {
+			w.Model.Endpoint = proto.String(c.Model.Endpoint)
+		}
+	}
+	for _, t := range c.Tools {
+		ts := &protocolv1.ToolSpec{Name: optString(t.Name)}
+		if t.Description != "" {
+			ts.Description = proto.String(t.Description)
+		}
+		if t.Input != "" {
+			ts.Input = proto.String(t.Input)
+		}
+		if len(t.InputSchema) > 0 {
+			schema := &structpb.Struct{}
+			if err := protojson.Unmarshal(t.InputSchema, schema); err != nil {
+				return nil, fmt.Errorf("tool %s inputSchema: %w", t.Name, err)
+			}
+			ts.InputSchema = schema
+		}
+		if t.RequireApproval {
+			ts.RequireApproval = proto.Bool(true)
+		}
+		w.Tools = append(w.Tools, ts)
+	}
+	for _, s := range c.Skills {
+		w.Skills = append(w.Skills, &protocolv1.SkillSpec{Name: optString(s.Name), Path: optString(s.Path)})
+	}
+	if len(c.OutputSchema) > 0 {
+		schema := &structpb.Struct{}
+		if err := protojson.Unmarshal(c.OutputSchema, schema); err != nil {
+			return nil, fmt.Errorf("outputSchema: %w", err)
+		}
+		w.OutputSchema = schema
+	}
+	if c.MaxIterations > 0 {
+		w.MaxIterations = proto.Uint32(c.MaxIterations)
+	}
+	if c.ReadOnly {
+		w.ReadOnly = proto.Bool(true)
+	}
+	if len(c.Params) > 0 {
+		w.Params = c.Params
+	}
+	if c.Outcome != "" {
+		w.Outcome = proto.String(c.Outcome)
+	}
+	if c.IdentityMode != "" {
+		w.IdentityMode = proto.String(c.IdentityMode)
+	}
+	if c.CaptureContent {
+		w.CaptureContent = proto.Bool(true)
+	}
+	return w, nil
 }
 
 // wire returns m as the canonical contract message (framework/protocol), with
@@ -215,6 +342,16 @@ func (m DownMessage) wire() (*protocolv1.AgentDownMessage, error) {
 		}
 		if m.Error != "" {
 			w.Error = proto.String(m.Error)
+		}
+	case DownConfig:
+		// A config without a body stays absent, so the contract rejects it
+		// (agent_down.config_requires_config) instead of sending an empty one.
+		if m.Config != nil {
+			c, err := m.Config.wire()
+			if err != nil {
+				return nil, fmt.Errorf("config: %w", err)
+			}
+			w.Config = c
 		}
 	}
 	return w, nil

@@ -34,7 +34,6 @@ export { signState, verifyState, type OAuthStatePayload } from "./oauthState.js"
 
 export {
   IDENTITY_MODES,
-  IDENTITY_MODE_ENV,
   IdentityModeError,
   readsAsCaller,
   resolveIdentityMode,

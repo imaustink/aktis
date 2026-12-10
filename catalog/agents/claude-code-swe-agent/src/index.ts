@@ -72,7 +72,7 @@ async function handler(session: AgentSession): Promise<AgentReply> {
 
   await ensureDir(toolConfig.homeDir);
   await ensureDir(toolConfig.workdir);
-  await installMountedSkills(toolConfig.skillsSourceDir, toolConfig.homeDir);
+  await installMountedSkills(session.skills, toolConfig.homeDir);
   if (awsProfiles.rejected.length > 0) {
     console.error(`[claude-code-swe-agent] ignoring invalid SWE_AWS_PROFILES entries: ${JSON.stringify(awsProfiles.rejected)}`);
   }
@@ -159,7 +159,7 @@ async function handler(session: AgentSession): Promise<AgentReply> {
   // with a different credential than the one the operator chose.
   let mode: ReturnType<typeof identityModeOf>;
   try {
-    mode = identityModeOf(toolConfig);
+    mode = identityModeOf(toolConfig, session.identityMode);
   } catch (err) {
     if (err instanceof IdentityModeError) return { message: `I couldn't start: ${err.message}` };
     throw err;
@@ -168,7 +168,7 @@ async function handler(session: AgentSession): Promise<AgentReply> {
     // The engine narrows a read-only caller-mode run to agent mode; a run
     // that still arrives as delegated would hold a user token that can
     // write. Fail closed rather than rest read-only on the deny list alone.
-    return { message: "I couldn't start: a read-only run can't act fully as the caller (AGENT_IDENTITY_MODE=delegated)." };
+    return { message: "I couldn't start: a read-only run can't act fully as the caller (identityMode delegated)." };
   }
   console.error(`[identity] mode=${mode}${readOnly ? " (read-only)" : ""}`);
   // hybrid: two credentials (docs/adr/0041) -- reads run as the human who
@@ -307,7 +307,7 @@ async function handler(session: AgentSession): Promise<AgentReply> {
     cwd: toolConfig.workdir,
     env: childEnv,
     settings: buildClaudeSettings(readOnly),
-    model: toolConfig.model || undefined,
+    model: session.model?.model || toolConfig.model || undefined,
     signal: session.signal,
     onProgress: (message: string, stage: string) => void session.progress(clip(message, 500), { stage }),
   };

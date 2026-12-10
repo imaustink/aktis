@@ -2,10 +2,11 @@ import {
   AgentDownMessageSchema,
   AgentUpMessageSchema,
   type AgentDownMessage,
+  type AgentRunConfig,
   type AgentUpMessage,
 } from "@aktis/messaging";
 import type { AgentChannel } from "./channel.js";
-import { runAgent, type AgentHandler } from "./runtime.js";
+import { CONTRACT_VERSION, runAgent, type AgentHandler } from "./runtime.js";
 
 /** A down-message without its envelope; the peer fills in `agent_run_id`, `seq` and `ts`. */
 export type DownMessageInput = AgentDownMessage extends infer T
@@ -16,6 +17,17 @@ export type DownMessageInput = AgentDownMessage extends infer T
 
 /** Serves one tool call from the agent; the return value is the call's result. */
 export type LocalTool = (input: string) => unknown | Promise<unknown>;
+
+/** A run's `config` as a caller supplies it: `version` defaults to {@link CONTRACT_VERSION}. */
+export type LocalRunConfig = Omit<AgentRunConfig, "version"> & { version?: number };
+
+/** What the peer sends when the agent announces `ready`, as an orchestrator would. */
+export interface LocalRunStart {
+  /** The task, sent as the first `prompt`. */
+  goal: string;
+  /** The run's `config`, sent before the goal (default `{ version: 2 }`). */
+  config?: LocalRunConfig;
+}
 
 export interface InProcessChannelOptions {
   /** The agent run id stamped on down-messages (default `local`). */
@@ -28,6 +40,12 @@ export interface InProcessChannelOptions {
   autoAck?: boolean;
   /** Tools the agent may call with `session.callTool()`, by name. */
   tools?: Record<string, LocalTool>;
+  /**
+   * Answer the agent's `ready` with a `config` and the goal as the first
+   * `prompt`, as an orchestrator does (contract v2). Without it the test
+   * sends them itself through `peer.send`.
+   */
+  start?: LocalRunStart;
 }
 
 /** The orchestrator's end of an in-process channel. */
@@ -115,6 +133,10 @@ export function createInProcessChannel(opts: InProcessChannelOptions = {}): {
         send({ type: "reply_ack", ackSeq: received.seq });
       }
       if (received.type === "tool_call") void serveTool(received);
+      if (received.type === "ready" && opts.start) {
+        send({ type: "config", config: { ...opts.start.config, version: opts.start.config?.version ?? CONTRACT_VERSION } });
+        send({ type: "prompt", message: opts.start.goal });
+      }
       return Promise.resolve();
     },
     onDown(handler: (msg: AgentDownMessage) => void): void {
@@ -140,20 +162,20 @@ export function createInProcessChannel(opts: InProcessChannelOptions = {}): {
   return { channel, peer };
 }
 
-export interface LocalAgentOptions extends Omit<InProcessChannelOptions, "autoAck"> {
-  /** The task, as an orchestrator would pass it in `AGENT_GOAL`. */
+export interface LocalAgentOptions extends Omit<InProcessChannelOptions, "autoAck" | "start"> {
+  /** The task, sent as the first `prompt`. */
   goal: string;
+  /**
+   * The run's `config` (read-only flag, params, outcome, model, ...), as an
+   * orchestrator would send it. When it lists no `tools`, one is declared for
+   * each entry of {@link tools}.
+   */
+  config?: LocalRunConfig;
   /**
    * Answers a question the agent asks (`session.ask()`). Without it, a
    * question cancels the run rather than leaving it waiting forever.
    */
   onAsk?: (question: string) => string | Promise<string>;
-  /** Run read-only, as `AgentRun.spec.readOnly` would (ADR 0048; default false). */
-  readOnly?: boolean;
-  /** Structured run parameters, as `AgentRun.spec.params` would pass them (default `{}`). */
-  params?: Record<string, string>;
-  /** Structured outcome, as `AgentRun.spec.outcome` would pass it (docs/adr/0055). */
-  outcome?: string;
 }
 
 export type LocalAgentOutcome =
@@ -168,7 +190,7 @@ export type LocalAgentOutcome =
  * work leaves the process.
  *
  * ```ts
- * const { outcome } = startLocalAgent(handler, { goal: "Summarize README.md" });
+ * const { outcome } = startLocalAgent(handler, { goal: "Summarize README.md", config: { readOnly: true } });
  * console.log(await outcome);
  * ```
  */
@@ -177,7 +199,11 @@ export function startLocalAgent(
   opts: LocalAgentOptions,
 ): { peer: InProcessPeer; outcome: Promise<LocalAgentOutcome> } {
   const runId = opts.runId ?? "local";
-  const { channel, peer } = createInProcessChannel({ runId, tools: opts.tools });
+  const config: LocalRunConfig = {
+    ...opts.config,
+    ...(opts.config?.tools === undefined && opts.tools ? { tools: Object.keys(opts.tools).map((name) => ({ name })) } : {}),
+  };
+  const { channel, peer } = createInProcessChannel({ runId, tools: opts.tools, start: { goal: opts.goal, config } });
 
   peer.onUp((msg) => {
     if (msg.type !== "reply" || msg.final) return;
@@ -193,7 +219,7 @@ export function startLocalAgent(
 
   const outcome = runAgent(handler, {
     channel,
-    config: { runId, goal: opts.goal, readOnly: opts.readOnly ?? false, params: opts.params ?? {}, ...(opts.outcome ? { outcome: opts.outcome } : {}) },
+    config: { runId },
   }).then((): LocalAgentOutcome => {
     for (let i = peer.up.length - 1; i >= 0; i--) {
       const msg = peer.up[i]!;

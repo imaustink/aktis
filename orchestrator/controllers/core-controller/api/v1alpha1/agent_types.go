@@ -242,8 +242,8 @@ type AgentSpec struct {
 	// skills are file-based skill bundles (e.g. a Claude Code skill: a
 	// SKILL.md plus any files it references) mounted read-only into the run
 	// container, each from its own ConfigMap, at
-	// /etc/aktis/skills/<name>/ -- the run container's AKTIS_SKILLS_DIR env
-	// points at the parent directory (docs/adr/0051). The agent image decides
+	// /etc/aktis/skills/<name>/ (docs/adr/0051); each skill's name and path
+	// reach the agent in its run's `config` (docs/adr/0065 §3). The agent image decides
 	// what to do with them (claude-code-swe-agent copies them into
 	// ~/.claude/skills at startup).
 	//
@@ -260,7 +260,7 @@ type AgentSpec struct {
 // AgentSkill is one file-based skill bundle mounted into an agent's run pod
 // from a ConfigMap in the Agent's namespace (see AgentSpec.Skills).
 type AgentSkill struct {
-	// name is the skill's directory name under AKTIS_SKILLS_DIR, and so
+	// name is the skill's directory name under /etc/aktis/skills, and so
 	// (for Claude Code) its `/<name>` slash command.
 	// +required
 	// +kubebuilder:validation:MinLength=1

@@ -95,7 +95,7 @@ func TestImagesReachADelegatedAgentAsLinks(t *testing.T) {
 		Message: "Fix the layout bug in this screenshot", Caller: activities.Caller{Subject: "svc:gw", Roles: []string{"agent"}},
 		ForcedAgentID: agent.ID, Images: []attachments.Ref{photo},
 	}, &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Final: true, Message: "Fixed."}, 2*time.Second)
 
 	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))

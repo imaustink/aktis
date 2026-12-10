@@ -41,13 +41,13 @@ function appCredsFrom(config: AgentToolConfig): GithubAppCredentials | null {
 
 /**
  * The identity mode this run acts in (docs/adr/0049): the engine's decision
- * from `AGENT_IDENTITY_MODE`, or the pre-0049 inference for a run no
- * pre-flight decided. Throws `IdentityModeError` when the declared mode
- * cannot be honoured -- never a silent fallback to the App.
+ * (`declared`, the session's `identityMode`), or the pre-0049 inference for a
+ * run no pre-flight decided. Throws `IdentityModeError` when the declared
+ * mode cannot be honoured -- never a silent fallback to the App.
  */
-export function identityModeOf(config: AgentToolConfig): IdentityMode {
+export function identityModeOf(config: AgentToolConfig, declared: string | undefined): IdentityMode {
   return resolveIdentityMode({
-    declared: config.identityMode,
+    ...(declared !== undefined ? { declared } : {}),
     githubToken: config.githubToken,
     hasAppCredentials: appCredsFrom(config) !== null,
   });

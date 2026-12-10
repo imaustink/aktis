@@ -252,19 +252,28 @@ describe("HttpChannel", () => {
 
   it("carries a whole runAgent run: ready, ask answered over /down, final reply acked by the 2xx", async () => {
     const ch = await open();
+    let started = false;
     let answered = false;
     gw.down = async () => {
+      // Answer ready with the run's config and goal (contract v2).
+      if (!started && gw.ups().some((m) => m.type === "ready")) {
+        started = true;
+        return {
+          status: 200,
+          messages: [down(1, { type: "config", config: { version: 2 } }), down(2, { type: "prompt", message: "g" })],
+        };
+      }
       // Answer once the question has been posted.
       if (!answered && gw.ups().some((m) => m.type === "reply" && !m.final)) {
         answered = true;
-        return { status: 200, messages: [down(1, { type: "prompt", message: "blue" })] };
+        return { status: 200, messages: [down(3, { type: "prompt", message: "blue" })] };
       }
       await new Promise((r) => setTimeout(r, 10));
       return { status: 200, messages: [] };
     };
     await runAgent(async (s) => `you said ${await s.ask("colour?")}`, {
       channel: ch,
-      config: { runId: RUN, goal: "g", readOnly: false, params: {} },
+      config: { runId: RUN },
       replyAckRetryMs: 5,
       replyAckTimeoutMs: 5_000,
     });
@@ -277,6 +286,6 @@ describe("HttpChannel", () => {
   it("refuses to build without a secret or with a non-http URL", () => {
     expect(() => new HttpChannel("http://x/callback/a/b", "", RUN)).toThrow();
     expect(() => new HttpChannel("nats://x", SECRET, RUN)).toThrow();
-    expect(() => HttpChannel.fromConfig({ runId: RUN, goal: "g", readOnly: false, params: {} })).toThrow();
+    expect(() => HttpChannel.fromConfig({ runId: RUN })).toThrow();
   });
 });

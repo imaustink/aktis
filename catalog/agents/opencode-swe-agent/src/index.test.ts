@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
   home: "",
   work: "",
   readOnly: false,
-  /** AgentRun.spec.outcome (AGENT_OUTCOME) when set (docs/adr/0055). */
+  /** AgentRun.spec.outcome (config.outcome) when set (docs/adr/0055). */
   outcome: null as string | null,
   published: [] as AgentUpMessage[],
   /** Whether the runtime closed its channel (the run is over). */
@@ -53,17 +53,27 @@ vi.mock("@aktis/agent-runtime", async (orig) => {
     ...real,
     runAgent: (handler: Parameters<typeof real.runAgent>[0]) => {
       let onDown: ((m: AgentDownMessage) => void) | undefined;
+      const down = (m: Record<string, unknown>) =>
+        queueMicrotask(() => onDown?.({ ...m, agent_run_id: "run-1", seq: 0, ts: "" } as AgentDownMessage));
       return real.runAgent(handler, {
-        config: {
-          runId: "run-1",
-          goal: state.goal ?? (state.readOnly ? "review PR #7" : "fix the bug"),
-          readOnly: state.readOnly,
-          ...(state.outcome ? { outcome: state.outcome } : {}),
-          params: state.params,
-        },
+        config: { runId: "run-1" },
         channel: {
           publishUp: async (m: AgentUpMessage) => {
             state.published.push(m);
+            // Contract v2: the run's config, then its goal as the first prompt.
+            if (m.type === "ready") {
+              down({
+                type: "config",
+                config: {
+                  version: 2,
+                  readOnly: state.readOnly,
+                  identityMode: "agent",
+                  ...(state.outcome ? { outcome: state.outcome } : {}),
+                  params: state.params,
+                },
+              });
+              down({ type: "prompt", message: state.goal ?? (state.readOnly ? "review PR #7" : "fix the bug") });
+            }
             if (m.type === "reply" || m.type === "failed") {
               queueMicrotask(() => onDown?.({ type: "reply_ack", ackSeq: m.seq, agent_run_id: "run-1", seq: 0, ts: "" }));
             }
@@ -90,7 +100,6 @@ vi.mock("./config.js", async (orig) => {
       workdir: state.work,
       anthropicApiKey: "test-key",
       githubToken: "",
-      identityMode: "agent",
     }),
   };
 });

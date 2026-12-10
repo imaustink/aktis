@@ -72,10 +72,16 @@ type LaunchedAgentRun struct {
 	// the run's agent_run span can hang off it when it is recorded at the end.
 	// Empty when the launch was not traced.
 	Traceparent string `json:"traceparent,omitempty"`
+	// ContentCapture is what the run was given after the deployment ceiling
+	// (docs/adr/0050 §5): "content" or "metadata". The workflow puts it in
+	// the run's `config` (docs/adr/0065 §3); the ceiling is worker config,
+	// so only an activity may read it.
+	ContentCapture string `json:"contentCapture,omitempty"`
 }
 
 // AgentDownInput is the input of the retired SendAgentDown activity, kept so
-// histories of runs started before docs/adr/0064 still decode.
+// histories of runs started before docs/adr/0064 still decode. The bridged
+// workflow also uses it to describe the down-messages it puts in its outbox.
 type AgentDownInput struct {
 	RunID string `json:"runId"`
 	Type  string `json:"type"`
@@ -88,6 +94,10 @@ type AgentDownInput struct {
 	OK     bool   `json:"ok,omitempty"`
 	Result string `json:"result,omitempty"`
 	Error  string `json:"error,omitempty"`
+
+	// config (docs/adr/0065 §3). Only ever built in workflow code for the
+	// HTTP outbox; never sent through the retired activity.
+	Config *agentrun.RunConfig `json:"config,omitempty"`
 }
 
 // AgentRunActivities launch pod agents. Messages to and from a running agent
@@ -125,6 +135,7 @@ func (a *AgentRunActivities) LaunchAgentRun(ctx context.Context, in LaunchAgentR
 		})
 	}
 
+	capture := contentCapture(a.ContentCeiling, in.ContentEligible)
 	err := a.Launcher.Launch(ctx, agentrun.LaunchSpec{
 		Name:     in.RunID,
 		AgentRef: in.AgentRef,
@@ -137,7 +148,7 @@ func (a *AgentRunActivities) LaunchAgentRun(ctx context.Context, in LaunchAgentR
 		Params:         in.Params,
 		Outcome:        in.Outcome,
 		Launch:         in.Launch,
-		ContentCapture: contentCapture(a.ContentCeiling, in.ContentEligible),
+		ContentCapture: capture,
 		OTLPEndpoint:   a.OTLPEndpoint,
 
 		OwnedSecretNames: in.OwnedSecretNames,
@@ -162,7 +173,7 @@ func (a *AgentRunActivities) LaunchAgentRun(ctx context.Context, in LaunchAgentR
 	// The run's agent_run span is recorded under this activity's span (the
 	// Temporal interceptor's) once the run is over, so a pod agent's tool
 	// calls land in the turn's trace (docs/adr/0050 §3b).
-	return LaunchedAgentRun{Traceparent: agentrun.Traceparent(ctx)}, nil
+	return LaunchedAgentRun{Traceparent: agentrun.Traceparent(ctx), ContentCapture: capture}, nil
 }
 
 func (a *AgentRunActivities) GetAgentRunPhase(ctx context.Context, runID string) (toolrun.Status, error) {

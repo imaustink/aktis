@@ -42,7 +42,6 @@ const { privateKey } = generateKeyPairSync("rsa", {
 
 function config(over: Partial<AgentToolConfig> = {}): AgentToolConfig {
   return {
-    identityMode: "",
     githubToken: "user-token",
     githubAppId: "1",
     githubAppPrivateKey: privateKey,
@@ -58,20 +57,20 @@ describe("identityModeOf", () => {
   // kept this path dead without a per-user GITHUB_TOKEN (i.e. without `github`
   // in the Agent's identityProviders) still holds.
   it("infers hybrid from a caller token plus app credentials when undeclared", () => {
-    expect(identityModeOf(config())).toBe("hybrid");
-    expect(identityModeOf(config({ githubToken: "" }))).toBe("agent");
-    expect(identityModeOf(config({ githubAppPrivateKey: "" }))).toBe("agent");
+    expect(identityModeOf(config(), undefined)).toBe("hybrid");
+    expect(identityModeOf(config({ githubToken: "" }), undefined)).toBe("agent");
+    expect(identityModeOf(config({ githubAppPrivateKey: "" }), "")).toBe("agent");
   });
 
   // docs/adr/0049: the engine's decision wins over what the env looks like.
-  it("honours AGENT_IDENTITY_MODE over inference", () => {
-    expect(identityModeOf(config({ identityMode: "agent" }))).toBe("agent");
-    expect(identityModeOf(config({ identityMode: "delegated", githubAppPrivateKey: "" }))).toBe("delegated");
+  it("honours the declared identityMode over inference", () => {
+    expect(identityModeOf(config(), "agent")).toBe("agent");
+    expect(identityModeOf(config({ githubAppPrivateKey: "" }), "delegated")).toBe("delegated");
   });
 
   it("refuses a caller mode it cannot honour instead of falling back to the App", () => {
-    expect(() => identityModeOf(config({ identityMode: "hybrid", githubToken: "" }))).toThrow(IdentityModeError);
-    expect(() => identityModeOf(config({ identityMode: "delegated", githubToken: "" }))).toThrow(IdentityModeError);
+    expect(() => identityModeOf(config({ githubToken: "" }), "hybrid")).toThrow(IdentityModeError);
+    expect(() => identityModeOf(config({ githubToken: "" }), "delegated")).toThrow(IdentityModeError);
   });
 });
 

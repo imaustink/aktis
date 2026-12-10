@@ -317,11 +317,11 @@ trigger turn instead of sending it unsigned.
 
 ## 6. Runs
 
-| CR field | Container env |
+| CR field | Reaches the container as |
 | --- | --- |
-| `AgentRun.spec.readOnly` | `AGENT_READ_ONLY=true` |
-| `AgentRun.spec.params` (map<string,string>) | `AGENT_PARAMS=<json object>` |
-| `AgentRun.spec.outcome` (`verdict` \| `coordination`) | `AGENT_OUTCOME=<value>` |
+| `AgentRun.spec.readOnly` | `config.readOnly` (the `config` down-message, ADR 0065) |
+| `AgentRun.spec.params` (map<string,string>) | `config.params` |
+| `AgentRun.spec.outcome` (`verdict` \| `coordination`) | `config.outcome` |
 | `ToolRun.spec.readOnly` | `TOOL_READ_ONLY=true` |
 
 `@aktis/agent-runtime` exposes them as `session.readOnly` /

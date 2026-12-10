@@ -37,7 +37,7 @@ func TestResolveIdentityMode(t *testing.T) {
 
 	t.Run("refuses an unknown mode", func(t *testing.T) {
 		_, err := ResolveIdentityMode(IdentityModeInputs{Declared: "user", GithubToken: "gho_x", HasAppCredentials: true})
-		require.ErrorContains(t, err, `AGENT_IDENTITY_MODE="user" is not one of agent, delegated, hybrid`)
+		require.ErrorContains(t, err, `identityMode="user" is not one of agent, delegated, hybrid`)
 	})
 
 	// A run no pre-flight decided keeps the pre-0049 inference.

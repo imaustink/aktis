@@ -10,9 +10,9 @@
 # an Anthropic API key or a delegated Claude Code OAuth token (from
 # `claude setup-token`), independent secrets from the GitHub one. The agent
 # runtime (@aktis/agent-runtime) talks to its workflow over the run's
-# callback URL (RECIPE_CALLBACK_URL / RECIPE_CALLBACK_SECRET) and receives its run id + initial goal via env (AGENT_RUN_ID, AGENT_GOAL)
-# -- injected by the Go core-controller into the k8s Job when it reconciles
-# the AgentRun CR.
+# callback URL (AKTIS_CALLBACK_URL / AKTIS_CALLBACK_SECRET, run id in
+# AKTIS_RUN_ID) and receives the run's config and goal over that channel
+# (runtime contract v2, docs/adr/0065 §3).
 #
 # The Claude Code CLI's headless `--output-format stream-json` shape isn't a
 # stable public API across versions (same caveat as its `setup-token` TUI

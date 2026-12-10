@@ -56,7 +56,6 @@ vi.mock("./config.js", async (orig) => {
       workdir: state.work,
       anthropicApiKey: "test-key",
       githubToken: "",
-      identityMode: "agent",
     }),
   };
 });
@@ -133,6 +132,9 @@ function session(readOnly: boolean, outcome?: string): AgentSession {
     readOnly,
     ...(outcome ? { outcome } : {}),
     params: state.params,
+    identityMode: "agent",
+    tools: [],
+    skills: [],
     signal: new AbortController().signal,
     progress: async () => {},
     warn: async () => {},

@@ -3,9 +3,10 @@ import { normalizePem } from "@aktis/github-app-auth";
 
 /**
  * Tool-specific configuration for the opencode-swe-agent. The generic agent
- * runtime config (gateway callback, run id, goal) is handled by
- * `@aktis/agent-runtime`'s `loadConfig()` and injected by the Go
- * core-controller into the Job's environment (Phase 7). This only covers the
+ * runtime config (gateway callback, run id) is handled by
+ * `@aktis/agent-runtime`'s `loadConfig()`, and the run's own settings (goal,
+ * read-only flag, params, outcome, identity mode, model) arrive on the
+ * session (runtime contract v2, docs/adr/0065 §3). This only covers the
  * tool-specific settings that are fixed via the Agent CR's `env`/`secretEnv`.
  */
 export interface AgentToolConfig {
@@ -51,18 +52,15 @@ export interface AgentToolConfig {
    */
   githubAppSlug: string;
   /**
-   * `AGENT_IDENTITY_MODE` as received (docs/adr/0049): the identity the
-   * launching engine decided this run acts as — `agent`, `delegated` or
-   * `hybrid`. Empty for a run no pre-flight decided, which then infers its
-   * mode the pre-0049 way. Resolved by `identityModeOf` (./identityDelegation.ts).
-   */
-  identityMode: string;
-  /**
    * Anthropic API key opencode uses to call Claude directly (no GitHub
    * Copilot model proxy involved). Inject via secretEnv/secretKeyRef.
    */
   anthropicApiKey: string;
-  /** opencode model id in `provider/model` form, defaults to Sonnet 5 via Anthropic. */
+  /**
+   * opencode model id in `provider/model` form from `OPENCODE_MODEL`
+   * (default Sonnet 5 via Anthropic). Only a fallback for a run whose config
+   * names no model (`session.model`).
+   */
   model: string;
   /** GitHub API base URL; defaults to https://api.github.com. */
   githubApiUrl: string;
@@ -88,7 +86,6 @@ export function loadToolConfig(env: NodeJS.ProcessEnv = process.env): AgentToolC
     githubAppPrivateKey: normalizePem(env.GITHUB_APP_PRIVATE_KEY),
     githubAppInstallationId: env.GITHUB_APP_INSTALLATION_ID ?? "",
     githubAppSlug: env.GITHUB_APP_SLUG ?? "",
-    identityMode: env.AGENT_IDENTITY_MODE ?? "",
     anthropicApiKey: env.ANTHROPIC_API_KEY ?? "",
     model: env.OPENCODE_MODEL ?? "anthropic/claude-sonnet-5",
     githubApiUrl: env.GITHUB_API_URL ?? "https://api.github.com",

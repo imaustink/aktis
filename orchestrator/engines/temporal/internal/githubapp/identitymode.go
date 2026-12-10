@@ -7,7 +7,7 @@ import (
 
 // IdentityMode is the identity a run acts as on GitHub (docs/adr/0049),
 // decided ONCE by the launching engine's authorization pre-flight and handed
-// to the run as AGENT_IDENTITY_MODE.
+// to the run as config.identityMode (docs/adr/0065).
 //
 // The run switches on the declared mode rather than inferring delegation from
 // which tokens happen to be present: the engine already decided, and an agent
@@ -30,8 +30,8 @@ const (
 // IdentityModes lists every valid mode, in documentation order.
 var IdentityModes = []IdentityMode{IdentityModeAgent, IdentityModeDelegated, IdentityModeHybrid}
 
-// IdentityModeEnv is the environment variable a run receives its mode in.
-const IdentityModeEnv = "AGENT_IDENTITY_MODE"
+// identityModeField names the config field a run receives its mode in.
+const identityModeField = "identityMode"
 
 // IdentityModeError means a run's identity mode cannot be honoured. It is
 // fatal before any work starts.
@@ -43,7 +43,7 @@ func (e *IdentityModeError) Error() string { return e.Message }
 
 // IdentityModeInputs are what ResolveIdentityMode decides from.
 type IdentityModeInputs struct {
-	// Declared is AGENT_IDENTITY_MODE as the run received it; "" if unset.
+	// Declared is config.identityMode as the run received it; "" if unset.
 	Declared string
 	// GithubToken is the caller's GitHub token (GITHUB_TOKEN), if injected.
 	GithubToken string
@@ -85,16 +85,16 @@ func ResolveIdentityMode(in IdentityModeInputs) (IdentityMode, error) {
 		for i, m := range IdentityModes {
 			names[i] = string(m)
 		}
-		return "", &IdentityModeError{Message: fmt.Sprintf("%s=\"%s\" is not one of %s", IdentityModeEnv, declared, strings.Join(names, ", "))}
+		return "", &IdentityModeError{Message: fmt.Sprintf("%s=\"%s\" is not one of %s", identityModeField, declared, strings.Join(names, ", "))}
 	}
 	if (mode == IdentityModeDelegated || mode == IdentityModeHybrid) && !hasCallerToken {
 		return "", &IdentityModeError{Message: fmt.Sprintf(
 			"%s=%s acts as the caller, but this run was not given the caller's GITHUB_TOKEN; "+
-				"refusing rather than running with the App's wider credential", IdentityModeEnv, declared)}
+				"refusing rather than running with the App's wider credential", identityModeField, declared)}
 	}
 	if mode == IdentityModeHybrid && !in.HasAppCredentials {
 		return "", &IdentityModeError{Message: fmt.Sprintf(
-			"%s=hybrid writes as the GitHub App, but this run has no GitHub App configuration", IdentityModeEnv)}
+			"%s=hybrid writes as the GitHub App, but this run has no GitHub App configuration", identityModeField)}
 	}
 	return mode, nil
 }

@@ -1,38 +1,42 @@
-import { cp, mkdir, readdir } from "node:fs/promises";
+import { cp, mkdir, readdir, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
+import type { SkillSpec } from "@aktis/agent-runtime";
 
 /**
- * Copies the skills the core-controller mounted from the Agent CR's
- * `spec.skills` (ADR 0051: one read-only ConfigMap directory per skill under
- * `AKTIS_SKILLS_DIR`) into `$HOME/.claude/skills`, where the Claude Code CLI
- * looks for user skills. Copied rather than mounted there directly: a mount
- * nested in the tmp emptyDir would leave `~/.claude` root-owned and unwritable.
+ * Copies the run's skills (`session.skills`: a name and the absolute path of
+ * a read-only directory the orchestrator mounted, ADR 0051 / 0065 §3) into
+ * `$HOME/.claude/skills`, where the Claude Code CLI looks for user skills.
+ * Copied rather than mounted there directly: a mount nested in the tmp
+ * emptyDir would leave `~/.claude` root-owned and unwritable.
  *
  * A ConfigMap volume exposes each key as a symlink into a hidden `..data`
  * directory (the kubelet's atomic-writer layout), so the copy dereferences
- * links and skips the `..*` bookkeeping entries. Returns the names copied;
- * an unset or missing source just means no skills were configured.
+ * links and skips the `..*` bookkeeping entries. Returns the names copied; a
+ * skill whose directory is missing is skipped with a log line, and a name
+ * that is not a plain directory name is refused.
  */
-export async function installMountedSkills(sourceDir: string, homeDir: string): Promise<string[]> {
-  if (!sourceDir) return [];
-  let entries;
-  try {
-    entries = await readdir(sourceDir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
+export async function installMountedSkills(skills: readonly SkillSpec[], homeDir: string): Promise<string[]> {
   const dest = join(homeDir, ".claude", "skills");
   const installed: string[] = [];
-  for (const entry of entries) {
-    if (entry.name.startsWith(".") || !entry.isDirectory()) continue;
+  for (const skill of skills) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(skill.name)) {
+      console.error(`[claude-code-swe-agent] skipping skill with an invalid name: ${JSON.stringify(skill.name)}`);
+      continue;
+    }
+    try {
+      if (!(await stat(skill.path)).isDirectory()) throw new Error("not a directory");
+    } catch {
+      console.error(`[claude-code-swe-agent] skipping skill ${skill.name}: ${skill.path} is not a directory`);
+      continue;
+    }
     await mkdir(dest, { recursive: true });
-    await cp(join(sourceDir, entry.name), join(dest, entry.name), {
+    await cp(skill.path, join(dest, skill.name), {
       recursive: true,
       dereference: true,
       force: true,
       filter: (src) => !basename(src).startsWith(".."),
     });
-    installed.push(entry.name);
+    installed.push(skill.name);
   }
   return installed;
 }

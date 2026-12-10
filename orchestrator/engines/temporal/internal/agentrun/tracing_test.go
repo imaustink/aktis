@@ -36,7 +36,7 @@ func TestARunTraceBecomesSpansUnderItsLauncher(t *testing.T) {
 	t0 := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 
 	run := agentrun.RunTrace{RunID: runID, AgentRef: "swe", Parent: agentrun.Traceparent(ctx), Start: t0}
-	run.Observe(agentrun.UpMessage{Type: agentrun.UpReady}, t0.Add(time.Second))
+	run.Observe(agentrun.UpMessage{Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, t0.Add(time.Second))
 	run.Observe(agentrun.UpMessage{Type: agentrun.UpProgress, Stage: "clone", Message: "SECRET narration"}, t0.Add(2*time.Second))
 	run.Observe(agentrun.UpMessage{Type: agentrun.UpToolCall, CallID: "c1", Tool: "github", Input: "SECRET input"}, t0.Add(3*time.Second))
 	run.Observe(agentrun.UpMessage{Type: agentrun.UpToolCall, CallID: "c2", Tool: "web-search", Input: "x"}, t0.Add(4*time.Second))

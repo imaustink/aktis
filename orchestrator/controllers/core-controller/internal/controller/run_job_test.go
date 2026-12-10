@@ -74,7 +74,8 @@ func TestBuildRunJobAnnotations(t *testing.T) {
 
 // TestBuildRunJobSkills covers AgentSpec.Skills (docs/adr/0051): one
 // read-only ConfigMap volume per skill, mounted into the run container only,
-// plus AKTIS_SKILLS_DIR -- and none of it when no skills are configured.
+// and none of it when no skills are configured. No AKTIS_SKILLS_DIR: the
+// agent learns the paths from its `config` (docs/adr/0065 §3).
 func TestBuildRunJobSkills(t *testing.T) {
 	base := runJobParams{
 		jobName:   "agentrun-abc",
@@ -88,7 +89,7 @@ func TestBuildRunJobSkills(t *testing.T) {
 	hasSkillsEnv := func(job *batchv1.Job) bool {
 		for _, e := range job.Spec.Template.Spec.Containers[0].Env {
 			if e.Name == "AKTIS_SKILLS_DIR" {
-				return e.Value == skillsMountDir
+				return true
 			}
 		}
 		return false
@@ -145,8 +146,8 @@ func TestBuildRunJobSkills(t *testing.T) {
 		if got := pod.InitContainers[0].VolumeMounts; len(got) != 1 {
 			t.Errorf("init container mounts = %+v, want only tmp", got)
 		}
-		if !hasSkillsEnv(job) {
-			t.Error("AKTIS_SKILLS_DIR not set on the run container")
+		if hasSkillsEnv(job) {
+			t.Error("AKTIS_SKILLS_DIR set; the agent's config carries skill paths now")
 		}
 	})
 
@@ -250,33 +251,64 @@ var testHTTPCallback = toolv1alpha1.ToolRunCallback{
 	SecretRef: toolv1alpha1.SecretKeySelector{Name: "callback-secret", Key: "secret"},
 }
 
-// TestBuildRunJobCallbackEnv: the HTTP callback reaches the run container as
-// RECIPE_CALLBACK_URL plus a secretKeyRef RECIPE_CALLBACK_SECRET, the channel
-// pod agents use to talk to their workflow (docs/adr/0064).
+// TestBuildRunJobCallbackEnv: the HTTP callback reaches a tool's container as
+// RECIPE_TRANSPORT, RECIPE_CALLBACK_URL and a secretKeyRef
+// RECIPE_CALLBACK_SECRET, and a pod agent's under the runtime contract's
+// bootstrap names AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET and AKTIS_RUN_ID
+// (docs/adr/0064, docs/adr/0065 §3) -- never both.
 func TestBuildRunJobCallbackEnv(t *testing.T) {
-	job, err := buildRunJob(runJobParams{
-		jobName:   "agentrun-abc",
-		namespace: "default",
-		image:     "example/agent:latest",
-		callback:  testHTTPCallback,
+	envOf := func(p runJobParams) map[string]corev1.EnvVar {
+		job, err := buildRunJob(p)
+		if err != nil {
+			t.Fatalf("buildRunJob: %v", err)
+		}
+		env := map[string]corev1.EnvVar{}
+		for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+			env[e.Name] = e
+		}
+		return env
+	}
+	secretOK := func(v corev1.EnvVar) bool {
+		sec := v.ValueFrom
+		return sec != nil && sec.SecretKeyRef != nil && sec.SecretKeyRef.Name == "callback-secret" && sec.SecretKeyRef.Key == "secret"
+	}
+
+	t.Run("tool", func(t *testing.T) {
+		env := envOf(runJobParams{jobName: "toolrun-abc", namespace: "default", image: "example/tool:latest", callback: testHTTPCallback})
+		if got := env["RECIPE_TRANSPORT"].Value; got != "callback" {
+			t.Errorf("RECIPE_TRANSPORT = %q, want callback", got)
+		}
+		if got := env["RECIPE_CALLBACK_URL"].Value; got != testHTTPCallback.URL {
+			t.Errorf("RECIPE_CALLBACK_URL = %q, want %q", got, testHTTPCallback.URL)
+		}
+		if !secretOK(env["RECIPE_CALLBACK_SECRET"]) {
+			t.Errorf("RECIPE_CALLBACK_SECRET = %+v, want secretKeyRef callback-secret/secret", env["RECIPE_CALLBACK_SECRET"])
+		}
+		for _, name := range []string{"AKTIS_CALLBACK_URL", "AKTIS_CALLBACK_SECRET", "AKTIS_RUN_ID"} {
+			if _, ok := env[name]; ok {
+				t.Errorf("%s set on a tool", name)
+			}
+		}
 	})
-	if err != nil {
-		t.Fatalf("buildRunJob: %v", err)
-	}
-	env := map[string]corev1.EnvVar{}
-	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
-		env[e.Name] = e
-	}
-	if got := env["RECIPE_TRANSPORT"].Value; got != "callback" {
-		t.Errorf("RECIPE_TRANSPORT = %q, want callback", got)
-	}
-	if got := env["RECIPE_CALLBACK_URL"].Value; got != testHTTPCallback.URL {
-		t.Errorf("RECIPE_CALLBACK_URL = %q, want %q", got, testHTTPCallback.URL)
-	}
-	sec := env["RECIPE_CALLBACK_SECRET"].ValueFrom
-	if sec == nil || sec.SecretKeyRef == nil || sec.SecretKeyRef.Name != "callback-secret" || sec.SecretKeyRef.Key != "secret" {
-		t.Errorf("RECIPE_CALLBACK_SECRET = %+v, want secretKeyRef callback-secret/secret", env["RECIPE_CALLBACK_SECRET"])
-	}
+
+	t.Run("agent", func(t *testing.T) {
+		env := envOf(runJobParams{jobName: "agentrun-abc", namespace: "default", image: "example/agent:latest",
+			callback: testHTTPCallback, agentRunID: "agentrun-abc"})
+		if got := env["AKTIS_CALLBACK_URL"].Value; got != testHTTPCallback.URL {
+			t.Errorf("AKTIS_CALLBACK_URL = %q, want %q", got, testHTTPCallback.URL)
+		}
+		if !secretOK(env["AKTIS_CALLBACK_SECRET"]) {
+			t.Errorf("AKTIS_CALLBACK_SECRET = %+v, want secretKeyRef callback-secret/secret", env["AKTIS_CALLBACK_SECRET"])
+		}
+		if got := env["AKTIS_RUN_ID"].Value; got != "agentrun-abc" {
+			t.Errorf("AKTIS_RUN_ID = %q, want agentrun-abc", got)
+		}
+		for _, name := range []string{"RECIPE_TRANSPORT", "RECIPE_CALLBACK_URL", "RECIPE_CALLBACK_SECRET"} {
+			if _, ok := env[name]; ok {
+				t.Errorf("%s set on an agent", name)
+			}
+		}
+	})
 }
 
 // TestBuildRunJobRejectsNATS: a run that still sets the deprecated NATS

@@ -81,22 +81,18 @@ func TestAnUpMessageViolatingTheContractIsRejected(t *testing.T) {
 }
 
 // Every up-message type, built the way the agent SDK builds it, passes the
-// gate -- so the gate can only ever drop a message no real agent sends. The
-// tunnel types (ADR 0026) are unused since ADR 0064 but stay valid on the wire.
+// gate -- so the gate can only ever drop a message no real agent sends.
 func TestEveryValidUpMessageTypePassesTheGate(t *testing.T) {
 	cases := map[string]string{
-		"ready":             `"type":"ready"`,
-		"progress":          `"type":"progress","message":"cloning","stage":"setup","pct":12.5`,
-		"progress (bare)":   `"type":"progress","message":"Starting opencode…"`,
-		"warning":           `"type":"warning","message":"flaky test"`,
-		"reply (question)":  `"type":"reply","message":"Which branch?","final":false`,
-		"reply (final)":     `"type":"reply","message":"done","final":true,"result":{"pr":12}`,
-		"failed":            `"type":"failed","code":"agent_error","message":"boom"`,
-		"tool_call":         `"type":"tool_call","callId":"c1","tool":"web-search","input":"{\"q\":\"x\"}"`,
-		"opencode_event":    `"type":"opencode_event","event":{"type":"message.part"}`,
-		"opencode_response": `"type":"opencode_response","requestId":"q1","status":503,"body":{"error":"not ready"}`,
-		"session_idle":      `"type":"session_idle","liveUntil":"2026-10-10T01:00:00Z"`,
-		"session_ended":     `"type":"session_ended","reason":"idle timeout"`,
+		"ready":            `"type":"ready"`,
+		"ready (v2)":       `"type":"ready","contractVersion":2`,
+		"progress":         `"type":"progress","message":"cloning","stage":"setup","pct":12.5`,
+		"progress (bare)":  `"type":"progress","message":"Starting opencode…"`,
+		"warning":          `"type":"warning","message":"flaky test"`,
+		"reply (question)": `"type":"reply","message":"Which branch?","final":false`,
+		"reply (final)":    `"type":"reply","message":"done","final":true,"result":{"pr":12}`,
+		"failed":           `"type":"failed","code":"agent_error","message":"boom"`,
+		"tool_call":        `"type":"tool_call","callId":"c1","tool":"web-search","input":"{\"q\":\"x\"}"`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -105,6 +101,59 @@ func TestEveryValidUpMessageTypePassesTheGate(t *testing.T) {
 			require.Equal(t, 3, msg.Seq)
 		})
 	}
+}
+
+// docs/adr/0065 §3: the retired live-tunnel types are gone from the contract.
+func TestTheRetiredTunnelTypesAreRejected(t *testing.T) {
+	for _, body := range []string{
+		`"type":"opencode_event","event":{"type":"message.part"}`,
+		`"type":"session_idle","liveUntil":"2026-10-10T01:00:00Z"`,
+		`"type":"session_ended","reason":"idle timeout"`,
+	} {
+		_, err := agentrun.DecodeUp(up(body))
+		require.Error(t, err, body)
+	}
+}
+
+// The ready's contract version reaches the struct.
+func TestReadyCarriesItsContractVersion(t *testing.T) {
+	msg, err := agentrun.DecodeUp(up(`"type":"ready","contractVersion":2`))
+	require.NoError(t, err)
+	require.Equal(t, uint32(2), msg.ContractVersion)
+}
+
+// docs/adr/0065 §3: a config encodes through the contract with the wire's
+// field spellings, and one missing what the contract requires is refused at
+// the sender.
+func TestAConfigConformsToTheContract(t *testing.T) {
+	cfg := &agentrun.RunConfig{
+		Version:      agentrun.ContractVersion,
+		SystemPrompt: "You review pull requests.",
+		Model:        &agentrun.ModelConfig{Model: "claude-sonnet-4-5"},
+		Tools: []agentrun.ToolConfig{
+			{Name: "web-search", Description: "searches", Input: "a query", RequireApproval: true},
+			{Name: "gh-issue", InputSchema: json.RawMessage(`{"type":"object","properties":{"n":{"type":"integer"}}}`)},
+		},
+		Skills:         []agentrun.SkillConfig{{Name: "review", Path: "/etc/aktis/skills/review"}},
+		MaxIterations:  20,
+		ReadOnly:       true,
+		Params:         map[string]string{"repo": "acme/widgets"},
+		Outcome:        "verdict",
+		IdentityMode:   "agent",
+		CaptureContent: true,
+	}
+	raw, err := agentrun.EncodeDown(agentrun.DownMessage{AgentRunID: runID, Seq: 1, TS: "t", Type: agentrun.DownConfig, Config: cfg})
+	require.NoError(t, err)
+	require.NoError(t, messaging.CheckContract(raw, &protocolv1.AgentDownMessage{}), "%s", raw)
+	for _, key := range []string{`"systemPrompt"`, `"maxIterations"`, `"readOnly"`, `"identityMode"`, `"captureContent"`, `"requireApproval"`, `"inputSchema"`} {
+		require.Contains(t, string(raw), key)
+	}
+
+	_, err = agentrun.EncodeDown(agentrun.DownMessage{AgentRunID: runID, Seq: 1, TS: "t", Type: agentrun.DownConfig})
+	require.Error(t, err, "a config message without a config")
+	_, err = agentrun.EncodeDown(agentrun.DownMessage{AgentRunID: runID, Seq: 1, TS: "t", Type: agentrun.DownConfig,
+		Config: &agentrun.RunConfig{Version: 2, Tools: []agentrun.ToolConfig{{}}}})
+	require.Error(t, err, "a tool without a name")
 }
 
 // docs/adr/0052 §2: a final reply's runner outcome (proto field 20) survives

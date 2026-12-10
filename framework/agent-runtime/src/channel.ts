@@ -53,7 +53,7 @@ export class HttpChannelError extends Error {
 
 /**
  * The agent channel over HTTP to the engine gateway (docs/adr/0064 §3). The
- * run's callback URL (`RECIPE_CALLBACK_URL`, `<base>/callback/<wf>/<runId>`)
+ * run's callback URL (`AKTIS_CALLBACK_URL`, `<base>/callback/<wf>/<runId>`)
  * is also its channel:
  *
  * - **Up:** `POST <callbackUrl>/up` with the message's wire JSON, signed
@@ -113,7 +113,7 @@ export class HttpChannel implements AgentChannel {
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       throw new AgentConfigError(`callback URL must be http(s): ${parsed.protocol}`);
     }
-    if (!secret) throw new AgentConfigError("HttpChannel needs a callback secret (RECIPE_CALLBACK_SECRET)");
+    if (!secret) throw new AgentConfigError("HttpChannel needs a callback secret (AKTIS_CALLBACK_SECRET)");
     const base = parsed.toString().replace(/\/+$/, "");
     this.upUrl = `${base}/up`;
     this.downUrl = `${base}/down`;
@@ -128,7 +128,7 @@ export class HttpChannel implements AgentChannel {
   /** Builds the channel from a loaded runtime config. */
   static fromConfig(config: AgentRuntimeConfig, opts?: HttpChannelOptions): HttpChannel {
     if (!config.callbackUrl || !config.callbackSecret) {
-      throw new AgentConfigError("HttpChannel needs config.callbackUrl and config.callbackSecret (RECIPE_CALLBACK_URL, RECIPE_CALLBACK_SECRET)");
+      throw new AgentConfigError("HttpChannel needs config.callbackUrl and config.callbackSecret (AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET)");
     }
     return new HttpChannel(config.callbackUrl, config.callbackSecret, config.runId, opts);
   }

@@ -10,7 +10,8 @@ import {
   githubWebhookSecret,
   issueActivity,
   parseRunFlagsLine,
-  runJobFlags,
+  retiredAgentEnvIn,
+  runJobEnvNames,
   waitForAgentRunWithParam,
   withGateway,
 } from "../support/events.js";
@@ -33,8 +34,8 @@ requireLocalClusterContext();
  *
  * and the target is asserted as a run, not as a log line: `agentRef:
  * stub-agent` (e2e/manifests/event-triggers), NOT read-only, with the trigger's params on
- * `AgentRun.spec.params` and in the container (AGENT_PARAMS), echoed back by
- * the stub's `readOnly=... params=...` line.
+ * `AgentRun.spec.params` and in the run's config (contract v2), echoed back
+ * by the stub's `readOnly=... params=...` line.
  *
  * The `readOnly=false` assertions here are the negative half of
  * event-triggers-readonly.e2e.ts: if the readOnly plumbing ever defaulted to
@@ -120,12 +121,12 @@ describe("EventTrigger github-issue-triage", () => {
     // "github:{{repository}}#{{number}}") is not stamped on the run; it is
     // pinned by event-triggers-invoke.e2e.ts's trigger.sessionId instead.
 
-    // §6 in the container's env, read while the Job still exists (TTL).
-    const flags = await waitFor("the run's Job", async () => runJobFlags(run.jobName ?? run.name).catch(() => undefined), {
+    // §6 reaches the container in the run's config, not its env (contract
+    // v2, docs/adr/0065 §3); read while the Job still exists (TTL).
+    const envNames = await waitFor("the run's Job", async () => runJobEnvNames(run.jobName ?? run.name).catch(() => undefined), {
       timeoutMs: 120_000,
     });
-    expect(flags.AGENT_READ_ONLY, "AGENT_READ_ONLY is set only on read-only runs").toBeUndefined();
-    expect(JSON.parse(flags.AGENT_PARAMS ?? "null")).toEqual(expectedParams(issue));
+    expect(retiredAgentEnvIn(envNames)).toEqual([]);
 
     const result = await waitFor(
       `the stub's result comment on issue #${issue}`,

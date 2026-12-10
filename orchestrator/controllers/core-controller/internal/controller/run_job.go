@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -86,12 +85,18 @@ type runJobParams struct {
 	initContainers []toolv1alpha1.InitContainer
 
 	// skills, if non-empty, are mounted read-only into the "run" container
-	// only, one ConfigMap volume each, at skillsMountDir/<name>, and
-	// AKTIS_SKILLS_DIR is set to skillsMountDir (docs/adr/0051).
+	// only, one ConfigMap volume each, at skillsMountDir/<name>
+	// (docs/adr/0051). The agent learns their paths from its `config`.
 	skills []toolv1alpha1.AgentSkill
 
 	callback       toolv1alpha1.ToolRunCallback
 	timeoutSeconds int32
+
+	// agentRunID, set for an AgentRun, switches the callback env to the
+	// agent runtime contract's bootstrap names (docs/adr/0065 §3):
+	// AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET and AKTIS_RUN_ID. Empty for a
+	// ToolRun, which keeps RECIPE_TRANSPORT / RECIPE_CALLBACK_*.
+	agentRunID string
 }
 
 // errNATSTransportRemoved is returned by buildRunJob for a run whose callback
@@ -115,10 +120,12 @@ func invalidRunReason(err error, fallback string) string {
 }
 
 // buildRunJob builds the hardened one-shot Job every run kind launches
-// (ADR 0010). Results go over the HMAC HTTP callback: it injects
+// (ADR 0010). Results go over the HMAC HTTP callback. A tool gets
 // RECIPE_TRANSPORT=callback, RECIPE_CALLBACK_URL and RECIPE_CALLBACK_SECRET
-// (secretKeyRef). Pod agents use the same URL and secret for their channel to
-// the workflow (docs/adr/0064).
+// (secretKeyRef). A pod agent uses the same URL and secret for its channel to
+// the workflow (docs/adr/0064), under the runtime contract's bootstrap names
+// AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET and AKTIS_RUN_ID (docs/adr/0065
+// §3); everything else it needs arrives in its `config` down-message.
 //
 // An error is returned when the deprecated callback.natsSubject or
 // callback.natsUrl is set (errNATSTransportRemoved), or when callback.url is
@@ -136,20 +143,26 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 		timeout = int64(p.timeoutSeconds)
 	}
 
-	env := toCoreEnv(p.staticEnv, p.secretEnv, 3)
-	env = append(env,
-		corev1.EnvVar{Name: "RECIPE_TRANSPORT", Value: "callback"},
-		corev1.EnvVar{Name: "RECIPE_CALLBACK_URL", Value: p.callback.URL},
-		corev1.EnvVar{
-			Name: "RECIPE_CALLBACK_SECRET",
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: p.callback.SecretRef.Name},
-					Key:                  p.callback.SecretRef.Key,
-				},
-			},
+	callbackSecret := &corev1.EnvVarSource{
+		SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: p.callback.SecretRef.Name},
+			Key:                  p.callback.SecretRef.Key,
 		},
-	)
+	}
+	env := toCoreEnv(p.staticEnv, p.secretEnv, 3)
+	if p.agentRunID != "" {
+		env = append(env,
+			corev1.EnvVar{Name: "AKTIS_CALLBACK_URL", Value: p.callback.URL},
+			corev1.EnvVar{Name: "AKTIS_CALLBACK_SECRET", ValueFrom: callbackSecret},
+			corev1.EnvVar{Name: "AKTIS_RUN_ID", Value: p.agentRunID},
+		)
+	} else {
+		env = append(env,
+			corev1.EnvVar{Name: "RECIPE_TRANSPORT", Value: "callback"},
+			corev1.EnvVar{Name: "RECIPE_CALLBACK_URL", Value: p.callback.URL},
+			corev1.EnvVar{Name: "RECIPE_CALLBACK_SECRET", ValueFrom: callbackSecret},
+		)
+	}
 
 	resources, err := toCoreResourceRequirements(p.resources)
 	if err != nil {
@@ -169,7 +182,6 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 	if len(skillVols) > 0 {
 		volumes = append(volumes, skillVols...)
 		runMounts = append(runMounts, skillMounts...)
-		env = append(env, corev1.EnvVar{Name: "AKTIS_SKILLS_DIR", Value: skillsMountDir})
 	}
 
 	var initContainers []corev1.Container
@@ -372,40 +384,10 @@ func toCoreEnv(staticEnv []toolv1alpha1.EnvVar, secretEnv []toolv1alpha1.SecretE
 	return env
 }
 
-// agentEventEnv is the env an AgentRun's event-trigger fields become
-// (docs/event-triggers.md §6). Structured fields, never markers in the goal:
-// a read-only gate that rides on a prompt string surviving intact is one an
-// event body can talk its way past. Absent/false fields add nothing, so an
-// agent reads "unset" as "not read-only" and "no params".
-func agentEventEnv(name string, spec toolv1alpha1.AgentRunSpec) []toolv1alpha1.EnvVar {
-	var env []toolv1alpha1.EnvVar
-	if spec.ReadOnly {
-		env = append(env, toolv1alpha1.EnvVar{Name: "AGENT_READ_ONLY", Value: "true"})
-	}
-	if len(spec.Params) > 0 {
-		// A map[string]string always marshals; keys come out sorted, so the
-		// Job spec is stable for the same params.
-		raw, _ := json.Marshal(spec.Params)
-		env = append(env, toolv1alpha1.EnvVar{Name: "AGENT_PARAMS", Value: string(raw)})
-	}
-	if spec.Outcome != "" {
-		env = append(env, toolv1alpha1.EnvVar{Name: "AGENT_OUTCOME", Value: string(spec.Outcome)})
-	}
-	// The engine's decided identity mode (docs/adr/0049): the agent switches
-	// on this instead of inferring delegation from which tokens are present.
-	if spec.IdentityMode != "" {
-		env = append(env, toolv1alpha1.EnvVar{Name: "AGENT_IDENTITY_MODE", Value: string(spec.IdentityMode)})
-	}
-	// Only the opt-in is an env var: absent means metadata, so a run the
-	// engine did not decide can never default to recording text.
-	if spec.ContentCapture == "content" {
-		env = append(env, toolv1alpha1.EnvVar{Name: "AGENT_TRACE_CONTENT", Value: "true"})
-	}
-	env = append(env, agentTelemetryEnv(name, spec)...)
-	return env
-}
-
-// toolEventEnv is agentEventEnv for a ToolRun, which carries only readOnly.
+// toolEventEnv is the env a ToolRun's event-trigger fields become
+// (docs/event-triggers.md §6): only readOnly. An AgentRun's (readOnly,
+// params, outcome, identity mode, content capture) reach its agent in the
+// run's `config` instead (docs/adr/0065 §3).
 func toolEventEnv(spec toolv1alpha1.ToolRunSpec) []toolv1alpha1.EnvVar {
 	if !spec.ReadOnly {
 		return nil

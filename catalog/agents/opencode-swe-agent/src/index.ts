@@ -346,7 +346,7 @@ async function handler(session: AgentSession): Promise<AgentReply> {
   }
 
   // Read-only comes from the structured AgentRun.spec.readOnly field
-  // (AGENT_READ_ONLY -> session.readOnly, ADR 0048), NEVER from the goal
+  // (config.readOnly -> session.readOnly, ADR 0048), NEVER from the goal
   // text. Drives the opencode bash deny list (buildOpencodeConfig) and a
   // read-only GitHub token (the token resolvers), so the run cannot push or
   // open a PR.
@@ -366,11 +366,11 @@ async function handler(session: AgentSession): Promise<AgentReply> {
   // with a different credential than the one the operator chose.
   let mode: ReturnType<typeof identityModeOf>;
   try {
-    mode = identityModeOf(toolConfig);
+    mode = identityModeOf(toolConfig, session.identityMode);
     if (mode === "delegated" && readOnly) {
       // The engine narrows a read-only caller-mode run to agent mode; one
       // still arriving as delegated would hold a user token that can write.
-      throw new IdentityModeError("a read-only run can't act fully as the caller (AGENT_IDENTITY_MODE=delegated)");
+      throw new IdentityModeError("a read-only run can't act fully as the caller (identityMode delegated)");
     }
   } catch (err) {
     if (err instanceof IdentityModeError) return { message: `I couldn't start: ${err.message}` };
@@ -433,13 +433,19 @@ async function handler(session: AgentSession): Promise<AgentReply> {
   // prompted for and reported only when AgentRun.spec.outcome is "plan".
   childEnv[PLAN_FILE_ENV] = verdict.planFile;
 
+  // The run's config names the model; OPENCODE_MODEL is the fallback.
+  const model = session.model
+    ? session.model.provider
+      ? `${session.model.provider}/${session.model.model}`
+      : session.model.model
+    : toolConfig.model;
   const opencodeConfigDir = join(xdgConfigHome, "opencode");
   await mkdir(opencodeConfigDir, { recursive: true });
   await writeFile(
     join(opencodeConfigDir, "opencode.json"),
     JSON.stringify(
       buildOpencodeConfig({
-        model: toolConfig.model,
+        model,
         readOnly,
         // AI SDK spans record text, so only a content-cleared run gets them.
         aiSdkSpans: session.telemetry?.captureContent === true,

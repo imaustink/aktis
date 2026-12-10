@@ -11,8 +11,16 @@ export {
 export {
   AgentUpMessageSchema,
   AgentDownMessageSchema,
+  AgentRunConfigSchema,
+  ModelSpecSchema,
+  ToolSpecSchema,
+  SkillSpecSchema,
   type AgentUpMessage,
   type AgentDownMessage,
+  type AgentRunConfig,
+  type ModelSpec,
+  type ToolSpec,
+  type SkillSpec,
 } from "./agent-protocol.js";
 export type { Sink } from "./sink.js";
 export { JobEmitter, type JobEmitterOptions } from "./emitter.js";
