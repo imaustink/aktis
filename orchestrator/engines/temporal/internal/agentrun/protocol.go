@@ -205,6 +205,9 @@ type RunConfig struct {
 	IdentityMode  string            `json:"identityMode,omitempty"`
 	// CaptureContent: telemetry may record prompt and output text.
 	CaptureContent bool `json:"captureContent,omitempty"`
+	// RuntimeOptions is the template's free-form runtimeOptions object
+	// (docs/adr/0065 §4), passed through untouched.
+	RuntimeOptions json.RawMessage `json:"runtimeOptions,omitempty"`
 }
 
 // ModelConfig is the model a run uses. Provider may be empty.
@@ -301,6 +304,13 @@ func (c RunConfig) wire() (*protocolv1.AgentRunConfig, error) {
 	}
 	if c.CaptureContent {
 		w.CaptureContent = proto.Bool(true)
+	}
+	if len(c.RuntimeOptions) > 0 {
+		opts := &structpb.Struct{}
+		if err := protojson.Unmarshal(c.RuntimeOptions, opts); err != nil {
+			return nil, fmt.Errorf("runtimeOptions: %w", err)
+		}
+		w.RuntimeOptions = opts
 	}
 	return w, nil
 }

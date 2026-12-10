@@ -28,5 +28,6 @@ export {
   type AgentReply,
   type RunAgentOptions,
 } from "./runtime.js";
-export { startToolServer, type ToolServer, type ToolServerOptions, type ToolServerSession } from "./tool-server.js";
+export { startToolServer, ASK_TOOL_NAME, type ToolServer, type ToolServerOptions, type ToolServerSession } from "./tool-server.js";
+export { installSkills, listInstalledSkills, splitSkillInvocation } from "./skills.js";
 export type { AgentRunConfig, ModelSpec, SkillSpec, ToolSpec } from "@aktis/messaging";

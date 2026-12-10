@@ -1,0 +1,24 @@
+{
+  "name": "@aktis/swe",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Built-in workflows for the generic coding-CLI runtimes (ADR 0065 §4): a generic task loop and the deterministic SWE workflow (clone, implement, PR, review settle, outcome), behind a small CodingAgent interface each runtime implements.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aktis/agent-runtime": "0.1.0",
+    "@aktis/github-app-auth": "0.1.0",
+    "ajv": "8.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.16.5",
+    "typescript": "^5.6.2",
+    "vitest": "^4.0.0"
+  }
+}

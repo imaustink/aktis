@@ -53,7 +53,7 @@ const GH_BIN = process.env.GH_BIN ?? "/usr/local/bin/gh";
  * from elsewhere) can leak into the child process or its own subrequests.
  * `GH_TOKEN` is `gh`'s own preferred auth env var; `GITHUB_TOKEN` is set
  * too for parity with how other tools in this repo (e.g.
- * catalog/agents/opencode-swe-agent) authenticate `gh`, and because some `gh`
+ * framework/swe) authenticate `gh`, and because some `gh`
  * versions/environments prefer one over the other.
  */
 function ghEnv(cfg: AppConfig): NodeJS.ProcessEnv {

@@ -116,6 +116,7 @@ var _ = Describe("Agent Controller", func() {
 			SystemPromptFrom: &aktisv1alpha2.SystemPromptSource{ConfigMapKeyRef: aktisv1alpha2.ConfigMapKeySelector{Name: "compile-prompt", Key: "prompt"}},
 			ModelConfigRef:   &aktisv1alpha2.ObjectReference{Name: "sonnet"},
 			MaxIterations:    20,
+			RuntimeOptions:   &runtime.RawExtension{Raw: []byte(`{"workflow":"swe","github":{"appSlug":"my-app"}}`)},
 			Tools: []aktisv1alpha2.ToolBinding{
 				{ToolRef: aktisv1alpha2.ToolRef{Kind: aktisv1alpha2.ToolKindTool, Name: "gh"}},
 				{ToolRef: aktisv1alpha2.ToolRef{Kind: aktisv1alpha2.ToolKindMCPServer, Name: "github"}, RequireApproval: []string{}},
@@ -146,6 +147,8 @@ var _ = Describe("Agent Controller", func() {
 		Expect(s.SystemPrompt).To(Equal("You review code."))
 		Expect(s.Model.Provider).To(Equal(aktisv1alpha2.ModelProviderAnthropic))
 		Expect(s.MaxIterations).To(Equal(int32(20)))
+		Expect(s.RuntimeOptions).NotTo(BeNil())
+		Expect(s.RuntimeOptions.Raw).To(MatchJSON(`{"workflow":"swe","github":{"appSlug":"my-app"}}`))
 		Expect(s.Egress.Origins).To(ContainElement("https://mcp.example.com"))
 
 		byName := map[string]aktisv1alpha2.RevisionTool{}
@@ -175,13 +178,21 @@ var _ = Describe("Agent Controller", func() {
 		Expect(again.Status.LatestRevision).To(Equal(got.Status.LatestRevision))
 		Expect(revisionsOf(again)).To(HaveLen(1))
 
+		By("compiling changed runtimeOptions to a new revision")
+		again.Spec.Template.Inline.RuntimeOptions = &runtime.RawExtension{Raw: []byte(`{"workflow":"task"}`)}
+		Expect(k8sClient.Update(ctx, again)).To(Succeed())
+		optsChanged := reconcileAgent(again, 0)
+		Expect(optsChanged.Status.LatestRevision).NotTo(Equal(got.Status.LatestRevision))
+		Expect(getRevision(optsChanged.Status.LatestRevision).Spec.RuntimeOptions.Raw).To(MatchJSON(`{"workflow":"task"}`))
+		again = optsChanged
+
 		By("compiling a changed template to a new revision")
 		again.Spec.Template.Inline.MaxIterations = 30
 		Expect(k8sClient.Update(ctx, again)).To(Succeed())
 		changed := reconcileAgent(again, 0)
 		Expect(changed.Status.LatestRevision).NotTo(Equal(got.Status.LatestRevision))
 		Expect(changed.Status.ServingRevision).To(Equal(changed.Status.LatestRevision))
-		Expect(revisionsOf(changed)).To(HaveLen(2))
+		Expect(revisionsOf(changed)).To(HaveLen(3))
 	})
 
 	It("exposes only the MCP tools a server lists, unless it opts in to unlisted ones", func() {

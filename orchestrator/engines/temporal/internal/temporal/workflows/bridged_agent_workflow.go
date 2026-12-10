@@ -480,9 +480,12 @@ func runConfig(in AgentWorkflowInput, declared []catalog.ToolDescriptor, capture
 		Version:      agentrun.ContractVersion,
 		SystemPrompt: in.Agent.SystemPrompt,
 		OutputSchema: in.Agent.OutputSchema,
-		ReadOnly:     in.ReadOnly,
-		Params:       in.Params,
-		Outcome:      in.Outcome,
+		// Passed through untouched: the runtime documents what it reads
+		// (docs/adr/0065 §4).
+		RuntimeOptions: in.Agent.RuntimeOptions,
+		ReadOnly:       in.ReadOnly,
+		Params:         in.Params,
+		Outcome:        in.Outcome,
 		// Empty for a launch no Authorize decision covered (a nested
 		// sub-agent): the agent infers its own mode, as before docs/adr/0049.
 		IdentityMode:   in.Launch.IdentityMode,

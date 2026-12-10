@@ -195,9 +195,32 @@ signozQuery:
   secretName: signoz-query-secrets
   secretKey: SIGNOZ_API_KEY
 
-# opencode-swe-agent: Agent-SDK software-engineering sub-agent (bidirectional
-# HTTP channel, HITL) that runs the opencode CLI against Anthropic's API directly
-# (Claude Sonnet 5).
+# The SWE AgentTemplate (templates/agenttemplate-swe.yaml) every SWE Agent
+# below runs: one template, two generic runtimes (docs/adr/0065 §4). It holds
+# the catalog entry, system prompt, model, skills (claudeCodeSweAgent.skills /
+# extraSkills, a historical key name) and runtimeOptions; the Agents only
+# pick a runtime and their identity providers. Rendered when either SWE Agent
+# is enabled.
+sweTemplate:
+  name: swe
+  # Anthropic model id for every SWE Agent, rendered as ModelConfig `swe`.
+  # Empty falls back to claudeCodeSweAgent.model; both empty renders no
+  # ModelConfig and each CLI uses its own default.
+  model: ""
+  # Replaces the chart's built-in system prompt (persona, toolset, rules).
+  systemPrompt: ""
+  # A turn cap passed to the CLI (Claude Code --max-turns, opencode agent
+  # steps). 0 leaves the CLI's default.
+  maxIterations: 0
+  # Merged over {workflow: swe}: the SWE workflow's settings (@aktis/swe
+  # settings.ts), e.g. {github: {appSlug: my-app, apiUrl: ...},
+  # aws: {profiles: [a, b], region: us-east-1}}. They override the runtimes'
+  # GITHUB_APP_SLUG / SWE_AWS_* env. Never credentials.
+  runtimeOptions: {}
+
+# opencode-swe-agent: the SWE Agent on the generic opencode runtime
+# (AgentRuntime `opencode`, image runtime-opencode): the opencode CLI driven
+# as a loopback `opencode serve`, running the SWE AgentTemplate above.
 #
 # Three mutually-exclusive ways to give it a GitHub credential:
 #   1. GITHUB_TOKEN PAT (default) -- prerequisite (out-of-band -- Helm can't
@@ -215,7 +238,8 @@ signozQuery:
 #      those charts' values.yaml).
 opencodeSweAgent:
   enabled: false
-  image: opencode-swe-agent:latest
+  # The generic opencode runtime image (catalog/runtimes/opencode).
+  image: runtime-opencode:latest
   serviceAccountName: opencode-swe-agent
   # Creates the ServiceAccount named above. Set to false and pre-create it
   # yourself if you need annotations managed elsewhere (e.g. IRSA) that this
@@ -271,13 +295,24 @@ opencodeSweAgent:
     enabled: false
     providers:
       - github
+  # The run pod's resources; see claudeCodeSweAgent.resources (the same
+  # toolset runs in both images).
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "2Gi"
+      ephemeral-storage: "2Gi"
+    limits:
+      cpu: "2"
+      memory: "4Gi"
+      ephemeral-storage: "8Gi"
+  goMemLimit: "3GiB"
 
-# claude-code-swe-agent: Agent-SDK software-engineering sub-agent (same job as
-# opencodeSweAgent above, different engine) that runs the Claude Code CLI
-# headless, one `claude -p` invocation per turn -- no long-lived local server
-# to keep resident (unlike opencode-swe-agent since ADR 0026), so continuation
-# across turns comes from re-cloning the saved repo/branch rather than a live
-# session resume.
+# claude-code-swe-agent: the SWE Agent on the generic Claude Code runtime
+# (AgentRuntime `claude-code`, image runtime-claude-code): the Claude Code
+# CLI headless, one `claude -p` invocation per turn, running the SWE
+# AgentTemplate above. Continuation across turns re-clones the saved
+# repo/branch.
 #
 # GitHub credential: same three mutually-exclusive options as opencodeSweAgent
 # above (GITHUB_TOKEN PAT / GitHub App installation token / per-user identity
@@ -296,7 +331,8 @@ opencodeSweAgent:
 #   #   --from-literal=CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-...
 claudeCodeSweAgent:
   enabled: false
-  image: claude-code-swe-agent:latest
+  # The generic Claude Code runtime image (catalog/runtimes/claude-code).
+  image: runtime-claude-code:latest
   serviceAccountName: claude-code-swe-agent
   serviceAccount:
     create: true
@@ -329,17 +365,17 @@ claudeCodeSweAgent:
   #     key: credential.json
   extraSecretEnv: []
   githubAppSlug: ""
-  # Claude Code model id/alias (e.g. "sonnet", "claude-opus-5-5"), rendered as
-  # the ModelConfig `claude-code-swe-agent` (provider anthropic) the Agent
-  # references. Empty renders no ModelConfig and uses the CLI's own default.
+  # The SWE AgentTemplate's model when sweTemplate.model is empty (so it
+  # applies to opencodeSweAgent too), rendered as ModelConfig `swe`.
   # claude-opus-5-5 needs the image's CLI >= 2.1.280.
   model: "claude-opus-5-5"
-  # Claude Code skills (ADR 0051). Each name is a directory vendored under this
-  # chart's skills/claude-code/ (see the README there for provenance); the
-  # chart renders it into a ConfigMap plus a Skill of the same name
-  # (source.configMap) that the Agent binds; the core-controller mounts it
-  # read-only into the run pod at /etc/aktis/skills/<name>, and the agent
-  # copies it into ~/.claude/skills at startup. An unknown name fails the render. Start a
+  # Skills of the SWE AgentTemplate (ADR 0051), so of every SWE Agent. Each
+  # name is a directory vendored under this chart's skills/claude-code/ (see
+  # the README there for provenance); the chart renders it into a ConfigMap
+  # plus a Skill of the same name (source.configMap) that the template binds;
+  # the core-controller mounts it read-only into the run pod at
+  # /etc/aktis/skills/<name>, and the runtime copies it into its CLI's skills
+  # directory at startup. An unknown name fails the render. Start a
   # request with `/<skill> ...` to invoke one, e.g. "/implement the spec in
   # acme/widgets#42"; `implement` can ONLY be invoked that way (it sets
   # disable-model-invocation), and it calls tdd and code-review itself, so

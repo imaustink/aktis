@@ -498,6 +498,12 @@ spec:
                 - name
                 - type
                 type: object
+              runtimeOptions:
+                description: |-
+                  runtimeOptions is the template's, copied: free-form options the
+                  runtime receives in its run config.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
               skills:
                 description: skills, in the template's binding order.
                 items:

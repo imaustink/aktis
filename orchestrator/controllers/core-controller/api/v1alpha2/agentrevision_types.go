@@ -261,6 +261,14 @@ type AgentRevisionSpec struct {
 	// +optional
 	MaxIterations int32 `json:"maxIterations,omitempty"`
 
+	// runtimeOptions is the template's, copied: free-form options the
+	// runtime receives in its run config.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:validation:Type=object
+	RuntimeOptions *runtime.RawExtension `json:"runtimeOptions,omitempty"`
+
 	// +optional
 	ApprovalTimeoutSeconds int32 `json:"approvalTimeoutSeconds,omitempty"`
 

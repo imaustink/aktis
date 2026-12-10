@@ -107,7 +107,7 @@ claudeCodeSweAgent:
   enabled: true
   # Overwritten by skaffold's setValueTemplates with the freshly-built tag.
   # Left as the chart default here so a plain `helm template` still renders.
-  image: claude-code-swe-agent:latest
+  image: runtime-claude-code:latest
   secretName: claude-code-swe-secrets
   secretKey: GITHUB_TOKEN
   # No static Anthropic credential on purpose: with "claude" among the

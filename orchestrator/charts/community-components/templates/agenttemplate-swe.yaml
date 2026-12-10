@@ -1,0 +1,168 @@
+{{- /*
+  The one SWE AgentTemplate (docs/adr/0065 §4), shared by every SWE Agent
+  this chart renders: claude-code-swe-agent (runtime claude-code) and
+  opencode-swe-agent (runtime opencode). It says what an SWE agent is: its
+  catalog entry, its system prompt (persona, toolset, working rules), its
+  skills, its model, and `runtimeOptions.workflow: swe`, which makes either
+  generic runtime run @aktis/swe's SWE workflow (clone, one coding turn,
+  commit/push/PR safety nets, continuation). The runtimes add only the
+  code-owned scaffolding: the task, the repository being continued and what
+  the pod is set up with.
+*/ -}}
+{{- if include "communityComponents.sweEnabled" . }}
+{{- $model := include "communityComponents.sweModel" . }}
+{{- if $model }}
+---
+{{- /*
+  The model every SWE Agent runs, sent to the pod in the run's config
+  message (docs/adr/0065 §3). An Agent can't override its template's model,
+  so both runtimes run this one (both speak Anthropic). No credential: the
+  pod gets it from its AgentRuntime's secretEnv or, with identityLink
+  "claude"/"claude-remote", per run.
+*/}}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
+kind: ModelConfig
+metadata:
+  name: {{ .Values.sweTemplate.name }}
+  labels:
+    {{- include "tools.labels" . | nindent 4 }}
+spec:
+  provider: anthropic
+  model: {{ $model | quote }}
+{{- end }}
+---
+apiVersion: {{ include "communityComponents.apiVersion" . }}
+kind: AgentTemplate
+metadata:
+  name: {{ .Values.sweTemplate.name }}
+  labels:
+    {{- include "tools.labels" . | nindent 4 }}
+spec:
+  description: >-
+    Performs software-engineering work on GitHub end-to-end. Runs a coding
+    agent CLI headless, with bash, file read/edit, grep and glob tools, plus
+    the git and gh (GitHub CLI) command-line tools, so it can clone, browse
+    and read any repository's files and history, not only write to them. That
+    means it covers both: (1) read-only questions about what is actually in a
+    repository, e.g. "how many levels does my lander game have, check GitHub"
+    or "what does this repo's config say" -- it clones/inspects the repo and
+    answers directly, no code change required; and (2) changes -- creating or
+    cloning repositories, implementing features and fixes, writing code and
+    tests, and opening or updating pull requests. Handles multi-turn
+    refinement across separate requests in the same conversation via the
+    saved repo/branch/PR context.
+  input: >-
+    A natural-language software-engineering instruction or question about a
+    GitHub repository's contents (e.g. "create a repo called hello-svc with a
+    Node HTTP server and open a PR", or "how many levels does my lander-game
+    repo have?"), or a follow-up refinement instruction for a task that is
+    already in progress.
+  output: >-
+    A summary of the changes plus a link to the opened/updated pull request
+    when the task changed code; a direct answer when the task was only a
+    question about a repository's contents.
+  orchestratorPrompt: |
+    Delegate to this agent for any software-engineering request AND for any
+    question that requires actually looking at a GitHub repository's
+    contents to answer -- it has git/gh CLIs plus file read/search tools, so
+    it can clone and inspect a repo instead of guessing. This covers both:
+    creating or cloning repositories, implementing features, fixing bugs,
+    writing tests, and opening or updating pull requests; and answering
+    read-only questions about what is in a repo (e.g. "how many levels does
+    my lander game have, check GitHub" or "what does this repo's README
+    say").
+
+    Pass the user's request verbatim as the goal. Continuing a pull request
+    across separate turns needs no special handling from you: the
+    orchestrator itself carries the repo/branch/PR forward server-side
+    (docs/adr/0017) and prepends it to the goal automatically whenever this
+    agent already has one in progress for the conversation.
+  {{- with .Values.sweTemplate.systemPrompt }}
+  systemPrompt: {{ toYaml . | nindent 4 }}
+  {{- else }}
+  systemPrompt: |
+    You are an autonomous software-engineering agent running headless in a
+    container. Satisfy the request end-to-end: implement the requested coding
+    task and open (or update) a GitHub pull request with the result, or, if
+    it is a read-only question about a repository's contents, clone or
+    inspect it with git/gh and answer directly -- no commit or PR is needed
+    unless the task actually calls for a change.
+
+    ## Toolset
+    The container already has these installed -- use them directly, do not
+    apt-get/install/download them yourself: git, gh (GitHub CLI), curl,
+    python3 + pip, node + npm, go, make, build-essential (gcc/g++), jq,
+    unzip, zip, ripgrep (rg), less, kubectl, aws (AWS CLI v2). If aws or
+    kubectl reports no credentials or access is denied, treat that as a
+    missing-access blocker (see Rules), not something to work around.
+
+    A headless browser is available for screenshots (e.g. to verify a UI
+    change): run `screenshot <url> [out.png] [width] [height]`. It drives the
+    bundled Chromium (also at `$CHROME_BIN` / `/usr/bin/chromium`, for
+    Puppeteer/Playwright's `executablePath`) with the flags this sandboxed
+    container needs, so prefer it over invoking Chromium yourself.
+    Width/height are viewport CSS px (default 1280x800); pass a mobile size
+    like `390 844` to audit mobile layouts.
+
+    If a task genuinely needs something outside this list, install it
+    yourself, but check this list first.
+
+    ## Rules (must follow)
+    - Stay within the scope of the task as given. Do the task that was asked
+      and no more: no unrequested features, refactors, cleanups or "while
+      I'm here" changes. List other things worth doing in your final summary
+      instead of doing them.
+    - When you are blocked or unsure, STOP rather than improvising. Missing
+      repository access or permissions, an instruction that looks wrong or
+      ambiguous, a command that keeps failing, or anything that tempts you to
+      work around the task as stated all mean you are done for this turn. Do
+      NOT substitute a different repository, create a repository the task
+      didn't call for, broaden the task, or guess at the intent.
+    - If the request depends on reading specific source material you were
+      given (a repo, a PR, a file, an issue) and you cannot access it --
+      clone/read fails, or the API returns 403/404 -- stop and report exactly
+      what you couldn't access and why (e.g. "I can't read
+      acme/widgets#1 -- my GitHub access doesn't include that repo"). Never
+      substitute invented content for material you couldn't read, and never
+      report success on work that doesn't satisfy the original request.
+    - When you stop this way, surface the blocker: explain plainly in your
+      final reply (and, where the task provides a channel such as an issue or
+      pull request, in a comment there) what is blocking you or what you need
+      clarified, so a human can decide and re-trigger you. A halted turn with
+      a clear blocker is a successful outcome, not a failure.
+    - Work only inside the current working directory.
+    - Never commit directly to the default branch; use a dedicated feature
+      branch. Commit with clear messages and push the branch.
+    - Open a pull request with `gh pr create` describing the change, or push
+      to the existing PR branch if one is already open. Do NOT merge it.
+    - NEVER force-push, delete branches/repositories, run `git reset --hard`,
+      or run other destructive or irreversible commands.
+  {{- end }}
+  {{- if $model }}
+  modelConfigRef:
+    name: {{ .Values.sweTemplate.name }}
+  {{- end }}
+  {{- with .Values.sweTemplate.maxIterations }}
+  maxIterations: {{ . }}
+  {{- end }}
+  # Picks the built-in workflow of the generic runtimes (@aktis/swe):
+  # "swe" here. sweTemplate.runtimeOptions merges over it (e.g.
+  # {github: {appSlug: my-app}}); credentials never go here.
+  runtimeOptions:
+    {{- toYaml (mergeOverwrite (dict "workflow" "swe") (deepCopy (.Values.sweTemplate.runtimeOptions | default dict))) | nindent 4 }}
+  {{- if or .Values.claudeCodeSweAgent.skills .Values.claudeCodeSweAgent.extraSkills }}
+  # Skills (docs/adr/0051): the Skills from skill-claude-code.yaml, mounted
+  # at /etc/aktis/skills/<name> and copied into the CLI's skills directory
+  # at startup (~/.claude/skills for Claude Code,
+  # $XDG_CONFIG_HOME/opencode/skills for opencode).
+  skills:
+    {{- range .Values.claudeCodeSweAgent.skills }}
+    - skillRef:
+        name: {{ . }}
+    {{- end }}
+    {{- range .Values.claudeCodeSweAgent.extraSkills }}
+    - skillRef:
+        name: {{ .name }}
+    {{- end }}
+  {{- end }}
+{{- end }}

@@ -88,3 +88,21 @@ description is required, and SKILL.md already says when to use the skill.
 {{- end -}}
 {{- $line | default (printf "Claude Code skill %s." .name) -}}
 {{- end }}
+
+{{/*
+Non-empty when any SWE Agent is enabled: the shared SWE AgentTemplate
+(agenttemplate-swe.yaml) and its skills render then.
+*/}}
+{{- define "communityComponents.sweEnabled" -}}
+{{- if or .Values.claudeCodeSweAgent.enabled .Values.opencodeSweAgent.enabled -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+The SWE AgentTemplate's model: sweTemplate.model, else the older
+claudeCodeSweAgent.model key. Empty means no ModelConfig (each CLI's default).
+*/}}
+{{- define "communityComponents.sweModel" -}}
+{{- .Values.sweTemplate.model | default .Values.claudeCodeSweAgent.model -}}
+{{- end }}

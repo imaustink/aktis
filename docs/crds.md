@@ -141,6 +141,7 @@ What an agent does, portable across runtimes. Referenced by Agents
   - Catalog (`description` **required**, `input`, `output`, `orchestratorPrompt`).
   - `systemPrompt` or `systemPromptFrom.configMapKeyRef` (**CEL:** not both).
   - `modelConfigRef` (`{name, namespace}`), `outputSchema` (JSON Schema), `maxIterations`.
+  - `runtimeOptions`: a free-form object for the runtime, passed through the revision into the run's `config` unchanged. The generic `claudeCode`/`opencode` runtimes read `workflow` (`task`, the default, or `swe`) and that workflow's settings (e.g. `{workflow: swe, github: {appSlug: my-app}}`); no credentials ([ADR 0065 §4](adr/0065-agent-runtime-cr-hierarchy.md#4-runtimes)).
   - `approvalDefault` (Approval, for tools that set none), `approvalTimeoutSeconds`.
   - `tools[]` (ToolBinding, ≤128), `skills[]` (`skillRef{name, namespace}`, ≤64), `subAgents[]` (`agentRef{name}`, `description`, ≤64).
 - **Status:** none; problems show on the Agents that use it.
@@ -171,7 +172,7 @@ hash of its content, so recompiling an unchanged Agent reuses it. Labelled
   - `catalog`, `systemPrompt` (resolved from `systemPromptFrom`), `model` (`configRef`, `provider`, `model`, `endpoint`, `credential`).
   - `tools[]`, sorted: `name` (`<tool>`, or `<server>__<tool>` for an MCP tool, ≤64 chars), `kind`, `target`, `execution` (`job;local`), `remoteName`, `description`, `input`, `inputSchema`, effective `approval`, effective `access`, `identity`, `grantedBy` (`template` or `skill:<ns>/<name>`).
   - `skills[]`: `name`, `skillRef`, `description`, `markdown` (inline skills), `files` (bundle paths), `ociReference`, `digest`, `path` (`/etc/aktis/skills/<name>`), `allowCallerTools`.
-  - `subAgents[]` (`name`, `description`, `grantedBy`), `outputSchema`, `maxIterations`, `approvalTimeoutSeconds`, `access`, `identity`, `observability`, `egress` (`origins` implied by the model endpoint and MCP servers; `policyRefs` from runtime and Agent).
+  - `subAgents[]` (`name`, `description`, `grantedBy`), `outputSchema`, `maxIterations`, `runtimeOptions`, `approvalTimeoutSeconds`, `access`, `identity`, `observability`, `egress` (`origins` implied by the model endpoint and MCP servers; `policyRefs` from runtime and Agent).
 - **Status:** `skillsConfigMap` (`<revision>-skills`, owned by the revision; holds every file-based skill's files for pod runtimes), `Ready`.
 - **Read by:** the engine (the run's `config` message) and `agentrun_controller.go` (the Job).
 
@@ -266,7 +267,8 @@ reason shown):
 | Skills | `markdown`/`markdownFrom` only (`SkillSourceUnsupported`) | any (files under `/etc/aktis/skills`) | any | any |
 | Tools, MCP tools, sub-agents | yes | yes (MCP shim) | yes (MCP shim) | yes, if it implements contract v2 |
 | `outputSchema`, approval | enforced by the workflow | same | same | same |
-| `maxIterations` | loop limit | passed in `config` | passed in `config` | passed in `config` |
+| `maxIterations` | loop limit | passed in `config` (`--max-turns`) | passed in `config` (agent `steps`) | passed in `config` |
+| `runtimeOptions` | ignored | passed in `config`; `workflow` picks `task` or `swe` | same | passed in `config` |
 
 ---
 

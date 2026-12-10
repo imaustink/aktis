@@ -189,6 +189,7 @@ func (cp *compiler) run(ctx context.Context) error {
 	cp.spec.Catalog = tpl.Catalog
 	cp.spec.OutputSchema = tpl.OutputSchema.DeepCopy()
 	cp.spec.MaxIterations = tpl.MaxIterations
+	cp.spec.RuntimeOptions = tpl.RuntimeOptions.DeepCopy()
 	cp.spec.ApprovalTimeoutSeconds = tpl.ApprovalTimeoutSeconds
 
 	// System prompt.

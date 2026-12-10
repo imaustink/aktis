@@ -181,6 +181,7 @@ type agentRevisionObject struct {
 		} `json:"subAgents,omitempty"`
 		OutputSchema           json.RawMessage `json:"outputSchema,omitempty"`
 		MaxIterations          int32           `json:"maxIterations,omitempty"`
+		RuntimeOptions         json.RawMessage `json:"runtimeOptions,omitempty"`
 		ApprovalTimeoutSeconds int32           `json:"approvalTimeoutSeconds,omitempty"`
 		Access                 accessSpec      `json:"access"`
 		Identity               *struct {
@@ -516,6 +517,7 @@ func DecodeAgentRevision(agent, rev *unstructured.Unstructured) (AgentDescriptor
 		SystemPrompt:           spec.SystemPrompt,
 		OutputSchema:           schemaObject(spec.OutputSchema),
 		MaxIterations:          spec.MaxIterations,
+		RuntimeOptions:         schemaObject(spec.RuntimeOptions),
 		ApprovalTimeoutSeconds: spec.ApprovalTimeoutSeconds,
 	}
 	if m := spec.Model; m != nil {

@@ -5,13 +5,14 @@
   "workspaces": [
     "framework/*",
     "catalog/agents/*",
+    "catalog/runtimes/*",
     "catalog/tools/*",
     "catalog/tools-local/http-get-node",
     "orchestrator/apps/*",
     "e2e"
   ],
   "scripts": {
-    "build:libs": "npm run build -w @aktis/protocol -w @aktis/messaging -w @aktis/github-app-auth -w @aktis/agent-runtime",
+    "build:libs": "npm run build -w @aktis/protocol -w @aktis/messaging -w @aktis/github-app-auth -w @aktis/agent-runtime -w @aktis/swe",
     "build": "npm run build:libs && npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
