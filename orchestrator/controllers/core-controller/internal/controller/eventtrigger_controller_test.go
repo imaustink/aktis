@@ -28,7 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	corev1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 // statusWriteCounter counts status writes. The API server does not bump
@@ -71,55 +71,33 @@ var _ = Describe("EventTrigger Controller", func() {
 
 	BeforeEach(func() {
 		Expect(k8sClient.Create(ctx, cronSource(sourceName, "0 7 * * *"))).To(Succeed())
-		Expect(k8sClient.Create(ctx, &corev1alpha1.Skill{
-			ObjectMeta: metav1.ObjectMeta{Name: skillName, Namespace: "default"},
-			Spec:       corev1alpha1.SkillSpec{Description: "test skill", Markdown: "# Test"},
-		})).To(Succeed())
-		Expect(k8sClient.Create(ctx, &corev1alpha1.Agent{
-			ObjectMeta: metav1.ObjectMeta{Name: agentName, Namespace: "default"},
-			Spec: corev1alpha1.AgentSpec{
-				Description:  "test agent",
-				Input:        "a goal",
-				Output:       "a result",
-				AllowedRoles: []string{"reader"},
-				Image:        "example.com/agent:latest",
-			},
-		})).To(Succeed())
-		Expect(k8sClient.Create(ctx, &corev1alpha1.Tool{
-			ObjectMeta: metav1.ObjectMeta{Name: toolName, Namespace: "default"},
-			Spec: corev1alpha1.ToolSpec{
-				Description:        "test tool",
-				Input:              "params",
-				Output:             "a result",
-				AllowedRoles:       []string{"reader"},
-				Image:              "example.com/tool:latest",
-				ServiceAccountName: "tool",
-			},
-		})).To(Succeed())
+		Expect(k8sClient.Create(ctx, testSkill(skillName, "# Test"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, testAgent(agentName, "some-runtime", aktisv1alpha2.AgentTemplateSpec{}))).To(Succeed())
+		Expect(k8sClient.Create(ctx, testJobTool(toolName, "tool"))).To(Succeed())
 	})
 
 	AfterEach(func() {
 		key := func(name string) types.NamespacedName {
 			return types.NamespacedName{Name: name, Namespace: "default"}
 		}
-		var source corev1alpha1.EventSource
+		var source aktisv1alpha2.EventSource
 		if k8sClient.Get(ctx, key(sourceName), &source) == nil {
 			Expect(k8sClient.Delete(ctx, &source)).To(Succeed())
 		}
-		var skill corev1alpha1.Skill
+		var skill aktisv1alpha2.Skill
 		Expect(k8sClient.Get(ctx, key(skillName), &skill)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, &skill)).To(Succeed())
-		var agent corev1alpha1.Agent
+		var agent aktisv1alpha2.Agent
 		Expect(k8sClient.Get(ctx, key(agentName), &agent)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, &agent)).To(Succeed())
-		var tool corev1alpha1.Tool
+		var tool aktisv1alpha2.Tool
 		Expect(k8sClient.Get(ctx, key(toolName), &tool)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, &tool)).To(Succeed())
 	})
 
 	// readyAfterReconcile creates the trigger, reconciles it once, and returns
 	// its Ready condition.
-	readyAfterReconcile := func(trigger *corev1alpha1.EventTrigger) *metav1.Condition {
+	readyAfterReconcile := func(trigger *aktisv1alpha2.EventTrigger) *metav1.Condition {
 		Expect(k8sClient.Create(ctx, trigger)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, trigger) })
 
@@ -128,26 +106,26 @@ var _ = Describe("EventTrigger Controller", func() {
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		var got corev1alpha1.EventTrigger
+		var got aktisv1alpha2.EventTrigger
 		Expect(k8sClient.Get(ctx, key, &got)).To(Succeed())
 		cond := meta.FindStatusCondition(got.Status.Conditions, eventTriggerConditionReady)
 		Expect(cond).NotTo(BeNil())
 		return cond
 	}
 
-	validTrigger := func(name string) *corev1alpha1.EventTrigger {
-		return &corev1alpha1.EventTrigger{
+	validTrigger := func(name string) *aktisv1alpha2.EventTrigger {
+		return &aktisv1alpha2.EventTrigger{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-			Spec: corev1alpha1.EventTriggerSpec{
+			Spec: aktisv1alpha2.EventTriggerSpec{
 				SourceRef: sourceName,
-				Match: corev1alpha1.EventTriggerMatch{
+				Match: aktisv1alpha2.EventTriggerMatch{
 					CEL: `headers["x-github-event"] == "pull_request" && body.action == "labeled"`,
 				},
 				Params: map[string]string{
 					"repo":   "body.repository.full_name",
 					"number": "body.pull_request.number",
 				},
-				Target: corev1alpha1.EventTriggerTarget{
+				Target: aktisv1alpha2.EventTriggerTarget{
 					AgentRef:       agentName,
 					ReadOnly:       true,
 					PromptTemplate: "Review {{repo}}#{{number}}",
@@ -174,9 +152,9 @@ var _ = Describe("EventTrigger Controller", func() {
 		Expect(writes).To(BeZero())
 
 		// A change that DOES move the verdict is still written.
-		var got corev1alpha1.EventTrigger
+		var got aktisv1alpha2.EventTrigger
 		Expect(k8sClient.Get(ctx, key, &got)).To(Succeed())
-		got.Spec.Target = corev1alpha1.EventTriggerTarget{AgentRef: "no-such-agent", PromptTemplate: "x"}
+		got.Spec.Target = aktisv1alpha2.EventTriggerTarget{AgentRef: "no-such-agent", PromptTemplate: "x"}
 		Expect(k8sClient.Update(ctx, &got)).To(Succeed())
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
@@ -188,7 +166,7 @@ var _ = Describe("EventTrigger Controller", func() {
 		cond := readyAfterReconcile(trigger)
 		key := types.NamespacedName{Name: trigger.Name, Namespace: "default"}
 
-		var got corev1alpha1.EventTrigger
+		var got aktisv1alpha2.EventTrigger
 		Expect(k8sClient.Get(ctx, key, &got)).To(Succeed())
 		Expect(cond.ObservedGeneration).To(Equal(got.Generation))
 
@@ -210,19 +188,19 @@ var _ = Describe("EventTrigger Controller", func() {
 
 	It("resolves skill, tool and orchestrator targets too", func() {
 		skill := validTrigger("ready-skill")
-		skill.Spec.Target = corev1alpha1.EventTriggerTarget{SkillRef: skillName, PromptTemplate: "go"}
+		skill.Spec.Target = aktisv1alpha2.EventTriggerTarget{SkillRef: skillName, PromptTemplate: "go"}
 		Expect(readyAfterReconcile(skill).Status).To(Equal(metav1.ConditionTrue))
 
 		// toolRef needs no promptTemplate.
 		tool := validTrigger("ready-tool")
-		tool.Spec.Target = corev1alpha1.EventTriggerTarget{ToolRef: toolName}
+		tool.Spec.Target = aktisv1alpha2.EventTriggerTarget{ToolRef: toolName}
 		Expect(readyAfterReconcile(tool).Status).To(Equal(metav1.ConditionTrue))
 
 		orch := validTrigger("ready-orchestrator")
 		orch.Spec.SourceRef = ""
 		orch.Spec.Match.CEL = ""
-		orch.Spec.Target = corev1alpha1.EventTriggerTarget{
-			Orchestrator:   &corev1alpha1.OrchestratorTarget{},
+		orch.Spec.Target = aktisv1alpha2.EventTriggerTarget{
+			Orchestrator:   &aktisv1alpha2.OrchestratorTarget{},
 			PromptTemplate: "go",
 		}
 		Expect(readyAfterReconcile(orch).Status).To(Equal(metav1.ConditionTrue))
@@ -271,22 +249,22 @@ var _ = Describe("EventTrigger Controller", func() {
 
 		// An Agent's name is not a Tool: the ref is resolved against its own kind.
 		tool := validTrigger("tool-named-like-agent")
-		tool.Spec.Target = corev1alpha1.EventTriggerTarget{ToolRef: agentName}
+		tool.Spec.Target = aktisv1alpha2.EventTriggerTarget{ToolRef: agentName}
 		Expect(readyAfterReconcile(tool).Reason).To(Equal("TargetNotFound"))
 
 		skill := validTrigger("dangling-skill")
-		skill.Spec.Target = corev1alpha1.EventTriggerTarget{SkillRef: "no-such-skill", PromptTemplate: "go"}
+		skill.Spec.Target = aktisv1alpha2.EventTriggerTarget{SkillRef: "no-such-skill", PromptTemplate: "go"}
 		Expect(readyAfterReconcile(skill).Reason).To(Equal("TargetNotFound"))
 	})
 
 	It("is IdentityNotAllowed when its identity override is outside the Agent's allowedIdentities (docs/adr/0049)", func() {
-		var agent corev1alpha1.Agent
+		var agent aktisv1alpha2.Agent
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: agentName, Namespace: "default"}, &agent)).To(Succeed())
-		agent.Spec.AllowedIdentities = []corev1alpha1.IdentityMode{corev1alpha1.IdentityModeHybrid}
+		agent.Spec.Identity = &aktisv1alpha2.AgentIdentity{AllowedIdentities: []aktisv1alpha2.IdentityMode{aktisv1alpha2.IdentityModeHybrid}}
 		Expect(k8sClient.Update(ctx, &agent)).To(Succeed())
 
 		denied := validTrigger("identity-denied")
-		denied.Spec.Target.Identity = corev1alpha1.IdentityModeAgent
+		denied.Spec.Target.Identity = aktisv1alpha2.IdentityModeAgent
 		cond := readyAfterReconcile(denied)
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal("IdentityNotAllowed"))
@@ -294,19 +272,19 @@ var _ = Describe("EventTrigger Controller", func() {
 		// The allowed mode on the same Agent is Ready: the check can fail
 		// only for the override, not for the trigger's shape.
 		allowed := validTrigger("identity-allowed")
-		allowed.Spec.Target.Identity = corev1alpha1.IdentityModeHybrid
+		allowed.Spec.Target.Identity = aktisv1alpha2.IdentityModeHybrid
 		Expect(readyAfterReconcile(allowed).Status).To(Equal(metav1.ConditionTrue))
 	})
 
 	It("is Ready with any identity override when the Agent sets no allowedIdentities", func() {
 		trigger := validTrigger("identity-unrestricted")
-		trigger.Spec.Target.Identity = corev1alpha1.IdentityModeDelegated
+		trigger.Spec.Target.Identity = aktisv1alpha2.IdentityModeDelegated
 		Expect(readyAfterReconcile(trigger).Status).To(Equal(metav1.ConditionTrue))
 	})
 
 	It("rejects an identity override on a toolRef target at admission", func() {
 		trigger := validTrigger("identity-on-tool")
-		trigger.Spec.Target = corev1alpha1.EventTriggerTarget{ToolRef: toolName, Identity: corev1alpha1.IdentityModeAgent}
+		trigger.Spec.Target = aktisv1alpha2.EventTriggerTarget{ToolRef: toolName, Identity: aktisv1alpha2.IdentityModeAgent}
 		err := k8sClient.Create(ctx, trigger)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("cannot be set with toolRef"))
@@ -316,21 +294,21 @@ var _ = Describe("EventTrigger Controller", func() {
 	It("is Ready with outcome on a read-only agent target", func() {
 		trigger := validTrigger("outcome-coordination")
 		trigger.Spec.Target.ReadOnly = true
-		trigger.Spec.Target.Outcome = corev1alpha1.RunOutcomeCoordination
+		trigger.Spec.Target.Outcome = aktisv1alpha2.RunOutcomeCoordination
 		Expect(readyAfterReconcile(trigger).Status).To(Equal(metav1.ConditionTrue))
 	})
 
 	It("is Ready with the plan outcome on a read-only agent target", func() {
 		trigger := validTrigger("outcome-plan")
 		trigger.Spec.Target.ReadOnly = true
-		trigger.Spec.Target.Outcome = corev1alpha1.RunOutcomePlan
+		trigger.Spec.Target.Outcome = aktisv1alpha2.RunOutcomePlan
 		Expect(readyAfterReconcile(trigger).Status).To(Equal(metav1.ConditionTrue))
 	})
 
 	It("rejects outcome on a writable target at admission", func() {
 		trigger := validTrigger("outcome-writable")
 		trigger.Spec.Target.ReadOnly = false
-		trigger.Spec.Target.Outcome = corev1alpha1.RunOutcomeCoordination
+		trigger.Spec.Target.Outcome = aktisv1alpha2.RunOutcomeCoordination
 		err := k8sClient.Create(ctx, trigger)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("outcome requires agentRef and readOnly"))
@@ -355,8 +333,8 @@ var _ = Describe("EventTrigger Controller", func() {
 		Expect(k8sClient.Create(ctx, other)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, other) })
 
-		agent := &corev1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: agentName, Namespace: "default"}}
-		reqs := r.triggersReferencing(ctx, agent, func(t *corev1alpha1.EventTrigger) []string { return []string{t.Spec.Target.AgentRef} })
+		agent := &aktisv1alpha2.Agent{ObjectMeta: metav1.ObjectMeta{Name: agentName, Namespace: "default"}}
+		reqs := r.triggersReferencing(ctx, agent, func(t *aktisv1alpha2.EventTrigger) []string { return []string{t.Spec.Target.AgentRef} })
 		Expect(reqs).To(ConsistOf(reconcile.Request{
 			NamespacedName: types.NamespacedName{Name: "maps-named", Namespace: "default"},
 		}))
@@ -365,16 +343,16 @@ var _ = Describe("EventTrigger Controller", func() {
 	Context("onComplete.emitTo (docs/adr/0052)", func() {
 		const runsName = "trigger-test-runs"
 
-		runSource := func() *corev1alpha1.EventSource {
-			return &corev1alpha1.EventSource{
+		runSource := func() *aktisv1alpha2.EventSource {
+			return &aktisv1alpha2.EventSource{
 				ObjectMeta: metav1.ObjectMeta{Name: runsName, Namespace: "default"},
-				Spec:       corev1alpha1.EventSourceSpec{Run: &corev1alpha1.RunSource{}},
+				Spec:       aktisv1alpha2.EventSourceSpec{Run: &aktisv1alpha2.RunSource{}},
 			}
 		}
 
-		emitting := func(name, emitTo string) *corev1alpha1.EventTrigger {
+		emitting := func(name, emitTo string) *aktisv1alpha2.EventTrigger {
 			t := validTrigger(name)
-			t.Spec.OnComplete = &corev1alpha1.EventTriggerOnComplete{EmitTo: emitTo}
+			t.Spec.OnComplete = &aktisv1alpha2.EventTriggerOnComplete{EmitTo: emitTo}
 			return t
 		}
 
@@ -407,7 +385,7 @@ var _ = Describe("EventTrigger Controller", func() {
 
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			var got corev1alpha1.EventTrigger
+			var got aktisv1alpha2.EventTrigger
 			Expect(k8sClient.Get(ctx, key, &got)).To(Succeed())
 			Expect(meta.FindStatusCondition(got.Status.Conditions, eventTriggerConditionReady).Status).To(Equal(metav1.ConditionTrue))
 		})
@@ -430,11 +408,11 @@ var _ = Describe("EventTrigger Controller", func() {
 			Expect(k8sClient.Create(ctx, byEmit)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, byEmit) })
 
-			runs := &corev1alpha1.EventSource{ObjectMeta: metav1.ObjectMeta{Name: runsName, Namespace: "default"}}
+			runs := &aktisv1alpha2.EventSource{ObjectMeta: metav1.ObjectMeta{Name: runsName, Namespace: "default"}}
 			Expect(r.triggersReferencing(ctx, runs, eventSourceRefs)).To(ConsistOf(reconcile.Request{
 				NamespacedName: types.NamespacedName{Name: "maps-by-emit", Namespace: "default"},
 			}))
-			src := &corev1alpha1.EventSource{ObjectMeta: metav1.ObjectMeta{Name: sourceName, Namespace: "default"}}
+			src := &aktisv1alpha2.EventSource{ObjectMeta: metav1.ObjectMeta{Name: sourceName, Namespace: "default"}}
 			Expect(r.triggersReferencing(ctx, src, eventSourceRefs)).To(ConsistOf(reconcile.Request{
 				NamespacedName: types.NamespacedName{Name: "maps-by-source", Namespace: "default"},
 			}))
@@ -446,8 +424,8 @@ var _ = Describe("EventTrigger Controller", func() {
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, source) })
 
 			t := emitting("emit-wait-ok", runsName)
-			t.Spec.OnComplete.WaitUntilClosed = &corev1alpha1.OnCompleteWaitUntilClosed{RepositoryParam: "repo", NumberParam: "number"}
-			t.Spec.OnComplete.Serialize = &corev1alpha1.OnCompleteSerialize{Group: "factory-coordinate", KeyParam: "repo"}
+			t.Spec.OnComplete.WaitUntilClosed = &aktisv1alpha2.OnCompleteWaitUntilClosed{RepositoryParam: "repo", NumberParam: "number"}
+			t.Spec.OnComplete.Serialize = &aktisv1alpha2.OnCompleteSerialize{Group: "factory-coordinate", KeyParam: "repo"}
 			cond := readyAfterReconcile(t)
 			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 		})
@@ -458,7 +436,7 @@ var _ = Describe("EventTrigger Controller", func() {
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, source) })
 
 			t := emitting("emit-wait-missing", runsName)
-			t.Spec.OnComplete.WaitUntilClosed = &corev1alpha1.OnCompleteWaitUntilClosed{RepositoryParam: "repo", NumberParam: "waitFor"}
+			t.Spec.OnComplete.WaitUntilClosed = &aktisv1alpha2.OnCompleteWaitUntilClosed{RepositoryParam: "repo", NumberParam: "waitFor"}
 			cond := readyAfterReconcile(t)
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 			Expect(cond.Reason).To(Equal("InvalidOnComplete"))
@@ -467,7 +445,7 @@ var _ = Describe("EventTrigger Controller", func() {
 
 		It("is InvalidOnComplete when serialize names a missing param", func() {
 			t := emitting("emit-serialize-missing", runsName)
-			t.Spec.OnComplete.Serialize = &corev1alpha1.OnCompleteSerialize{Group: "factory-coordinate", KeyParam: "repository"}
+			t.Spec.OnComplete.Serialize = &aktisv1alpha2.OnCompleteSerialize{Group: "factory-coordinate", KeyParam: "repository"}
 			cond := readyAfterReconcile(t)
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 			Expect(cond.Reason).To(Equal("InvalidOnComplete"))
@@ -476,7 +454,7 @@ var _ = Describe("EventTrigger Controller", func() {
 
 		It("is InvalidOnComplete when inFlight names a missing param", func() {
 			t := emitting("emit-inflight-missing", runsName)
-			t.Spec.OnComplete.InFlight = &corev1alpha1.OnCompleteInFlight{RepositoryParam: "repository", NumberParam: "number"}
+			t.Spec.OnComplete.InFlight = &aktisv1alpha2.OnCompleteInFlight{RepositoryParam: "repository", NumberParam: "number"}
 			cond := readyAfterReconcile(t)
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 			Expect(cond.Reason).To(Equal("InvalidOnComplete"))
@@ -485,7 +463,7 @@ var _ = Describe("EventTrigger Controller", func() {
 
 		It("rejects a serialize group that is not a DNS label at admission", func() {
 			t := emitting("emit-serialize-bad-group", runsName)
-			t.Spec.OnComplete.Serialize = &corev1alpha1.OnCompleteSerialize{Group: "Factory Coordinate", KeyParam: "repo"}
+			t.Spec.OnComplete.Serialize = &aktisv1alpha2.OnCompleteSerialize{Group: "Factory Coordinate", KeyParam: "repo"}
 			err := k8sClient.Create(ctx, t)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("group"))
@@ -503,10 +481,10 @@ var _ = Describe("EventTrigger Controller", func() {
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, source) })
 
 			t := emitting("emit-checks-ok", runsName)
-			t.Spec.OnComplete.WaitForChecks = &corev1alpha1.OnCompleteWaitForChecks{RepositoryParam: "repo", NumberParam: "number"}
+			t.Spec.OnComplete.WaitForChecks = &aktisv1alpha2.OnCompleteWaitForChecks{RepositoryParam: "repo", NumberParam: "number"}
 			Expect(readyAfterReconcile(t).Status).To(Equal(metav1.ConditionTrue))
 
-			var got corev1alpha1.EventTrigger
+			var got aktisv1alpha2.EventTrigger
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "emit-checks-ok", Namespace: "default"}, &got)).To(Succeed())
 			Expect(got.Spec.OnComplete.WaitForChecks.TimeoutMinutes).NotTo(BeNil())
 			Expect(*got.Spec.OnComplete.WaitForChecks.TimeoutMinutes).To(Equal(int32(60)))
@@ -514,7 +492,7 @@ var _ = Describe("EventTrigger Controller", func() {
 
 		It("is InvalidOnComplete when waitForChecks names a missing param", func() {
 			t := emitting("emit-checks-missing", runsName)
-			t.Spec.OnComplete.WaitForChecks = &corev1alpha1.OnCompleteWaitForChecks{RepositoryParam: "repo", NumberParam: "pr"}
+			t.Spec.OnComplete.WaitForChecks = &aktisv1alpha2.OnCompleteWaitForChecks{RepositoryParam: "repo", NumberParam: "pr"}
 			cond := readyAfterReconcile(t)
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 			Expect(cond.Reason).To(Equal("InvalidOnComplete"))
@@ -524,7 +502,7 @@ var _ = Describe("EventTrigger Controller", func() {
 		It("rejects a waitForChecks timeout outside 1-360 minutes at admission", func() {
 			for i, minutes := range []int32{0, 361} {
 				t := emitting(fmt.Sprintf("emit-checks-timeout-%d", i), runsName)
-				t.Spec.OnComplete.WaitForChecks = &corev1alpha1.OnCompleteWaitForChecks{RepositoryParam: "repo", NumberParam: "number", TimeoutMinutes: &minutes}
+				t.Spec.OnComplete.WaitForChecks = &aktisv1alpha2.OnCompleteWaitForChecks{RepositoryParam: "repo", NumberParam: "number", TimeoutMinutes: &minutes}
 				err := k8sClient.Create(ctx, t)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("timeoutMinutes"))
@@ -533,10 +511,10 @@ var _ = Describe("EventTrigger Controller", func() {
 	})
 
 	Context("target.none (docs/adr/0052)", func() {
-		noneTrigger := func(name string) *corev1alpha1.EventTrigger {
+		noneTrigger := func(name string) *aktisv1alpha2.EventTrigger {
 			t := validTrigger(name)
-			t.Spec.Target = corev1alpha1.EventTriggerTarget{None: &corev1alpha1.NoneTarget{}}
-			t.Spec.Reply = &corev1alpha1.EventTriggerReply{GitHub: &corev1alpha1.GitHubReply{
+			t.Spec.Target = aktisv1alpha2.EventTriggerTarget{None: &aktisv1alpha2.NoneTarget{}}
+			t.Spec.Reply = &aktisv1alpha2.EventTriggerReply{GitHub: &aktisv1alpha2.GitHubReply{
 				Repository:  "{{repo}}",
 				IssueNumber: "{{number}}",
 				Ack:         "Handing off.",
@@ -550,7 +528,7 @@ var _ = Describe("EventTrigger Controller", func() {
 			trigger := noneTrigger("none-ok")
 			Expect(readyAfterReconcile(trigger).Status).To(Equal(metav1.ConditionTrue))
 
-			var got corev1alpha1.EventTrigger
+			var got aktisv1alpha2.EventTrigger
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "none-ok", Namespace: "default"}, &got)).To(Succeed())
 			Expect(got.Spec.Target.None).NotTo(BeNil())
 			Expect(got.Spec.Reply.GitHub.AddLabels).To(Equal([]string{"ai-done"}))
@@ -558,7 +536,7 @@ var _ = Describe("EventTrigger Controller", func() {
 		})
 
 		DescribeTable("is rejected at admission when combined with a run-only field",
-			func(mutate func(*corev1alpha1.EventTriggerTarget), want string) {
+			func(mutate func(*aktisv1alpha2.EventTriggerTarget), want string) {
 				trigger := noneTrigger("none-rejected")
 				mutate(&trigger.Spec.Target)
 				err := k8sClient.Create(ctx, trigger)
@@ -568,10 +546,10 @@ var _ = Describe("EventTrigger Controller", func() {
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring(want))
 			},
-			Entry("another target", func(t *corev1alpha1.EventTriggerTarget) { t.AgentRef = agentName; t.PromptTemplate = "x" }, "exactly one of"),
-			Entry("promptTemplate", func(t *corev1alpha1.EventTriggerTarget) { t.PromptTemplate = "x" }, "promptTemplate cannot be set with none"),
-			Entry("readOnly", func(t *corev1alpha1.EventTriggerTarget) { t.ReadOnly = true }, "readOnly cannot be set with none"),
-			Entry("identity", func(t *corev1alpha1.EventTriggerTarget) { t.Identity = corev1alpha1.IdentityModeAgent }, "identity cannot be set with none"),
+			Entry("another target", func(t *aktisv1alpha2.EventTriggerTarget) { t.AgentRef = agentName; t.PromptTemplate = "x" }, "exactly one of"),
+			Entry("promptTemplate", func(t *aktisv1alpha2.EventTriggerTarget) { t.PromptTemplate = "x" }, "promptTemplate cannot be set with none"),
+			Entry("readOnly", func(t *aktisv1alpha2.EventTriggerTarget) { t.ReadOnly = true }, "readOnly cannot be set with none"),
+			Entry("identity", func(t *aktisv1alpha2.EventTriggerTarget) { t.Identity = aktisv1alpha2.IdentityModeAgent }, "identity cannot be set with none"),
 		)
 
 		It("rejects more than 10 addLabels at admission", func() {

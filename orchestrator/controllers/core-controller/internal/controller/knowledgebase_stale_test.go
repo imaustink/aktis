@@ -22,7 +22,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	corev1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 // TestCorpusIsStale is a plain (non-envtest) unit test of the staleness
@@ -31,10 +31,10 @@ func TestCorpusIsStale(t *testing.T) {
 	now := time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
 	hourly := &metav1.Duration{Duration: time.Hour}
 
-	withSync := func(mode corev1alpha1.CorpusSyncMode, interval *metav1.Duration, lastReconcile *time.Time) *corev1alpha1.Corpus {
-		conn := &corev1alpha1.Corpus{
-			Spec: corev1alpha1.CorpusSpec{
-				Sync: &corev1alpha1.CorpusSync{Mode: mode, ReconcileInterval: interval},
+	withSync := func(mode aktisv1alpha2.CorpusSyncMode, interval *metav1.Duration, lastReconcile *time.Time) *aktisv1alpha2.Corpus {
+		conn := &aktisv1alpha2.Corpus{
+			Spec: aktisv1alpha2.CorpusSpec{
+				Sync: &aktisv1alpha2.CorpusSync{Mode: mode, ReconcileInterval: interval},
 			},
 		}
 		if lastReconcile != nil {
@@ -50,37 +50,37 @@ func TestCorpusIsStale(t *testing.T) {
 
 	tests := []struct {
 		name string
-		conn *corev1alpha1.Corpus
+		conn *aktisv1alpha2.Corpus
 		want bool
 	}{
 		{
 			name: "no sync block indexes nothing, so cannot be stale",
-			conn: &corev1alpha1.Corpus{},
+			conn: &aktisv1alpha2.Corpus{},
 			want: false,
 		},
 		{
 			name: "mode none indexes nothing, so cannot be stale",
-			conn: withSync(corev1alpha1.CorpusSyncNone, nil, nil),
+			conn: withSync(aktisv1alpha2.CorpusSyncNone, nil, nil),
 			want: false,
 		},
 		{
 			name: "syncing but never reconciled is stale by definition",
-			conn: withSync(corev1alpha1.CorpusSyncPoll, hourly, nil),
+			conn: withSync(aktisv1alpha2.CorpusSyncPoll, hourly, nil),
 			want: true,
 		},
 		{
 			name: "reconciled just now is fresh",
-			conn: withSync(corev1alpha1.CorpusSyncPoll, hourly, at(-time.Minute)),
+			conn: withSync(aktisv1alpha2.CorpusSyncPoll, hourly, at(-time.Minute)),
 			want: false,
 		},
 		{
 			name: "one missed pass is within the grace factor",
-			conn: withSync(corev1alpha1.CorpusSyncPoll, hourly, at(-90*time.Minute)),
+			conn: withSync(aktisv1alpha2.CorpusSyncPoll, hourly, at(-90*time.Minute)),
 			want: false,
 		},
 		{
 			name: "past two intervals is stale",
-			conn: withSync(corev1alpha1.CorpusSyncPoll, hourly, at(-150*time.Minute)),
+			conn: withSync(aktisv1alpha2.CorpusSyncPoll, hourly, at(-150*time.Minute)),
 			want: true,
 		},
 		{
@@ -88,8 +88,8 @@ func TestCorpusIsStale(t *testing.T) {
 			// staleness is judged on lastReconcileTime instead: a lossy stream
 			// can make a corpus look current while it quietly is not.
 			name: "webhook mode is judged on reconciles, not on webhook syncs",
-			conn: func() *corev1alpha1.Corpus {
-				conn := withSync(corev1alpha1.CorpusSyncWebhook, hourly, at(-150*time.Minute))
+			conn: func() *aktisv1alpha2.Corpus {
+				conn := withSync(aktisv1alpha2.CorpusSyncWebhook, hourly, at(-150*time.Minute))
 				conn.Status.LastSyncTime = &metav1.Time{Time: now.Add(-time.Minute)}
 				return conn
 			}(),

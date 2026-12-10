@@ -1,0 +1,285 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: agenttemplates.core.aktis.ai
+spec:
+  group: core.aktis.ai
+  names:
+    kind: AgentTemplate
+    listKind: AgentTemplateList
+    plural: agenttemplates
+    singular: agenttemplate
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        description: |-
+          AgentTemplate is what an agent does, shared by any number of Agents
+          (docs/adr/0065 §1). It has no status: reference resolution is reported on
+          each Agent using it, where the namespace and runtime are known.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              AgentTemplateSpec is what an agent does, portable across runtimes
+              (docs/adr/0065 §1): the catalog block, prompt, model, tools, skills and
+              sub-agents. An Agent pairs one with an AgentRuntime, inline or by ref.
+            properties:
+              approvalDefault:
+                description: |-
+                  approvalDefault is the approval for bound tools that set none of
+                  their own (most specific wins). Empty means "never".
+                enum:
+                - never
+                - always
+                - auto
+                type: string
+              approvalTimeoutSeconds:
+                description: |-
+                  approvalTimeoutSeconds bounds how long a call waits for a human; a
+                  timed-out approval becomes a failed tool result. Zero is the engine's
+                  default (15 minutes).
+                format: int32
+                minimum: 1
+                type: integer
+              description:
+                description: |-
+                  description is fed to the orchestrator's embedder for retrieval and is
+                  the tool description a model sees.
+                minLength: 1
+                type: string
+              input:
+                description: |-
+                  input describes, in plain language, what a caller passes (a goal, an
+                  argv/stdin contract, ...).
+                type: string
+              maxIterations:
+                description: maxIterations bounds the agent's own loop.
+                format: int32
+                minimum: 1
+                type: integer
+              modelConfigRef:
+                description: |-
+                  modelConfigRef names the ModelConfig. Omitted means the runtime's
+                  default model; the builtin runtime requires one.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: namespace of the target; empty means the referrer's
+                      own.
+                    type: string
+                required:
+                - name
+                type: object
+              orchestratorPrompt:
+                description: |-
+                  orchestratorPrompt is guidance for the PARENT planner on when and how
+                  to use this (what to pass, how to read replies). It never reaches the
+                  thing's own loop. Trusted, catalog-authored.
+                type: string
+              output:
+                description: output describes, in plain language, what the caller
+                  gets back.
+                type: string
+              outputSchema:
+                description: outputSchema is a JSON Schema the final reply's result
+                  must satisfy.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              skills:
+                description: |-
+                  skills are the Skills the agent gets: their markdown, files, and the
+                  tools and sub-agents they bind.
+                items:
+                  description: SkillBinding grants a Skill.
+                  properties:
+                    skillRef:
+                      description: |-
+                        ObjectReference names an object, by default in the referrer's namespace.
+                        A reference into another namespace needs the target's
+                        spec.allowedNamespaces to admit the referrer's namespace; the controller
+                        reports a refusal as a condition (ResolvedRefs=False, RefNotPermitted).
+                      properties:
+                        name:
+                          minLength: 1
+                          type: string
+                        namespace:
+                          description: namespace of the target; empty means the referrer's
+                            own.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                  required:
+                  - skillRef
+                  type: object
+                maxItems: 64
+                type: array
+              subAgents:
+                description: subAgents are the Agents this one may delegate to.
+                items:
+                  description: |-
+                    SubAgentBinding lets an agent delegate to another Agent (in the same
+                    namespace), which runs as its own AgentRun from its own serving revision.
+                  properties:
+                    agentRef:
+                      description: LocalObjectReference names an object in the referrer's
+                        namespace.
+                      properties:
+                        name:
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    description:
+                      description: |-
+                        description overrides the sub-agent's own catalog description for this
+                        parent: when to delegate to it.
+                      type: string
+                  required:
+                  - agentRef
+                  type: object
+                maxItems: 64
+                type: array
+              systemPrompt:
+                description: |-
+                  systemPrompt is the agent's own system prompt (appended to the
+                  runtime's, if it has one).
+                type: string
+              systemPromptFrom:
+                description: |-
+                  systemPromptFrom reads the system prompt from a ConfigMap key. The
+                  text is copied into each AgentRevision, so a ConfigMap edit recompiles
+                  the Agent.
+                properties:
+                  configMapKeyRef:
+                    description: |-
+                      configMapKeyRef is a ConfigMap key in the template's namespace (for an
+                      inline template, the Agent's).
+                    properties:
+                      key:
+                        minLength: 1
+                        type: string
+                      name:
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                required:
+                - configMapKeyRef
+                type: object
+              tools:
+                description: tools are the Tools and MCP server tools the agent may
+                  call.
+                items:
+                  description: "ToolBinding grants a Tool, or some or all of an MCPServer's
+                    tools.\n\n\ttools:\n\t  - toolRef: { kind: Tool, name: web-fetch
+                    }\n\t  - toolRef: { kind: MCPServer, name: signoz }\n\t    tools:
+                    [query_logs, query_traces]   # subset; omitted = every tool the
+                    server exposes\n\t    requireApproval: [query_traces]     # per
+                    MCP tool\n\nA binding can only tighten approval, never loosen
+                    it: the effective\napproval of each tool is the stricter of the
+                    target's own policy, the\nbinding's `approval`, and (for a tool
+                    named in requireApproval) \"always\"."
+                  properties:
+                    approval:
+                      description: approval applies to every tool this binding grants.
+                      enum:
+                      - never
+                      - always
+                      - auto
+                      type: string
+                    requireApproval:
+                      description: |-
+                        requireApproval, for an MCPServer, names tools whose every call needs
+                        a human's approval.
+                      items:
+                        maxLength: 128
+                        type: string
+                      maxItems: 128
+                      type: array
+                      x-kubernetes-list-type: set
+                    toolRef:
+                      description: ToolRef is a typed reference to a Tool or an MCPServer.
+                      properties:
+                        kind:
+                          description: ToolKind is the kind a tool binding points
+                            at.
+                          enum:
+                          - Tool
+                          - MCPServer
+                          type: string
+                        name:
+                          minLength: 1
+                          type: string
+                        namespace:
+                          description: |-
+                            namespace of the target; empty means the referrer's. Needs the
+                            target's allowedNamespaces to admit the referrer.
+                          type: string
+                      required:
+                      - kind
+                      - name
+                      type: object
+                    tools:
+                      description: |-
+                        tools, for an MCPServer, is the subset of its tools (names as the
+                        server reports them) to bind. Omitted means every tool the server
+                        exposes to this caller. A name the server does not expose is reported
+                        on the Agent (ResolvedRefs=False, ToolNotExposed).
+                      items:
+                        maxLength: 128
+                        type: string
+                      maxItems: 128
+                      type: array
+                      x-kubernetes-list-type: set
+                  required:
+                  - toolRef
+                  type: object
+                  x-kubernetes-validations:
+                  - message: tools and requireApproval are only for an MCPServer binding;
+                      set approval for a Tool
+                    rule: self.toolRef.kind == 'MCPServer' || (!has(self.tools) &&
+                      !has(self.requireApproval))
+                  - message: every requireApproval entry must also be listed in tools
+                    rule: '!has(self.tools) || !has(self.requireApproval) || self.requireApproval.all(t,
+                      t in self.tools)'
+                maxItems: 128
+                type: array
+            required:
+            - description
+            type: object
+            x-kubernetes-validations:
+            - message: set at most one of systemPrompt or systemPromptFrom
+              rule: '!(has(self.systemPrompt) && has(self.systemPromptFrom))'
+        required:
+        - metadata
+        - spec
+        type: object
+    served: true
+    storage: true

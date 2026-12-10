@@ -30,28 +30,28 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	corev1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 const testTickURL = "http://integration-gateway.default.svc:8080"
 
-func cronSource(name, schedule string) *corev1alpha1.EventSource {
-	return &corev1alpha1.EventSource{
+func cronSource(name, schedule string) *aktisv1alpha2.EventSource {
+	return &aktisv1alpha2.EventSource{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: corev1alpha1.EventSourceSpec{
-			Cron: &corev1alpha1.CronSource{Schedule: schedule},
+		Spec: aktisv1alpha2.EventSourceSpec{
+			Cron: &aktisv1alpha2.CronSource{Schedule: schedule},
 		},
 	}
 }
 
-func webhookSource(name, secret, key string) *corev1alpha1.EventSource {
-	return &corev1alpha1.EventSource{
+func webhookSource(name, secret, key string) *aktisv1alpha2.EventSource {
+	return &aktisv1alpha2.EventSource{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: corev1alpha1.EventSourceSpec{
-			Webhook: &corev1alpha1.WebhookSource{
-				Verify: corev1alpha1.WebhookVerify{
-					Scheme:    corev1alpha1.WebhookVerifyBearer,
-					SecretRef: corev1alpha1.SecretKeySelector{Name: secret, Key: key},
+		Spec: aktisv1alpha2.EventSourceSpec{
+			Webhook: &aktisv1alpha2.WebhookSource{
+				Verify: aktisv1alpha2.WebhookVerify{
+					Scheme:    aktisv1alpha2.WebhookVerifyBearer,
+					SecretRef: aktisv1alpha2.SecretKeySelector{Name: secret, Key: key},
 				},
 			},
 		},
@@ -78,8 +78,8 @@ var _ = Describe("EventSource Controller", func() {
 		return res
 	}
 
-	stored := func(name string) corev1alpha1.EventSource {
-		var out corev1alpha1.EventSource
+	stored := func(name string) aktisv1alpha2.EventSource {
+		var out aktisv1alpha2.EventSource
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: "default"}, &out)).To(Succeed())
 		return out
 	}
@@ -105,7 +105,7 @@ var _ = Describe("EventSource Controller", func() {
 	}
 
 	// envtest runs no garbage collector, so owned objects are removed by hand.
-	cleanup := func(source *corev1alpha1.EventSource) {
+	cleanup := func(source *aktisv1alpha2.EventSource) {
 		_ = k8sClient.Delete(ctx, source)
 		if cj, err := cronJob(source.Name); err == nil {
 			_ = k8sClient.Delete(ctx, cj)
@@ -364,10 +364,10 @@ var _ = Describe("EventSource Controller", func() {
 	})
 
 	Context("a run source (docs/adr/0052)", func() {
-		runSource := func(name string) *corev1alpha1.EventSource {
-			return &corev1alpha1.EventSource{
+		runSource := func(name string) *aktisv1alpha2.EventSource {
+			return &aktisv1alpha2.EventSource{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-				Spec:       corev1alpha1.EventSourceSpec{Run: &corev1alpha1.RunSource{}},
+				Spec:       aktisv1alpha2.EventSourceSpec{Run: &aktisv1alpha2.RunSource{}},
 			}
 		}
 
@@ -410,7 +410,7 @@ var _ = Describe("EventSource Controller", func() {
 
 		It("is rejected at admission alongside another kind", func() {
 			source := runSource("run-and-cron")
-			source.Spec.Cron = &corev1alpha1.CronSource{Schedule: "0 7 * * *"}
+			source.Spec.Cron = &aktisv1alpha2.CronSource{Schedule: "0 7 * * *"}
 			err := k8sClient.Create(ctx, source)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("exactly one of webhook, cron, run or conflicts"))
@@ -418,8 +418,8 @@ var _ = Describe("EventSource Controller", func() {
 
 		It("is rejected at admission with a sender block", func() {
 			source := runSource("run-with-sender")
-			source.Spec.Sender = &corev1alpha1.EventSender{
-				Provider:  corev1alpha1.EventSenderProviderGitHub,
+			source.Spec.Sender = &aktisv1alpha2.EventSender{
+				Provider:  aktisv1alpha2.EventSenderProviderGitHub,
 				LoginFrom: "body.sender.login",
 			}
 			err := k8sClient.Create(ctx, source)
@@ -429,10 +429,10 @@ var _ = Describe("EventSource Controller", func() {
 	})
 
 	Context("a conflicts source (docs/adr/0055)", func() {
-		conflictsSource := func(name string) *corev1alpha1.EventSource {
-			return &corev1alpha1.EventSource{
+		conflictsSource := func(name string) *aktisv1alpha2.EventSource {
+			return &aktisv1alpha2.EventSource{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-				Spec: corev1alpha1.EventSourceSpec{Conflicts: &corev1alpha1.ConflictsSource{
+				Spec: aktisv1alpha2.EventSourceSpec{Conflicts: &aktisv1alpha2.ConflictsSource{
 					Author:     "app/k5s-bot",
 					SkipLabels: []string{"ai-triage", "ai-review"},
 				}},
@@ -463,7 +463,7 @@ var _ = Describe("EventSource Controller", func() {
 
 		It("is rejected at admission alongside another kind", func() {
 			source := conflictsSource("conflicts-and-run")
-			source.Spec.Run = &corev1alpha1.RunSource{}
+			source.Spec.Run = &aktisv1alpha2.RunSource{}
 			err := k8sClient.Create(ctx, source)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("exactly one of webhook, cron, run or conflicts"))
@@ -471,8 +471,8 @@ var _ = Describe("EventSource Controller", func() {
 
 		It("is rejected at admission with a sender block", func() {
 			source := conflictsSource("conflicts-with-sender")
-			source.Spec.Sender = &corev1alpha1.EventSender{
-				Provider:  corev1alpha1.EventSenderProviderGitHub,
+			source.Spec.Sender = &aktisv1alpha2.EventSender{
+				Provider:  aktisv1alpha2.EventSenderProviderGitHub,
 				LoginFrom: "body.sender.login",
 			}
 			err := k8sClient.Create(ctx, source)
@@ -581,8 +581,8 @@ var _ = Describe("EventSource Controller", func() {
 			defer func() { _ = k8sClient.Delete(ctx, secret) }()
 
 			source := webhookSource("hook-bad-cel", "hook-cel-secret", "secret")
-			source.Spec.Sender = &corev1alpha1.EventSender{
-				Provider:  corev1alpha1.EventSenderProviderGitHub,
+			source.Spec.Sender = &aktisv1alpha2.EventSender{
+				Provider:  aktisv1alpha2.EventSenderProviderGitHub,
 				LoginFrom: "body.sender.login",
 				IsBotFrom: `body.sender.type ==`,
 			}

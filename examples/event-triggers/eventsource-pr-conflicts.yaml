@@ -10,7 +10,7 @@
 # for yet, and PRs with no assignee who still verifies -- the event's sender is
 # that assignee (the factory's handoff assigns the human who started the
 # chain), never the bot. No Secret, no CronJob, no sender block.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventSource
 metadata:
   name: pr-conflicts

@@ -17,7 +17,7 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Skill is the Schema for the skills API
+        description: Skill is the unserved v1alpha1 placeholder; see the package comment.
         properties:
           apiVersion:
             description: |-
@@ -37,111 +37,306 @@ spec:
           metadata:
             type: object
           spec:
-            description: spec defines the desired state of Skill
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+        required:
+        - metadata
+        type: object
+    served: false
+    storage: false
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Skill is trusted instructions plus the tools they may use
+          (docs/adr/0008, 0065).
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              SkillSpec is one concept (docs/adr/0065 §1): trusted instructions, as
+              markdown or a file bundle, plus the tools and sub-agents they may use. A
+              Skill is never run as a pod. It carries no allowedRoles: its audience is
+              derived from what it binds (ADR 0011).
             properties:
-              agentRefs:
-                description: |-
-                  agentRefs are the names of Agent CRs this skill is permitted to
-                  delegate to directly (docs/adr/0021) — dispatched as an AgentRun the
-                  same way an agent-backed Tool (Tool.spec.agentRef) already is, but
-                  without needing a Tool CR to wrap the Agent first. Combined with
-                  toolRefs for both RBAC derivation (ADR 0011) and what the action
-                  planner may select from. May be empty for skills that call only tools
-                  (or neither, for a respond-only skill).
-                items:
-                  type: string
-                type: array
               allowCallerTools:
                 description: |-
-                  allowCallerTools controls whether tools supplied by the CONSUMER in the
-                  request body (docs/adr/0035 — `/v1/chat/completions`'s `tools` array,
-                  executed by the caller's own client rather than by this cluster) may be
-                  offered to the action planner alongside this skill's own toolRefs/agentRefs.
-
-                  Unset means ALLOWED. The default that matches the OpenAI wire contract is
-                  "the tools I sent are usable"; a skill whose markdown encodes an exact,
-                  auditable procedure is the exception that turns them off. That's why this is
-                  a pointer — a plain bool's zero value would silently mean "refuse" on every
-                  existing Skill CR.
-
-                  This is NOT an authorization boundary and must not be relied on as one: it
-                  keeps an authored skill's tool loop predictable, nothing more. Caller tools
-                  carry no RBAC because the caller both supplies and executes them (the
-                  orchestrator never gains a capability from one).
+                  allowCallerTools controls whether tools the caller supplies in the
+                  request (ADR 0035) may be offered alongside this skill's. Unset means
+                  allowed (the OpenAI wire-contract default). Not an authorization
+                  boundary.
                 type: boolean
-              allowedPrincipals:
+              allowedNamespaces:
                 description: |-
-                  allowedPrincipals privately scopes this Skill to specific people, on
-                  top of allowedRoles (ADR 0060). Empty or unset means public: allowedRoles
-                  alone decides. Non-empty means a caller must ALSO be one of these
-                  principals, so it can only narrow what allowedRoles admits, never widen
-                  it. A principal is a caller subject as the orchestrator resolves it (for
-                  example "openwebui:<user-id>"); it matches a per-user caller's own
-                  subject, or the subject a verified webhook sender's account is linked
-                  under.
-
-                  Skills carry no roles of their own (ADR 0011), and the same derivation
-                  applies here: a skill's effective audience is this list intersected
-                  with the allowedPrincipals of every referenced Tool/Agent that is itself
-                  private, so a skill can never widen a private tool's audience.
+                  allowedNamespaces lists the namespaces whose Agents and AgentTemplates
+                  may bind this skill. Its own namespace always may; "*" is every
+                  namespace.
                 items:
                   type: string
                 type: array
+                x-kubernetes-list-type: set
+              allowedPrincipals:
+                description: |-
+                  allowedPrincipals privately scopes this skill (ADR 0060); intersected
+                  with the allowedPrincipals of every private thing it binds, so it can
+                  narrow but never widen.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               description:
-                description: description is fed to the orchestrator's embedder for
-                  RAG skill retrieval.
+                description: |-
+                  description is fed to the orchestrator's embedder for retrieval and is
+                  the tool description a model sees.
                 minLength: 1
                 type: string
               input:
                 description: |-
-                  input describes what a caller should provide when this skill applies,
-                  in plain language. Purely descriptive (better RAG matching, parity with
-                  Tool/Agent) — a Skill itself is never executed as a pod.
+                  input describes, in plain language, what a caller passes (a goal, an
+                  argv/stdin contract, ...).
                 type: string
               markdown:
                 description: |-
-                  markdown is injected as trusted system-prompt context for the action planner.
-                  Unlike tool descriptions (semi-trusted, catalog data), this is treated as
-                  operator-authored instructions.
+                  markdown is the skill's instructions, inline. Trusted,
+                  operator-authored.
+                minLength: 1
+                type: string
+              markdownFrom:
+                description: markdownFrom reads the markdown from a ConfigMap key.
+                properties:
+                  configMapKeyRef:
+                    description: |-
+                      ConfigMapKeySelector references one key of a ConfigMap in the referrer's
+                      namespace.
+                    properties:
+                      key:
+                        minLength: 1
+                        type: string
+                      name:
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                required:
+                - configMapKeyRef
+                type: object
+              orchestratorPrompt:
+                description: |-
+                  orchestratorPrompt is guidance for the PARENT planner on when and how
+                  to use this (what to pass, how to read replies). It never reaches the
+                  thing's own loop. Trusted, catalog-authored.
                 type: string
               output:
-                description: |-
-                  output describes what interactions under this skill produce, in plain
-                  language. Purely descriptive, like input.
+                description: output describes, in plain language, what the caller
+                  gets back.
                 type: string
-              toolRefs:
+              source:
                 description: |-
-                  toolRefs are the names of Tool CRs this skill is permitted to invoke. The
-                  action planner's chosen toolId is re-validated against this list before
-                  a ToolRun is ever created. May be empty for respond-only skills (pure
-                  system-prompt knowledge, no tool calls).
-
-                  Note a Skill deliberately carries NO allowedRoles of its own (ADR 0011):
-                  skills are trusted markdown, not capability — all RBAC lives on the
-                  dangerous things (Tool/Agent). A skill's effective audience is derived
-                  by the orchestrator as the intersection of its tools' AND agents'
-                  allowedRoles (unrestricted when both toolRefs and agentRefs are empty).
+                  source is a file bundle (a directory with a SKILL.md), materialised
+                  into agent pods at /etc/aktis/skills/<name>. The builtin runtime,
+                  which has no filesystem, cannot use one.
+                properties:
+                  configMap:
+                    description: |-
+                      SkillConfigMapSource is a skill bundle (a SKILL.md plus the files it
+                      references) held in a ConfigMap in the Skill's namespace.
+                    properties:
+                      files:
+                        description: |-
+                          files maps keys to paths. Empty projects every key flat under its own
+                          name, enough for a skill that is a lone SKILL.md.
+                        items:
+                          description: |-
+                            SkillFile maps one ConfigMap key to a path inside the skill's directory.
+                            ConfigMap keys can't contain "/", so nested files are listed here.
+                          properties:
+                            key:
+                              description: key in the ConfigMap's data.
+                              minLength: 1
+                              type: string
+                            path:
+                              description: path relative to the skill's directory;
+                                not absolute, no "..".
+                              maxLength: 255
+                              minLength: 1
+                              type: string
+                              x-kubernetes-validations:
+                              - message: path must be relative, without empty or '..'
+                                  segments
+                                rule: '!self.startsWith(''/'') && !self.split(''/'').exists(s,
+                                  s == ''..'' || s == '''')'
+                          required:
+                          - key
+                          - path
+                          type: object
+                        maxItems: 128
+                        type: array
+                      name:
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  oci:
+                    description: |-
+                      SkillOCISource is a skill bundle published as an OCI artifact, mounted as
+                      an image volume (needs the ImageVolume feature on the cluster).
+                    properties:
+                      reference:
+                        description: 'reference is the artifact, pinned by digest:
+                          `repo@sha256:<hex>`.'
+                        maxLength: 512
+                        pattern: ^[^@ ]+@sha256:[a-f0-9]{64}$
+                        type: string
+                    required:
+                    - reference
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of configMap or oci must be set
+                  rule: has(self.configMap) != has(self.oci)
+              subAgents:
+                description: subAgents are the Agents (same namespace) this skill
+                  may delegate to.
                 items:
-                  type: string
+                  description: |-
+                    SubAgentBinding lets an agent delegate to another Agent (in the same
+                    namespace), which runs as its own AgentRun from its own serving revision.
+                  properties:
+                    agentRef:
+                      description: LocalObjectReference names an object in the referrer's
+                        namespace.
+                      properties:
+                        name:
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    description:
+                      description: |-
+                        description overrides the sub-agent's own catalog description for this
+                        parent: when to delegate to it.
+                      type: string
+                  required:
+                  - agentRef
+                  type: object
+                maxItems: 64
+                type: array
+              tools:
+                description: |-
+                  tools are the tools this skill may use; binding the skill grants
+                  them. May be empty for a respond-only skill.
+                items:
+                  description: "ToolBinding grants a Tool, or some or all of an MCPServer's
+                    tools.\n\n\ttools:\n\t  - toolRef: { kind: Tool, name: web-fetch
+                    }\n\t  - toolRef: { kind: MCPServer, name: signoz }\n\t    tools:
+                    [query_logs, query_traces]   # subset; omitted = every tool the
+                    server exposes\n\t    requireApproval: [query_traces]     # per
+                    MCP tool\n\nA binding can only tighten approval, never loosen
+                    it: the effective\napproval of each tool is the stricter of the
+                    target's own policy, the\nbinding's `approval`, and (for a tool
+                    named in requireApproval) \"always\"."
+                  properties:
+                    approval:
+                      description: approval applies to every tool this binding grants.
+                      enum:
+                      - never
+                      - always
+                      - auto
+                      type: string
+                    requireApproval:
+                      description: |-
+                        requireApproval, for an MCPServer, names tools whose every call needs
+                        a human's approval.
+                      items:
+                        maxLength: 128
+                        type: string
+                      maxItems: 128
+                      type: array
+                      x-kubernetes-list-type: set
+                    toolRef:
+                      description: ToolRef is a typed reference to a Tool or an MCPServer.
+                      properties:
+                        kind:
+                          description: ToolKind is the kind a tool binding points
+                            at.
+                          enum:
+                          - Tool
+                          - MCPServer
+                          type: string
+                        name:
+                          minLength: 1
+                          type: string
+                        namespace:
+                          description: |-
+                            namespace of the target; empty means the referrer's. Needs the
+                            target's allowedNamespaces to admit the referrer.
+                          type: string
+                      required:
+                      - kind
+                      - name
+                      type: object
+                    tools:
+                      description: |-
+                        tools, for an MCPServer, is the subset of its tools (names as the
+                        server reports them) to bind. Omitted means every tool the server
+                        exposes to this caller. A name the server does not expose is reported
+                        on the Agent (ResolvedRefs=False, ToolNotExposed).
+                      items:
+                        maxLength: 128
+                        type: string
+                      maxItems: 128
+                      type: array
+                      x-kubernetes-list-type: set
+                  required:
+                  - toolRef
+                  type: object
+                  x-kubernetes-validations:
+                  - message: tools and requireApproval are only for an MCPServer binding;
+                      set approval for a Tool
+                    rule: self.toolRef.kind == 'MCPServer' || (!has(self.tools) &&
+                      !has(self.requireApproval))
+                  - message: every requireApproval entry must also be listed in tools
+                    rule: '!has(self.tools) || !has(self.requireApproval) || self.requireApproval.all(t,
+                      t in self.tools)'
+                maxItems: 128
                 type: array
             required:
             - description
-            - markdown
             type: object
+            x-kubernetes-validations:
+            - message: exactly one of markdown, markdownFrom or source must be set
+              rule: '(has(self.markdown) ? 1 : 0) + (has(self.markdownFrom) ? 1 :
+                0) + (has(self.source) ? 1 : 0) == 1'
           status:
-            description: status defines the observed state of Skill
+            description: SkillStatus is the observed state of a Skill.
             properties:
               conditions:
                 description: |-
-                  conditions represent the current state of the Skill resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                  conditions: Ready (its markdown source and same-namespace refs
+                  resolve).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -200,8 +395,12 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              observedGeneration:
+                format: int64
+                type: integer
             type: object
         required:
+        - metadata
         - spec
         type: object
     served: true

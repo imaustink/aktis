@@ -1,0 +1,34 @@
+# An authenticated route to one MCP server. The mcp-broker discovers its tools
+# into status.discoveredTools; agents bind some or all of them. Creating one
+# is privileged: gate it with RBAC.
+apiVersion: core.aktis.ai/v1alpha2
+kind: MCPServer
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: github
+spec:
+  transport: streamable-http
+  url: https://api.githubcopilot.com/mcp/
+  displayName: GitHub MCP
+  # Discovery credential (tools/list only).
+  secretEnv:
+    - name: GITHUB_MCP_TOKEN
+      secretRef: { name: github-mcp-discovery, key: token }
+  # Invocation credential, resolved per call; fails closed.
+  identity:
+    identityProviders: [github]
+    defaultIdentity: delegated
+  access:
+    allowedRoles: [engineering]
+  approval: never
+  # The allowlist (default-deny): only these discovered tools are exposed,
+  # with the server-level access and approval unless overridden. Set
+  # exposeUnlistedTools: true to expose every other discovered tool too.
+  tools:
+    - name: get_pull_request
+    - name: create_review
+      approval: always
+    - name: delete_repository   # listed but withdrawn; the policy stays on record
+      disabled: true

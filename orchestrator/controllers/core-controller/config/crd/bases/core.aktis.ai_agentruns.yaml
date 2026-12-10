@@ -14,7 +14,47 @@ spec:
     singular: agentrun
   scope: Namespaced
   versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: AgentRun is the unserved v1alpha1 placeholder; see the package
+          comment.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+        required:
+        - metadata
+        type: object
+    served: false
+    storage: false
   - additionalPrinterColumns:
+    - jsonPath: .spec.agentRef
+      name: Agent
+      type: string
+    - jsonPath: .spec.revisionRef
+      name: Revision
+      type: string
     - jsonPath: .status.phase
       name: Phase
       type: string
@@ -24,7 +64,7 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
-    name: v1alpha1
+    name: v1alpha2
     schema:
       openAPIV3Schema:
         description: AgentRun is the Schema for the agentruns API
@@ -50,41 +90,26 @@ spec:
             description: spec defines the desired state of AgentRun
             properties:
               agentRef:
-                description: agentRef is the name of the Agent CR (same namespace)
-                  to launch.
+                description: |-
+                  agentRef is the name of the Agent (same namespace). It must be the
+                  agent revisionRef was compiled from.
+                minLength: 1
                 type: string
               callback:
-                description: |-
-                  callback configures result/progress reporting for the launched Job,
-                  reusing the same HMAC callback protocol as ToolRun (ADR 0006/0010).
+                description: callback is the pod's channel to its workflow.
                 properties:
-                  natsSubject:
-                    description: |-
-                      natsSubject is no longer supported.
-
-                      Deprecated: the NATS callback transport was removed (docs/adr/0064). The
-                      field is kept only so existing objects still decode; a run that sets it
-                      fails with reason NATSTransportRemoved. Use url instead.
-                    type: string
-                  natsUrl:
-                    description: |-
-                      natsUrl is no longer supported.
-
-                      Deprecated: the NATS callback transport was removed (docs/adr/0064). The
-                      field is kept only so existing objects still decode; a run that sets it
-                      fails with reason NATSTransportRemoved. Use url instead.
-                    type: string
                   secretRef:
                     description: |-
-                      secretRef selects the HMAC signing secret injected as RECIPE_CALLBACK_SECRET
-                      into the Job container's environment via secretKeyRef — never copied into
-                      the ToolRun spec/status in plaintext.
+                      secretRef selects the HMAC secret (same namespace), passed to the pod
+                      by secretKeyRef, never copied into the spec.
                     properties:
                       key:
                         description: key within the Secret's data.
+                        minLength: 1
                         type: string
                       name:
                         description: name of the Secret.
+                        minLength: 1
                         type: string
                     required:
                     - key
@@ -92,10 +117,13 @@ spec:
                     type: object
                   url:
                     description: |-
-                      url is the in-cluster HTTP callback receiver endpoint, e.g.
-                      http://agent-orchestrator-callback.controller-agent.svc.cluster.local:8080
-                      The controller fails a run that leaves it empty.
+                      url is the in-cluster callback receiver, e.g.
+                      http://temporal-engine-gateway.aktis.svc.cluster.local:8080
+                    pattern: ^https?://
                     type: string
+                required:
+                - secretRef
+                - url
                 type: object
               contentCapture:
                 description: |-
@@ -260,39 +288,45 @@ spec:
                   contentCapture: the agent receives all of them in the `config` its
                   workflow sends (docs/adr/0065 §3), not as env.
                 type: boolean
+              revisionRef:
+                description: |-
+                  revisionRef is the name of the AgentRevision (same namespace) to run,
+                  normally the Agent's status.servingRevision at launch. The controller
+                  refuses a revision that is missing, not Ready, of another Agent, or
+                  of the builtin runtime (which has no pod).
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: revisionRef is immutable
+                  rule: self == oldSelf
               secretEnv:
                 description: |-
-                  secretEnv are per-invocation environment variables sourced from Secret
-                  keys (same namespace), merged over the referenced Agent's static
-                  AgentSpec.SecretEnv at Job-build time. An entry here with the same
-                  `name` as an Agent-level entry wins for this run only; entries unique
-                  to either side are both included. Intended for short-lived,
-                  caller-scoped credentials (e.g. a per-user GitHub token) that must not
-                  be baked into the Agent template.
+                  secretEnv are per-invocation environment variables from Secret keys
+                  (same namespace), merged over the revision's runtime workload
+                  secretEnv (a run entry wins on a name clash). For short-lived,
+                  caller-scoped credentials (e.g. a per-user token) until the egress
+                  proxy injects them (ADR 0065 §5).
                 items:
                   description: |-
-                    SecretEnvVar names a Job container environment variable whose value comes
-                    from a Secret key in the SAME namespace as the Tool/ToolRun, resolved via
-                    corev1.EnvVarSource.SecretKeyRef at Job-build time. Only the reference
-                    (secret name + key) lives in the Tool spec — never the secret value
-                    itself, same discipline as ToolRunCallback.SecretRef for the callback
-                    HMAC secret. Needed because ordinary tool containers (e.g. recipe-scraper's
-                    OPENAI_API_KEY, recipe-publisher's GITHUB_TOKEN) require real secrets that
-                    `env` (non-secret, catalog metadata) cannot carry.
+                    SecretEnvVar is a container environment variable whose value comes from a
+                    Secret key in the same namespace, resolved via secretKeyRef when the Job
+                    is built.
                   properties:
                     name:
-                      description: name of the environment variable to set in the
-                        tool's Job container.
+                      minLength: 1
                       type: string
                     secretRef:
-                      description: secretRef selects the Secret key providing the
-                        value.
+                      description: |-
+                        SecretKeySelector references one key of a Secret in the referrer's
+                        namespace. Only the reference lives in a spec, never the value.
                       properties:
                         key:
                           description: key within the Secret's data.
+                          minLength: 1
                           type: string
                         name:
                           description: name of the Secret.
+                          minLength: 1
                           type: string
                       required:
                       - key
@@ -327,6 +361,7 @@ spec:
             - agentRef
             - callback
             - goal
+            - revisionRef
             type: object
           status:
             description: status defines the observed state of AgentRun
@@ -414,7 +449,7 @@ spec:
                 type: string
               phase:
                 description: phase is the coarse lifecycle state, derived from the
-                  owned Job's status.
+                  owned Job.
                 enum:
                 - Pending
                 - Running

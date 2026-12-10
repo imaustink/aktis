@@ -1,0 +1,21 @@
+# A deployable agent: a runtime, a template and who may use it. The
+# controller compiles it into an immutable AgentRevision; runs launch from a
+# revision (status.servingRevision).
+apiVersion: core.aktis.ai/v1alpha2
+kind: Agent
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: pr-reviewer
+spec:
+  runtimeRef:
+    name: claude-code
+  template:
+    ref:
+      name: pr-reviewer
+  access:
+    allowedRoles: [engineering]
+  identity:
+    identityProviders: [github]
+    defaultIdentity: delegated

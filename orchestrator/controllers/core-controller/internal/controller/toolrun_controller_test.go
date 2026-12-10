@@ -30,7 +30,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 var _ = Describe("ToolRun Controller", func() {
@@ -43,20 +43,21 @@ var _ = Describe("ToolRun Controller", func() {
 			Name:      resourceName,
 			Namespace: "default", // TODO(user):Modify as needed
 		}
-		toolrun := &toolv1alpha1.ToolRun{}
+		toolrun := &aktisv1alpha2.ToolRun{}
 		toolName := fmt.Sprintf("%s-tool", resourceName)
 
 		BeforeEach(func() {
 			By("creating the referenced Tool")
-			tool := &toolv1alpha1.Tool{
+			tool := &aktisv1alpha2.Tool{
 				ObjectMeta: metav1.ObjectMeta{Name: toolName, Namespace: "default"},
-				Spec: toolv1alpha1.ToolSpec{
-					Description:        "test tool",
-					Input:              "a URL",
-					Output:             "a recipe JSON envelope",
-					AllowedRoles:       []string{"reader"},
-					Image:              "example.com/recipe-scraper:latest",
-					ServiceAccountName: "recipe-scraper",
+				Spec: aktisv1alpha2.ToolSpec{
+					Kind:    aktisv1alpha2.ToolExecutionJob,
+					Catalog: aktisv1alpha2.Catalog{Description: "test tool", Input: "a URL", Output: "a recipe JSON envelope"},
+					Access:  aktisv1alpha2.Access{AllowedRoles: []string{"reader"}},
+					Job: &aktisv1alpha2.Workload{
+						Image:              "example.com/recipe-scraper:latest",
+						ServiceAccountName: "recipe-scraper",
+					},
 				},
 			}
 			Expect(k8sClient.Create(ctx, tool)).To(Succeed())
@@ -64,17 +65,17 @@ var _ = Describe("ToolRun Controller", func() {
 			By("creating the custom resource for the Kind ToolRun")
 			err := k8sClient.Get(ctx, typeNamespacedName, toolrun)
 			if err != nil && errors.IsNotFound(err) {
-				resource := &toolv1alpha1.ToolRun{
+				resource := &aktisv1alpha2.ToolRun{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      resourceName,
 						Namespace: "default",
 					},
-					Spec: toolv1alpha1.ToolRunSpec{
+					Spec: aktisv1alpha2.ToolRunSpec{
 						ToolRef: toolName,
 						Args:    []string{"https://example.com/recipe"},
-						Callback: toolv1alpha1.ToolRunCallback{
+						Callback: aktisv1alpha2.ToolRunCallback{
 							URL: "http://agent-orchestrator-callback.default.svc.cluster.local:8080",
-							SecretRef: toolv1alpha1.SecretKeySelector{
+							SecretRef: aktisv1alpha2.SecretKeySelector{
 								Name: "agent-orchestrator-secrets",
 								Key:  "AGENT_CALLBACK_SECRET",
 							},
@@ -86,7 +87,7 @@ var _ = Describe("ToolRun Controller", func() {
 		})
 
 		AfterEach(func() {
-			resource := &toolv1alpha1.ToolRun{}
+			resource := &aktisv1alpha2.ToolRun{}
 			err := k8sClient.Get(ctx, typeNamespacedName, resource)
 			Expect(err).NotTo(HaveOccurred())
 
@@ -94,7 +95,7 @@ var _ = Describe("ToolRun Controller", func() {
 			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
 
 			By("Cleanup the referenced Tool")
-			tool := &toolv1alpha1.Tool{}
+			tool := &aktisv1alpha2.Tool{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: toolName, Namespace: "default"}, tool)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, tool)).To(Succeed())
 		})
@@ -111,9 +112,9 @@ var _ = Describe("ToolRun Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			By("creating an owned Job with the hardened security contract")
-			var updated toolv1alpha1.ToolRun
+			var updated aktisv1alpha2.ToolRun
 			Expect(k8sClient.Get(ctx, typeNamespacedName, &updated)).To(Succeed())
-			Expect(updated.Status.Phase).To(Equal(toolv1alpha1.ToolRunPhasePending))
+			Expect(updated.Status.Phase).To(Equal(aktisv1alpha2.ToolRunPhasePending))
 			Expect(updated.Status.JobName).NotTo(BeEmpty())
 
 			var job batchv1.Job
@@ -138,22 +139,23 @@ var _ = Describe("ToolRun Controller", func() {
 		It("merges ToolRun.Spec.SecretEnv over the Tool template's static secretEnv by name (ADR 0032)", func() {
 			By("creating a Tool with a static secretEnv entry and identityProviders declared")
 			identityToolName := fmt.Sprintf("%s-identity-tool", resourceName)
-			identityTool := &toolv1alpha1.Tool{
+			identityTool := &aktisv1alpha2.Tool{
 				ObjectMeta: metav1.ObjectMeta{Name: identityToolName, Namespace: "default"},
-				Spec: toolv1alpha1.ToolSpec{
-					Description:        "identity-linked test tool",
-					Input:              "a gh CLI command line",
-					Output:             "gh's own output",
-					AllowedRoles:       []string{"writer"},
-					Image:              "example.com/github:latest",
-					ServiceAccountName: "github-tool",
-					IdentityProviders:  []string{"github"},
-					SecretEnv: []toolv1alpha1.SecretEnvVar{
-						{
-							Name: "GITHUB_TOKEN",
-							SecretRef: toolv1alpha1.SecretKeySelector{
-								Name: "github-tool-secrets",
-								Key:  "GITHUB_TOKEN",
+				Spec: aktisv1alpha2.ToolSpec{
+					Kind:     aktisv1alpha2.ToolExecutionJob,
+					Catalog:  aktisv1alpha2.Catalog{Description: "identity-linked test tool", Input: "a gh CLI command line", Output: "gh's own output"},
+					Access:   aktisv1alpha2.Access{AllowedRoles: []string{"writer"}},
+					Identity: &aktisv1alpha2.ToolIdentity{IdentityProviders: []string{"github"}},
+					Job: &aktisv1alpha2.Workload{
+						Image:              "example.com/github:latest",
+						ServiceAccountName: "github-tool",
+						SecretEnv: []aktisv1alpha2.SecretEnvVar{
+							{
+								Name: "GITHUB_TOKEN",
+								SecretRef: aktisv1alpha2.SecretKeySelector{
+									Name: "github-tool-secrets",
+									Key:  "GITHUB_TOKEN",
+								},
 							},
 						},
 					},
@@ -167,22 +169,22 @@ var _ = Describe("ToolRun Controller", func() {
 			By("creating a ToolRun with a per-run SecretEnv override for the same GITHUB_TOKEN key")
 			identityRunName := fmt.Sprintf("%s-identity-run", resourceName)
 			identityRunKey := types.NamespacedName{Name: identityRunName, Namespace: "default"}
-			identityRun := &toolv1alpha1.ToolRun{
+			identityRun := &aktisv1alpha2.ToolRun{
 				ObjectMeta: metav1.ObjectMeta{Name: identityRunName, Namespace: "default"},
-				Spec: toolv1alpha1.ToolRunSpec{
+				Spec: aktisv1alpha2.ToolRunSpec{
 					ToolRef: identityToolName,
 					Args:    []string{"issue view 86 --repo imaustink/agent-controller"},
-					Callback: toolv1alpha1.ToolRunCallback{
+					Callback: aktisv1alpha2.ToolRunCallback{
 						URL: "http://agent-orchestrator-callback.default.svc.cluster.local:8080",
-						SecretRef: toolv1alpha1.SecretKeySelector{
+						SecretRef: aktisv1alpha2.SecretKeySelector{
 							Name: "agent-orchestrator-secrets",
 							Key:  "AGENT_CALLBACK_SECRET",
 						},
 					},
-					SecretEnv: []toolv1alpha1.SecretEnvVar{
+					SecretEnv: []aktisv1alpha2.SecretEnvVar{
 						{
 							Name: "GITHUB_TOKEN",
-							SecretRef: toolv1alpha1.SecretKeySelector{
+							SecretRef: aktisv1alpha2.SecretKeySelector{
 								Name: identityRunName + "-identity",
 								Key:  "GITHUB_TOKEN",
 							},
@@ -203,7 +205,7 @@ var _ = Describe("ToolRun Controller", func() {
 			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: identityRunKey})
 			Expect(err).NotTo(HaveOccurred())
 
-			var updated toolv1alpha1.ToolRun
+			var updated aktisv1alpha2.ToolRun
 			Expect(k8sClient.Get(ctx, identityRunKey, &updated)).To(Succeed())
 			Expect(updated.Status.JobName).NotTo(BeEmpty())
 
@@ -241,27 +243,28 @@ var _ = Describe("ToolRun Controller reaching a terminal phase when its Job is g
 	key := types.NamespacedName{Name: runName, Namespace: "default"}
 
 	BeforeEach(func() {
-		tool := &toolv1alpha1.Tool{
+		tool := &aktisv1alpha2.Tool{
 			ObjectMeta: metav1.ObjectMeta{Name: toolName, Namespace: "default"},
-			Spec: toolv1alpha1.ToolSpec{
-				Description:        "orphan-run test tool",
-				Input:              "a URL",
-				Output:             "a recipe JSON envelope",
-				AllowedRoles:       []string{"reader"},
-				Image:              "example.com/recipe-scraper:latest",
-				ServiceAccountName: "default",
+			Spec: aktisv1alpha2.ToolSpec{
+				Kind:    aktisv1alpha2.ToolExecutionJob,
+				Catalog: aktisv1alpha2.Catalog{Description: "orphan-run test tool", Input: "a URL", Output: "a recipe JSON envelope"},
+				Access:  aktisv1alpha2.Access{AllowedRoles: []string{"reader"}},
+				Job: &aktisv1alpha2.Workload{
+					Image:              "example.com/recipe-scraper:latest",
+					ServiceAccountName: "default",
+				},
 			},
 		}
 		Expect(k8sClient.Create(ctx, tool)).To(Succeed())
 
-		run := &toolv1alpha1.ToolRun{
+		run := &aktisv1alpha2.ToolRun{
 			ObjectMeta: metav1.ObjectMeta{Name: runName, Namespace: "default"},
-			Spec: toolv1alpha1.ToolRunSpec{
+			Spec: aktisv1alpha2.ToolRunSpec{
 				ToolRef: toolName,
 				Args:    []string{"https://example.com/recipe"},
-				Callback: toolv1alpha1.ToolRunCallback{
+				Callback: aktisv1alpha2.ToolRunCallback{
 					URL: "http://agent-orchestrator-callback.default.svc.cluster.local:8080",
-					SecretRef: toolv1alpha1.SecretKeySelector{
+					SecretRef: aktisv1alpha2.SecretKeySelector{
 						Name: "agent-orchestrator-secrets",
 						Key:  "AGENT_CALLBACK_SECRET",
 					},
@@ -269,17 +272,17 @@ var _ = Describe("ToolRun Controller reaching a terminal phase when its Job is g
 			},
 		}
 		Expect(k8sClient.Create(ctx, run)).To(Succeed())
-		run.Status.Phase = toolv1alpha1.ToolRunPhaseRunning
+		run.Status.Phase = aktisv1alpha2.ToolRunPhaseRunning
 		run.Status.JobName = "toolrun-" + runName
 		Expect(k8sClient.Status().Update(ctx, run)).To(Succeed())
 	})
 
 	AfterEach(func() {
-		run := &toolv1alpha1.ToolRun{}
+		run := &aktisv1alpha2.ToolRun{}
 		if err := k8sClient.Get(ctx, key, run); err == nil {
 			Expect(k8sClient.Delete(ctx, run)).To(Succeed())
 		}
-		tool := &toolv1alpha1.Tool{}
+		tool := &aktisv1alpha2.Tool{}
 		if err := k8sClient.Get(ctx, types.NamespacedName{Name: toolName, Namespace: "default"}, tool); err == nil {
 			Expect(k8sClient.Delete(ctx, tool)).To(Succeed())
 		}
@@ -291,9 +294,9 @@ var _ = Describe("ToolRun Controller reaching a terminal phase when its Job is g
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		var updated toolv1alpha1.ToolRun
+		var updated aktisv1alpha2.ToolRun
 		Expect(k8sClient.Get(ctx, key, &updated)).To(Succeed())
-		Expect(updated.Status.Phase).To(Equal(toolv1alpha1.ToolRunPhaseFailed))
+		Expect(updated.Status.Phase).To(Equal(aktisv1alpha2.ToolRunPhaseFailed))
 		Expect(updated.Status.Conditions).To(HaveLen(1))
 		Expect(updated.Status.Conditions[0].Reason).To(Equal("JobMissing"))
 		Expect(updated.Status.Conditions[0].LastTransitionTime.IsZero()).To(BeFalse())

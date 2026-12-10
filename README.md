@@ -179,9 +179,10 @@ a layer.
 | --------- | -------- | ---- |
 | **core-controller** | Go (kubebuilder) | [orchestrator/controllers/core-controller/README.md](orchestrator/controllers/core-controller/README.md) |
 
-The controller watches `Tool`, `Skill`, `Agent`, `ToolRun`, and `AgentRun` CRs
-(API group `core.aktis.ai/v1alpha1`) and manages all Job creation,
-secret injection, and lifecycle tracking.
+The controller watches the `core.aktis.ai/v1alpha2` kinds
+([docs/crds.md](docs/crds.md)), compiles each `Agent` into an immutable
+`AgentRevision`, and manages all Job creation, secret injection, and
+lifecycle tracking.
 
 ### Orchestrator
 

@@ -1,0 +1,16 @@
+# Instructions an agent loads on demand, plus the tools and sub-agents they
+# need. Pod runtimes get the files under /etc/aktis/skills/<name>.
+apiVersion: core.aktis.ai/v1alpha2
+kind: Skill
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: code-review
+spec:
+  description: How this team reviews code.
+  markdown: |
+    # Code review
+    Read the tests before the implementation. Flag missing tests.
+  tools:
+    - toolRef: { kind: Tool, name: web-fetch }

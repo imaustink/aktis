@@ -1,0 +1,17 @@
+# A model and how to reach it. Shared across namespaces only when
+# allowedNamespaces says so.
+apiVersion: core.aktis.ai/v1alpha2
+kind: ModelConfig
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: sonnet
+spec:
+  provider: anthropic
+  model: claude-sonnet-4-5
+  credential:
+    secretKeyRef:
+      name: anthropic
+      key: api-key
+  allowedNamespaces: ["*"]

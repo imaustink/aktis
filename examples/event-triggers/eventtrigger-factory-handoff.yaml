@@ -12,7 +12,7 @@
 # `ai-triage` or `ai-review`, re-verified by the gateway on every hop -- never
 # the bot and never a hard-coded login. `reason` spells out why it was handed
 # off.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata:
   name: factory-handoff

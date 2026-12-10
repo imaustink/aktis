@@ -1,0 +1,29 @@
+# What an agent is: catalog entry, prompt, model and bindings. Reusable
+# across Agents; an Agent may also inline one.
+apiVersion: core.aktis.ai/v1alpha2
+kind: AgentTemplate
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: pr-reviewer
+spec:
+  description: Reviews a pull request and leaves comments.
+  input: A pull request URL.
+  output: A summary of the review.
+  systemPrompt: |
+    You review pull requests. Check the tests first.
+  modelConfigRef:
+    name: sonnet
+  maxIterations: 40
+  approvalDefault: never
+  tools:
+    - toolRef: { kind: Tool, name: web-fetch }
+    - toolRef: { kind: MCPServer, name: github }
+      tools: [get_pull_request, create_review]
+      requireApproval: [create_review]
+  skills:
+    - skillRef: { name: code-review }
+  subAgents:
+    - agentRef: { name: test-runner }
+      description: Runs the test suite and reports failures.

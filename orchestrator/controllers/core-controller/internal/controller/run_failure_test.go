@@ -30,8 +30,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-
-	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
 )
 
 func failedJob(conds ...batchv1.JobCondition) *batchv1.Job {
@@ -139,7 +137,7 @@ func TestFailedRunMessage(t *testing.T) {
 		other.Status.ContainerStatuses[0].Name = "elsewhere"
 		reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(oomPod("run-1"), other).Build()
 
-		got, err := failedRunMessage(ctx, reader, failedJob(backoffExceeded), toolv1alpha1.ToolRunPhaseRunning, "")
+		got, err := failedRunMessage(ctx, reader, failedJob(backoffExceeded), false, "")
 		want := `Job failed: container "run" was OOMKilled (exit code 137, memory limit 4Gi)`
 		if err != nil || got != want {
 			t.Errorf("got %q, want %q", got, want)
@@ -150,14 +148,14 @@ func TestFailedRunMessage(t *testing.T) {
 		// The pod is gone (TTL) by now; re-deriving would downgrade the message.
 		reader := fake.NewClientBuilder().WithScheme(scheme).Build()
 		recorded := `Job failed: container "run" was OOMKilled (exit code 137, memory limit 4Gi)`
-		got, err := failedRunMessage(ctx, reader, failedJob(backoffExceeded), toolv1alpha1.ToolRunPhaseFailed, recorded)
+		got, err := failedRunMessage(ctx, reader, failedJob(backoffExceeded), true, recorded)
 		if err != nil || got != recorded {
 			t.Errorf("got %q, want the previously recorded %q", got, recorded)
 		}
 	})
 
 	t.Run("falls back to the generic message with no reader and no Job condition", func(t *testing.T) {
-		if got, err := failedRunMessage(ctx, nil, failedJob(), toolv1alpha1.ToolRunPhaseRunning, ""); err != nil || got != genericJobFailedMessage {
+		if got, err := failedRunMessage(ctx, nil, failedJob(), false, ""); err != nil || got != genericJobFailedMessage {
 			t.Errorf("got %q, %v; want %q", got, err, genericJobFailedMessage)
 		}
 	})
@@ -177,14 +175,14 @@ func TestFailedRunMessage(t *testing.T) {
 	}
 
 	t.Run("retries a pod List error shortly after the Job failed instead of recording the generic message", func(t *testing.T) {
-		got, err := failedRunMessage(ctx, failingReader, failedJob(failedAgo(5*time.Second)), toolv1alpha1.ToolRunPhaseRunning, "")
+		got, err := failedRunMessage(ctx, failingReader, failedJob(failedAgo(5*time.Second)), false, "")
 		if err == nil {
 			t.Fatalf("got message %q and no error; want an error so the reconcile requeues while the pod still exists", got)
 		}
 	})
 
 	t.Run("stops retrying past the window and falls back to the Job condition", func(t *testing.T) {
-		got, err := failedRunMessage(ctx, failingReader, failedJob(failedAgo(podListRetryWindow+time.Second)), toolv1alpha1.ToolRunPhaseRunning, "")
+		got, err := failedRunMessage(ctx, failingReader, failedJob(failedAgo(podListRetryWindow+time.Second)), false, "")
 		want := "Job failed: BackoffLimitExceeded: Job has reached the specified backoff limit"
 		if err != nil || got != want {
 			t.Errorf("got %q, %v; want %q", got, err, want)
@@ -192,7 +190,7 @@ func TestFailedRunMessage(t *testing.T) {
 	})
 
 	t.Run("does not hold the run back when the Job carries no failure time", func(t *testing.T) {
-		got, err := failedRunMessage(ctx, failingReader, failedJob(), toolv1alpha1.ToolRunPhaseRunning, "")
+		got, err := failedRunMessage(ctx, failingReader, failedJob(), false, "")
 		if err != nil || got != genericJobFailedMessage {
 			t.Errorf("got %q, %v; want %q", got, err, genericJobFailedMessage)
 		}

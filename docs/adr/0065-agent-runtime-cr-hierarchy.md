@@ -58,8 +58,8 @@ at admission.
 | **AgentTemplate** | the shared catalog block, `systemPrompt` or `systemPromptFrom`, `modelConfigRef`, `outputSchema`, `maxIterations`, `tools[]`, `skills[]`, `subAgents[]`. Portable across runtimes. |
 | **Agent** | `runtimeRef`, `template` (exactly one of `inline`, `ref`), access (allowedRoles, allowedPrincipals, tier), identity, `egressPolicyRefs`. Nothing else. |
 | **Tool** | `kind`: `job` or `local` (absorbs LocalTool). Shares the catalog block with AgentTemplate and the workload block with AgentRuntime. |
-| **MCPServer** | transport, url, auth, `allowedNamespaces`; `spec.tools[]` per-tool policy (remote name, allowedRoles, allowedPrincipals, tier, approval; unlisted tools inherit the server's); `status.discoveredTools`. MCPTool is removed. |
-| **Skill** | one concept: markdown inline or from a ConfigMap or OCI artifact, plus `toolRefs`. The ConfigMap `Agent.skills[]` variant is removed. |
+| **MCPServer** | transport, url, auth, `allowedNamespaces`; `spec.tools[]` per-tool policy and default-deny allowlist (remote name, allowedRoles, allowedPrincipals, tier, approval; unlisted tools are not exposed unless `exposeUnlistedTools` opts in, and then inherit the server's); `status.discoveredTools`. MCPTool is removed. |
+| **Skill** | one concept: markdown inline or from a ConfigMap or OCI artifact, plus typed `tools[]` and `subAgents[]` bindings. The ConfigMap `Agent.skills[]` variant is removed. |
 | **EgressPolicy** | `destinations[]{origin, auth{header, prefix, secretKeyRef \| identityProvider}}`. |
 | **AgentRevision** | written by the controller: the compiled, immutable config for one Agent generation. |
 
@@ -73,11 +73,17 @@ tools:
     requireApproval: [query_traces]     # per tool
 ```
 
-Unions are `ExactlyOneOf` with CEL. A binding is rejected at admission when
-the runtime type can't honour it (for example a feature only `builtin`
-supports) or when it names an MCP tool outside the server's policy.
-Cross-namespace references to ModelConfig, MCPServer and Tool need the
-target's `allowedNamespaces` to list the referrer.
+Shape rules run at admission as CEL: unions (`ExactlyOneOf`), formats, and
+immutability of an AgentRevision and of an AgentRun's `revisionRef`. Rules
+that depend on other objects run in the controller and show as conditions,
+since admission can't see a referenced object's current state: a binding the
+runtime type can't honour (for example a feature only `builtin` supports)
+sets the Agent's `Compatible=False`, and a ref that is missing, not allowed
+or names an MCP tool outside the server's policy sets `ResolvedRefs=False`.
+Either way no revision is compiled, and an AgentRun naming a revision that
+isn't Ready is not started. Cross-namespace references to ModelConfig,
+MCPServer, Tool and Skill need the target's `allowedNamespaces` to list the
+referrer.
 
 Unchanged in spirit, reworked for the new types: AgentRun (own phase and
 callback types), ToolRun, EventSource, EventTrigger, Connection, Corpus,
@@ -166,8 +172,9 @@ shows on the runtime, not only on each Agent.
 
 1. Contract v2: `config` message, versioned schema, MCP shim in
    `@aktis/agent-runtime`, conformance suite.
-2. v1alpha2 CRDs, revision compiler, statuses, admission (CEL + webhook);
-   the engine reads revisions and picks the workflow from the runtime type.
+2. v1alpha2 CRDs, revision compiler, statuses, CEL admission plus
+   controller conditions for cross-object rules (no webhook); the engine
+   reads revisions and picks the workflow from the runtime type.
 3. `framework/swe`, the generic `claudeCode` and `opencode` images, the SWE
    AgentTemplate.
 4. Egress proxy, EgressPolicy, per-run NetworkPolicy, credential injection.

@@ -17,7 +17,7 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Tool is the Schema for the tools API
+        description: Tool is the unserved v1alpha1 placeholder; see the package comment.
         properties:
           apiVersion:
             description: |-
@@ -37,221 +37,468 @@ spec:
           metadata:
             type: object
           spec:
-            description: spec defines the desired state of Tool
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+        required:
+        - metadata
+        type: object
+    served: false
+    storage: false
+  - additionalPrinterColumns:
+    - jsonPath: .spec.kind
+      name: Kind
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        description: Tool is a callable capability (docs/adr/0010, 0065).
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              ToolSpec is a callable capability: a container Job or packaged local code
+              (docs/adr/0010, 0014, 0065).
+
+              v1alpha1's agentRef (a Tool wrapping an Agent) is gone: bind the Agent as
+              a sub-agent (AgentTemplate.subAgents, Skill.subAgents) instead.
             properties:
-              agentRef:
+              access:
+                description: access gates who may retrieve and call the tool.
+                properties:
+                  allowedPrincipals:
+                    description: |-
+                      allowedPrincipals privately scopes the thing to named callers on top
+                      of allowedRoles (ADR 0060). Empty means public: allowedRoles alone
+                      decides. A principal is a caller subject as the orchestrator resolves
+                      it (e.g. "openwebui:<user-id>").
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  allowedRoles:
+                    description: |-
+                      allowedRoles gates retrieval and calls (fail-closed): the caller needs
+                      at least one of these roles.
+                    items:
+                      type: string
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  tier:
+                    description: |-
+                      tier is an operator-defined cost/trust class (e.g. "standard",
+                      "privileged").
+                    type: string
+                required:
+                - allowedRoles
+                type: object
+              allowedNamespaces:
                 description: |-
-                  agentRef names an Agent CR (same namespace) this Tool wraps — the
-                  orchestrator dispatches calls to this Tool as an AgentRun against that
-                  Agent instead of launching a container Job. Mutually exclusive with
-                  image/serviceAccountName (see the CEL rule on ToolSpec).
-                type: string
-              allowedPrincipals:
-                description: |-
-                  allowedPrincipals privately scopes this Tool to specific people, on
-                  top of allowedRoles (ADR 0060). Empty or unset means public: allowedRoles
-                  alone decides. Non-empty means a caller must ALSO be one of these
-                  principals, so it can only narrow what allowedRoles admits, never widen
-                  it. A principal is a caller subject as the orchestrator resolves it (for
-                  example "openwebui:<user-id>"); it matches a per-user caller's own
-                  subject, or the subject a verified webhook sender's account is linked
-                  under.
+                  allowedNamespaces lists the namespaces whose Agents, AgentTemplates and
+                  Skills may bind this tool. Its own namespace always may; "*" is every
+                  namespace.
                 items:
                   type: string
                 type: array
-              allowedRoles:
-                description: |-
-                  allowedRoles gates RAG retrieval (RBAC filter) — caller must have at least
-                  one of these roles for this Tool to be considered a candidate.
-                items:
-                  type: string
-                minItems: 1
-                type: array
+                x-kubernetes-list-type: set
               approval:
                 description: |-
-                  approval sets whether a human must approve each call to this Tool before it
-                  executes (ADR 0003). "never" (and the empty default) runs silently;
-                  "always" pauses the turn and asks the user to approve or deny; "auto"
-                  consults an optional evaluator and escalates to a human when unsure (until
-                  an evaluator is configured it behaves as "always"). Empty means "never", so
-                  existing Tools keep running without approval.
+                  approval is whether each call needs a human's approval. Empty means
+                  the binding agent's approvalDefault, else "never".
                 enum:
                 - never
                 - always
                 - auto
                 type: string
-              args:
-                description: args are static extra container args appended after the
-                  caller-supplied input.
-                items:
-                  type: string
-                type: array
-              defaultIdentity:
-                description: |-
-                  defaultIdentity is whose credential a call to this Tool presents on its
-                  resource providers (docs/adr/0049 step 5):
-                    - delegated (the default): the caller's own linked credential.
-                    - agent: each resource provider's IdentityProvider.spec.agentCredential.
-                      The caller needs no linked account, so any role-permitted caller
-                      acts with the operator's credential: keep allowedRoles tight. Every
-                      call writes a "tool-authorization" audit record naming the caller.
-                  Runtime providers (the model credential: "claude", "claude-remote") are
-                  always the caller's.
-                enum:
-                - agent
-                - delegated
-                type: string
               description:
-                description: description is fed to the orchestrator's embedder for
-                  RAG tool retrieval.
+                description: |-
+                  description is fed to the orchestrator's embedder for retrieval and is
+                  the tool description a model sees.
                 minLength: 1
                 type: string
-              env:
-                description: env are static, non-secret environment variables for
-                  the Job container.
-                items:
-                  description: |-
-                    EnvVar is a plain name/value pair injected into the tool's Job container.
-                    Values that must come from Secrets belong on `secretEnv` below (or the
-                    ToolRun's callback secretRef) — never a literal here.
-                  properties:
-                    name:
-                      description: name of the environment variable.
-                      type: string
-                    value:
-                      description: value of the environment variable.
-                      type: string
-                  required:
-                  - name
-                  - value
-                  type: object
-                type: array
-              identityProviders:
-                description: |-
-                  identityProviders declares which external identity providers (e.g.
-                  "github") must be linked for the calling user before this Tool can be
-                  launched (ADR 0022/0027). Only meaningful for a container Tool
-                  (image/serviceAccountName) -- an agent-backed Tool (agentRef) carries
-                  this instead on the wrapped Agent CR. This controller does not consume
-                  the field itself -- it is read by the agent-orchestrator when deciding
-                  whether/how to launch a ToolRun for a given user (resolving and
-                  injecting a per-user token via ToolRunSpec.SecretEnv) -- but it belongs
-                  on the CRD as the source of truth an operator deploys alongside the
-                  rest of the Tool catalog entry.
-                items:
-                  type: string
-                type: array
-              image:
-                description: |-
-                  image is the fully-qualified container image the ToolRun controller launches as a Job.
-                  Required unless agentRef is set.
-                type: string
-              input:
-                description: input describes the expected argv[2]/stdin contract for
-                  the tool's container.
-                type: string
-              output:
-                description: output describes the tool's result envelope shape.
-                type: string
-              resources:
-                description: resources are the Job container's compute resource requirements.
+              identity:
+                description: identity is whose credential a call presents.
                 properties:
-                  limits:
-                    additionalProperties:
+                  defaultIdentity:
+                    description: |-
+                      defaultIdentity: "delegated" (the default) presents the caller's own
+                      credential; "agent" presents each provider's agentCredential, so any
+                      role-permitted caller acts with the operator's credential (keep
+                      allowedRoles tight). Runtime providers (the model credential) are
+                      always the caller's.
+                    enum:
+                    - agent
+                    - delegated
+                    type: string
+                  identityProviders:
+                    description: |-
+                      identityProviders names IdentityProvider CRs whose credential a call
+                      presents. With "delegated" the caller must have linked each; a missing
+                      or expired link fails the call closed.
+                    items:
                       type: string
-                    type: object
-                  requests:
-                    additionalProperties:
-                      type: string
-                    type: object
+                    type: array
+                    x-kubernetes-list-type: set
                 type: object
-              secretEnv:
+              input:
                 description: |-
-                  secretEnv are environment variables for the Job container sourced from
-                  Secret keys in the same namespace (e.g. OPENAI_API_KEY, GITHUB_TOKEN) —
-                  never literal values, only name+key references.
-                items:
-                  description: |-
-                    SecretEnvVar names a Job container environment variable whose value comes
-                    from a Secret key in the SAME namespace as the Tool/ToolRun, resolved via
-                    corev1.EnvVarSource.SecretKeyRef at Job-build time. Only the reference
-                    (secret name + key) lives in the Tool spec — never the secret value
-                    itself, same discipline as ToolRunCallback.SecretRef for the callback
-                    HMAC secret. Needed because ordinary tool containers (e.g. recipe-scraper's
-                    OPENAI_API_KEY, recipe-publisher's GITHUB_TOKEN) require real secrets that
-                    `env` (non-secret, catalog metadata) cannot carry.
-                  properties:
-                    name:
-                      description: name of the environment variable to set in the
-                        tool's Job container.
+                  input describes, in plain language, what a caller passes (a goal, an
+                  argv/stdin contract, ...).
+                type: string
+              inputSchema:
+                description: |-
+                  inputSchema is a JSON Schema for the tool's input. Without one, the
+                  input is a single string described by `input`.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              job:
+                description: job is the container, for kind job.
+                properties:
+                  args:
+                    description: args are the container args. A ToolRun's own args
+                      replace them.
+                    items:
                       type: string
-                    secretRef:
-                      description: secretRef selects the Secret key providing the
-                        value.
+                    type: array
+                  command:
+                    description: command overrides the image's entrypoint.
+                    items:
+                      type: string
+                    type: array
+                  env:
+                    description: env are static, non-secret environment variables.
+                    items:
+                      description: |-
+                        EnvVar is a plain name/value pair for a container. Secrets belong in
+                        secretEnv, never here.
                       properties:
-                        key:
-                          description: key within the Secret's data.
-                          type: string
                         name:
-                          description: name of the Secret.
+                          minLength: 1
+                          type: string
+                        value:
                           type: string
                       required:
-                      - key
+                      - name
+                      - value
+                      type: object
+                    type: array
+                  image:
+                    description: |-
+                      image to run. Pin it by digest (`repo@sha256:...`) where you can; a
+                      tag is accepted and reported as a warning in the owner's status.
+                    minLength: 1
+                    type: string
+                  initContainers:
+                    description: initContainers run before the main container, sharing
+                      its /tmp.
+                    items:
+                      description: |-
+                        InitContainer is a narrow init container run before the main "run"
+                        container. It shares the pod's /tmp emptyDir and gets the run's merged
+                        secretEnv under its own.
+                      properties:
+                        args:
+                          items:
+                            type: string
+                          type: array
+                        command:
+                          items:
+                            type: string
+                          type: array
+                        env:
+                          items:
+                            description: |-
+                              EnvVar is a plain name/value pair for a container. Secrets belong in
+                              secretEnv, never here.
+                            properties:
+                              name:
+                                minLength: 1
+                                type: string
+                              value:
+                                type: string
+                            required:
+                            - name
+                            - value
+                            type: object
+                          type: array
+                        image:
+                          minLength: 1
+                          type: string
+                        name:
+                          minLength: 1
+                          type: string
+                        secretEnv:
+                          items:
+                            description: |-
+                              SecretEnvVar is a container environment variable whose value comes from a
+                              Secret key in the same namespace, resolved via secretKeyRef when the Job
+                              is built.
+                            properties:
+                              name:
+                                minLength: 1
+                                type: string
+                              secretRef:
+                                description: |-
+                                  SecretKeySelector references one key of a Secret in the referrer's
+                                  namespace. Only the reference lives in a spec, never the value.
+                                properties:
+                                  key:
+                                    description: key within the Secret's data.
+                                    minLength: 1
+                                    type: string
+                                  name:
+                                    description: name of the Secret.
+                                    minLength: 1
+                                    type: string
+                                required:
+                                - key
+                                - name
+                                type: object
+                            required:
+                            - name
+                            - secretRef
+                            type: object
+                          type: array
+                      required:
+                      - image
                       - name
                       type: object
-                  required:
-                  - name
-                  - secretRef
-                  type: object
-                type: array
-              serviceAccountName:
-                description: |-
-                  serviceAccountName the Job pod runs as. Must already exist in-cluster —
-                  this CRD/controller does not create tool ServiceAccounts. Required
-                  unless agentRef is set.
+                    type: array
+                  resources:
+                    description: resources are the container's requests and limits.
+                    properties:
+                      limits:
+                        additionalProperties:
+                          type: string
+                        type: object
+                      requests:
+                        additionalProperties:
+                          type: string
+                        type: object
+                    type: object
+                  secretEnv:
+                    description: |-
+                      secretEnv are environment variables from Secret keys in the run's
+                      namespace. For values the process must hold itself; model and GitHub
+                      credentials move to the egress proxy (ADR 0065 §5).
+                    items:
+                      description: |-
+                        SecretEnvVar is a container environment variable whose value comes from a
+                        Secret key in the same namespace, resolved via secretKeyRef when the Job
+                        is built.
+                      properties:
+                        name:
+                          minLength: 1
+                          type: string
+                        secretRef:
+                          description: |-
+                            SecretKeySelector references one key of a Secret in the referrer's
+                            namespace. Only the reference lives in a spec, never the value.
+                          properties:
+                            key:
+                              description: key within the Secret's data.
+                              minLength: 1
+                              type: string
+                            name:
+                              description: name of the Secret.
+                              minLength: 1
+                              type: string
+                          required:
+                          - key
+                          - name
+                          type: object
+                      required:
+                      - name
+                      - secretRef
+                      type: object
+                    type: array
+                  serviceAccountName:
+                    description: |-
+                      serviceAccountName the pod runs as. Must already exist in the run's
+                      namespace; nothing creates it.
+                    minLength: 1
+                    type: string
+                required:
+                - image
+                - serviceAccountName
+                type: object
+              kind:
+                description: 'kind is how the tool runs: job (a ToolRun Job) or local
+                  (a sidecar).'
+                enum:
+                - job
+                - local
                 type: string
-              tier:
-                description: tier is an operator-defined cost/trust classification
-                  (e.g. "standard", "privileged").
+              local:
+                description: local is the package, for kind local.
+                properties:
+                  checksum:
+                    description: |-
+                      checksum is the lowercase hex sha256 of the fetched artifact, verified
+                      before it runs. Required for shell, recommended otherwise.
+                    pattern: ^[a-f0-9]{64}$
+                    type: string
+                  entry:
+                    description: entry is the module, console script or binary, when
+                      not the default.
+                    type: string
+                  env:
+                    description: env are static, non-secret environment variables.
+                    items:
+                      description: |-
+                        EnvVar is a plain name/value pair for a container. Secrets belong in
+                        secretEnv, never here.
+                      properties:
+                        name:
+                          minLength: 1
+                          type: string
+                        value:
+                          type: string
+                      required:
+                      - name
+                      - value
+                      type: object
+                    type: array
+                  network:
+                    description: |-
+                      network opts in to egress; otherwise the sidecar unshares the network
+                      namespace.
+                    type: boolean
+                  package:
+                    description: |-
+                      package is the registry coordinate: an npm package (node), a PyPI
+                      distribution (python), or a Go module path with the command (go).
+                    type: string
+                  resources:
+                    description: resources are per-execution bounds, mapped to rlimits.
+                    properties:
+                      limits:
+                        additionalProperties:
+                          type: string
+                        type: object
+                      requests:
+                        additionalProperties:
+                          type: string
+                        type: object
+                    type: object
+                  runtime:
+                    description: runtime selects the executor sidecar.
+                    enum:
+                    - node
+                    - python
+                    - go
+                    - shell
+                    type: string
+                  secretEnv:
+                    description: |-
+                      secretEnv are resolved by the orchestrator (the sidecars hold no
+                      Kubernetes identity) and passed over the pod-local socket.
+                    items:
+                      description: |-
+                        SecretEnvVar is a container environment variable whose value comes from a
+                        Secret key in the same namespace, resolved via secretKeyRef when the Job
+                        is built.
+                      properties:
+                        name:
+                          minLength: 1
+                          type: string
+                        secretRef:
+                          description: |-
+                            SecretKeySelector references one key of a Secret in the referrer's
+                            namespace. Only the reference lives in a spec, never the value.
+                          properties:
+                            key:
+                              description: key within the Secret's data.
+                              minLength: 1
+                              type: string
+                            name:
+                              description: name of the Secret.
+                              minLength: 1
+                              type: string
+                          required:
+                          - key
+                          - name
+                          type: object
+                      required:
+                      - name
+                      - secretRef
+                      type: object
+                    type: array
+                  sourceURL:
+                    description: sourceURL is the pinned https:// script location
+                      (shell only).
+                    pattern: ^https://
+                    type: string
+                  version:
+                    description: |-
+                      version is the EXACT version (no ranges or tags); the sidecar rejects
+                      anything else.
+                    type: string
+                required:
+                - runtime
+                type: object
+                x-kubernetes-validations:
+                - message: shell needs sourceURL and checksum; node, python and go
+                    need package and version
+                  rule: 'self.runtime == ''shell'' ? (has(self.sourceURL) && has(self.checksum))
+                    : (has(self.package) && has(self.version))'
+              orchestratorPrompt:
+                description: |-
+                  orchestratorPrompt is guidance for the PARENT planner on when and how
+                  to use this (what to pass, how to read replies). It never reaches the
+                  thing's own loop. Trusted, catalog-authored.
+                type: string
+              output:
+                description: output describes, in plain language, what the caller
+                  gets back.
                 type: string
               timeoutSeconds:
                 description: |-
-                  timeoutSeconds is the default bound on the launched Job's
-                  activeDeadlineSeconds, used when a ToolRun does not specify its own
-                  timeoutSeconds. Lets long-running tools (e.g. an agentic coding tool)
-                  raise the 300s default without every caller having to set it. When both
-                  are unset the controller falls back to 300s.
+                  timeoutSeconds bounds one call (a Job's activeDeadlineSeconds, or the
+                  sidecar's kill). A ToolRun's own timeout wins. Default 300 for a job,
+                  30 for a local tool.
                 format: int32
                 minimum: 1
                 type: integer
             required:
-            - allowedRoles
+            - access
             - description
-            - input
-            - output
+            - kind
             type: object
             x-kubernetes-validations:
-            - message: defaultIdentity is set on the wrapped Agent, not on an agent-backed
-                Tool
-              rule: '!has(self.defaultIdentity) || !has(self.agentRef)'
-            - message: exactly one of agentRef or (image and serviceAccountName) must
-                be set
-              rule: (has(self.agentRef) && !has(self.image) && !has(self.serviceAccountName))
-                || (!has(self.agentRef) && has(self.image) && has(self.serviceAccountName))
+            - message: kind job needs job (and no local); kind local needs local (and
+                no job)
+              rule: 'self.kind == ''job'' ? (has(self.job) && !has(self.local)) :
+                (has(self.local) && !has(self.job))'
           status:
-            description: status defines the observed state of Tool
+            description: ToolStatus is the observed state of a Tool.
             properties:
               conditions:
                 description: |-
-                  conditions represent the current state of the Tool resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                  conditions: Ready (a job's ServiceAccount exists; agent identity has
+                  credentials to act with).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -310,8 +557,16 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              observedGeneration:
+                format: int64
+                type: integer
+              warnings:
+                items:
+                  type: string
+                type: array
             type: object
         required:
+        - metadata
         - spec
         type: object
     served: true

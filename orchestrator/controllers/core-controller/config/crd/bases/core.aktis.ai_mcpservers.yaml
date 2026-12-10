@@ -14,6 +14,40 @@ spec:
     singular: mcpserver
   scope: Namespaced
   versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: MCPServer is the unserved v1alpha1 placeholder; see the package
+          comment.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+        required:
+        - metadata
+        type: object
+    served: false
+    storage: false
   - additionalPrinterColumns:
     - jsonPath: .spec.transport
       name: Transport
@@ -21,15 +55,15 @@ spec:
     - jsonPath: .spec.url
       name: URL
       type: string
-    - jsonPath: .status.exposedTools
-      name: Exposed
-      type: integer
-    name: v1alpha1
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    name: v1alpha2
     schema:
       openAPIV3Schema:
         description: |-
-          MCPServer is an authenticated route to one Model Context Protocol server
-          (ADR 0045).
+          MCPServer is an authenticated route to one MCP server and the policy for
+          its tools (ADR 0045, 0065). It replaces MCPTool.
         properties:
           apiVersion:
             description: |-
@@ -50,186 +84,119 @@ spec:
             type: object
           spec:
             description: |-
-              MCPServerSpec is an authenticated route to one Model Context Protocol server
-              (ADR 0045). It is operator-authored and privileged: creating one introduces
-              an externally-controlled call path reachable by agents, so gate CR
-              create/update via k8s RBAC.
-
-              The mcp-broker — the only component that speaks MCP — discovers this server's
-              tools into status.discoveredTools and materializes each EXPOSED one as a
-              derived MCPTool. The agent loop never sees MCP; it calls an ordinary catalog
-              tool whose dispatch happens to proxy through the broker.
+              MCPServerSpec is an authenticated route to one Model Context Protocol
+              server (ADR 0045, 0065). Operator-authored and privileged: it adds an
+              externally controlled call path reachable by agents.
             properties:
-              defaultIdentity:
+              access:
+                description: access is the default for every exposed tool.
+                properties:
+                  allowedPrincipals:
+                    description: |-
+                      allowedPrincipals privately scopes the thing to named callers on top
+                      of allowedRoles (ADR 0060). Empty means public: allowedRoles alone
+                      decides. A principal is a caller subject as the orchestrator resolves
+                      it (e.g. "openwebui:<user-id>").
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  allowedRoles:
+                    description: |-
+                      allowedRoles gates retrieval and calls (fail-closed): the caller needs
+                      at least one of these roles.
+                    items:
+                      type: string
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  tier:
+                    description: |-
+                      tier is an operator-defined cost/trust class (e.g. "standard",
+                      "privileged").
+                    type: string
+                required:
+                - allowedRoles
+                type: object
+              allowedNamespaces:
                 description: |-
-                  defaultIdentity is whose credential a call to this server's tools presents on its
-                  resource providers (docs/adr/0049 step 5):
-                    - delegated (the default): the caller's own linked credential.
-                    - agent: each resource provider's IdentityProvider.spec.agentCredential.
-                      The caller needs no linked account, so any role-permitted caller
-                      acts with the operator's credential: keep allowedRoles tight. Every
-                      call writes a "tool-authorization" audit record naming the caller.
-                  Runtime providers (the model credential: "claude", "claude-remote") are
-                  always the caller's.
-                enum:
-                - agent
-                - delegated
-                type: string
-              displayName:
-                description: displayName names the server for operators (e.g. "GitHub
-                  MCP").
-                type: string
-              exposure:
-                description: |-
-                  exposure is the default-deny map of which advertised tools become callable
-                  MCPTools, and with which roles. Empty exposes nothing, however many tools
-                  the server advertises. See MCPToolExposure.
-                items:
-                  description: |-
-                    MCPToolExposure maps ONE remote tool a Model Context Protocol server
-                    advertises onto the catalog, with the roles an operator assigns it (ADR 0045
-                    §4).
-
-                    Exposure is default-DENY: a remote tool becomes a callable MCPTool only
-                    because an operator wrote an entry for it here. What the server advertises
-                    about the tool (its name, description, schema) never grants it visibility or
-                    a role — those are the operator's to set, which is what keeps the
-                    materialized record trustworthy once it reaches the fail-closed retrieval
-                    filter (ADR 0004). A server that adds a tool tomorrow surfaces in
-                    status.discoveredTools and nowhere else until an entry here names it.
-                  properties:
-                    allowedPrincipals:
-                      description: |-
-                        allowedPrincipals privately scopes this exposed tool to specific people, on
-                        top of allowedRoles (ADR 0060). Empty or unset means public: allowedRoles
-                        alone decides. Non-empty means a caller must ALSO be one of these
-                        principals, so it can only narrow what allowedRoles admits, never widen
-                        it. A principal is a caller subject as the orchestrator resolves it (for
-                        example "openwebui:<user-id>"); it matches a per-user caller's own
-                        subject, or the subject a verified webhook sender's account is linked
-                        under. Copied onto the materialized MCPTool.
-                      items:
-                        type: string
-                      type: array
-                    allowedRoles:
-                      description: |-
-                        allowedRoles are the roles the materialized MCPTool carries — the RBAC
-                        retrieval filter (ADR 0004, fail-closed). Assigned by the operator, never
-                        derived from the server.
-                      items:
-                        type: string
-                      minItems: 1
-                      type: array
-                    approval:
-                      description: |-
-                        approval is the tool-approval policy (ADR 0003) carried onto the
-                        materialized MCPTool. "never" (and the empty default) runs silently;
-                        "always" requires human approval; "auto" consults an optional evaluator.
-                      enum:
-                      - never
-                      - always
-                      - auto
-                      type: string
-                    expose:
-                      default: true
-                      description: |-
-                        expose materializes this tool when true. It defaults true, so listing a
-                        tool exposes it; set false to keep the entry (and its role assignment) on
-                        record while temporarily withdrawing the tool from the catalog.
-
-                        A pointer, deliberately: this is the field that enforces default-deny, and
-                        false is its meaningful value. A plain bool with omitempty would drop an
-                        explicit `false` set through the generated typed client, and the apiserver
-                        would then re-apply default=true — exposing a tool the operator withdrew. A
-                        *bool keeps "unset" (→ default true) distinct from "explicitly false".
-                      type: boolean
-                    hidden:
-                      description: |-
-                        hidden materializes the tool as referenceable-by-id but never returned by
-                        semantic retrieval (ADR 0008) — for a tool a Skill scopes rather than one
-                        agents discover openly.
-                      type: boolean
-                    remoteToolName:
-                      description: |-
-                        remoteToolName is the tool's name as the server reports it in tools/list.
-                        It is matched against status.discoveredTools; an entry naming a tool the
-                        server does not (yet) advertise materializes nothing.
-                      minLength: 1
-                      type: string
-                    tier:
-                      description: |-
-                        tier is an operator-defined cost/trust classification carried onto the
-                        materialized MCPTool (e.g. "standard", "privileged").
-                      type: string
-                    toolID:
-                      description: |-
-                        toolID overrides the catalog id of the materialized MCPTool. Defaults to a
-                        deterministic id derived from the server and remote tool name; set it to
-                        avoid a collision or to give the tool a stable, friendlier id.
-
-                        It becomes the MCPTool's metadata.name verbatim, so it must be a valid
-                        Kubernetes object name (a DNS-1123 subdomain) — the broker uses it as-is
-                        rather than sanitizing, because a silent rename would break the id a Skill
-                        references in toolRefs. Validated here so the apiserver rejects a bad value
-                        (e.g. underscores or capitals) at write time instead of the broker failing
-                        to materialize the tool with only a log line.
-                      maxLength: 253
-                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                      type: string
-                  required:
-                  - allowedRoles
-                  - remoteToolName
-                  type: object
-                type: array
-                x-kubernetes-list-map-keys:
-                - remoteToolName
-                x-kubernetes-list-type: map
-              identityProviders:
-                description: |-
-                  identityProviders names the IdentityProvider CRs whose per-user delegated
-                  credential the broker presents on tools/call (ADR 0032's mechanism).
-
-                  This is the INVOCATION credential, resolved per call so a proxied tool
-                  runs as the user who asked, never as a shared subject. If resolution fails
-                  or the token has expired the call fails closed — it never falls back to
-                  the discovery credential (ADR 0045 §5). Empty means the server needs no
-                  per-user identity to call its tools.
+                  allowedNamespaces lists the namespaces whose Agents, AgentTemplates and
+                  Skills may bind this server. Its own namespace always may; "*" is every
+                  namespace.
                 items:
                   type: string
                 type: array
+                x-kubernetes-list-type: set
+              approval:
+                description: |-
+                  approval is the default approval for every tool. Empty means the
+                  binding agent's approvalDefault, else "never".
+                enum:
+                - never
+                - always
+                - auto
+                type: string
+              displayName:
+                description: displayName names the server for operators.
+                type: string
+              exposeUnlistedTools:
+                description: |-
+                  exposeUnlistedTools opts in to exposing every discovered tool not in
+                  tools, with the server's access and approval. Default false: only
+                  listed tools are exposed.
+                type: boolean
+              identity:
+                description: |-
+                  identity is the INVOCATION credential, resolved per call; it fails
+                  closed and never falls back to the discovery credential.
+                properties:
+                  defaultIdentity:
+                    description: |-
+                      defaultIdentity: "delegated" (the default) presents the caller's own
+                      credential; "agent" presents each provider's agentCredential, so any
+                      role-permitted caller acts with the operator's credential (keep
+                      allowedRoles tight). Runtime providers (the model credential) are
+                      always the caller's.
+                    enum:
+                    - agent
+                    - delegated
+                    type: string
+                  identityProviders:
+                    description: |-
+                      identityProviders names IdentityProvider CRs whose credential a call
+                      presents. With "delegated" the caller must have linked each; a missing
+                      or expired link fails the call closed.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
               secretEnv:
                 description: |-
-                  secretEnv are environment variables sourced from Secret keys in the same
-                  namespace (never literal values), resolved by the mcp-broker.
-
-                  This is the DISCOVERY credential — a shared service identity the broker
-                  uses for tools/list. It is deliberately separate from invocation, which
-                  runs as the calling user (see identityProviders). A server that needs no
-                  credential to list its tools leaves this empty.
+                  secretEnv is the DISCOVERY credential (a shared service identity used
+                  for tools/list), from Secret keys in the server's namespace. Never
+                  used for a call.
                 items:
                   description: |-
-                    SecretEnvVar names a Job container environment variable whose value comes
-                    from a Secret key in the SAME namespace as the Tool/ToolRun, resolved via
-                    corev1.EnvVarSource.SecretKeyRef at Job-build time. Only the reference
-                    (secret name + key) lives in the Tool spec — never the secret value
-                    itself, same discipline as ToolRunCallback.SecretRef for the callback
-                    HMAC secret. Needed because ordinary tool containers (e.g. recipe-scraper's
-                    OPENAI_API_KEY, recipe-publisher's GITHUB_TOKEN) require real secrets that
-                    `env` (non-secret, catalog metadata) cannot carry.
+                    SecretEnvVar is a container environment variable whose value comes from a
+                    Secret key in the same namespace, resolved via secretKeyRef when the Job
+                    is built.
                   properties:
                     name:
-                      description: name of the environment variable to set in the
-                        tool's Job container.
+                      minLength: 1
                       type: string
                     secretRef:
-                      description: secretRef selects the Secret key providing the
-                        value.
+                      description: |-
+                        SecretKeySelector references one key of a Secret in the referrer's
+                        namespace. Only the reference lives in a spec, never the value.
                       properties:
                         key:
                           description: key within the Secret's data.
+                          minLength: 1
                           type: string
                         name:
                           description: name of the Secret.
+                          minLength: 1
                           type: string
                       required:
                       - key
@@ -240,42 +207,109 @@ spec:
                   - secretRef
                   type: object
                 type: array
+              tools:
+                description: |-
+                  tools is the allowlist of exposed tools, keyed by the remote name,
+                  each with optional overrides. Default-deny: a discovered tool not
+                  listed here is not exposed and cannot be bound, unless
+                  exposeUnlistedTools is set.
+                items:
+                  description: |-
+                    MCPToolPolicy exposes one remote tool, optionally overriding the server's
+                    access and approval for it. Exposure is default-deny: a tool without an
+                    entry is not exposed unless the server sets exposeUnlistedTools.
+                  properties:
+                    access:
+                      description: access replaces the server's access for this tool.
+                      properties:
+                        allowedPrincipals:
+                          description: |-
+                            allowedPrincipals privately scopes the thing to named callers on top
+                            of allowedRoles (ADR 0060). Empty means public: allowedRoles alone
+                            decides. A principal is a caller subject as the orchestrator resolves
+                            it (e.g. "openwebui:<user-id>").
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
+                        allowedRoles:
+                          description: |-
+                            allowedRoles gates retrieval and calls (fail-closed): the caller needs
+                            at least one of these roles.
+                          items:
+                            type: string
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        tier:
+                          description: |-
+                            tier is an operator-defined cost/trust class (e.g. "standard",
+                            "privileged").
+                          type: string
+                      required:
+                      - allowedRoles
+                      type: object
+                    approval:
+                      description: approval replaces the server's approval for this
+                        tool.
+                      enum:
+                      - never
+                      - always
+                      - auto
+                      type: string
+                    disabled:
+                      description: |-
+                        disabled withdraws the tool: nothing can bind or call it. Keeps its
+                        policy on record, and also withdraws a tool exposeUnlistedTools would
+                        otherwise expose.
+                      type: boolean
+                    hidden:
+                      description: |-
+                        hidden keeps the tool out of semantic retrieval (ADR 0008): callable
+                        when bound, never offered openly.
+                      type: boolean
+                    name:
+                      description: name is the tool's name as the server reports it
+                        in tools/list.
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 512
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               transport:
                 description: |-
-                  transport selects how the broker reaches the server.
-
-                  Only streamable-http is supported today: it is stateless per call, which
-                  lets invocation carry the CALLER's delegated token on each tools/call
-                  without a shared session (ADR 0045 §5). stdio and session-bound sse are
-                  deferred to a second auth mode; adding them is an enum widening here, not
-                  a new CRD.
+                  transport: only streamable-http (stateless per call, so each call can
+                  carry the caller's token).
                 enum:
                 - streamable-http
                 type: string
               url:
                 description: |-
-                  url is the server's endpoint. API calls go here; it is the broker's address
-                  for the server, not a human-facing one.
-
-                  https:// for an external server, so the delegated token is encrypted in
-                  transit; http:// is permitted for a cluster-internal MCP server (a
-                  Service), where the token stays on the cluster network. A scheme is
-                  required either way.
+                  url is the server's endpoint: https:// for an external server, http://
+                  allowed for an in-cluster Service.
                 minLength: 1
                 pattern: ^https?://
                 type: string
             required:
+            - access
             - transport
             - url
             type: object
           status:
-            description: MCPServerStatus defines the observed state of MCPServer.
+            description: |-
+              MCPServerStatus is the observed state of an MCPServer. Two writers share
+              it: the core-controller sets Accepted (spec validity); the mcp-broker
+              sets discoveredTools and Ready/Degraded (discovery).
             properties:
               conditions:
                 description: |-
-                  conditions follow the usual Ready/Degraded convention. Ready reports a
-                  successful discovery; Degraded reports a server the broker could not reach
-                  or list.
+                  conditions: Accepted (core-controller), Ready and Degraded
+                  (mcp-broker).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -336,30 +370,20 @@ spec:
                 x-kubernetes-list-type: map
               discoveredTools:
                 description: |-
-                  discoveredTools is the full inventory from the last successful tools/list.
-                  It only surfaces what the server offers; it grants nothing.
+                  discoveredTools is the inventory from the last successful tools/list,
+                  written by the mcp-broker.
                 items:
                   description: |-
                     MCPDiscoveredTool is one tool the server advertised on the last successful
-                    tools/list. It is a REPORT, not a grant: a tool appearing here is callable
-                    only once an MCPToolExposure entry names it (ADR 0045 §4).
+                    tools/list. A report, not a grant.
                   properties:
                     description:
-                      description: description is the server's own description of
-                        the tool.
                       type: string
-                    exposed:
-                      description: |-
-                        exposed reports whether an MCPToolExposure entry currently materializes
-                        this tool, so `kubectl get` on the server shows at a glance what is live.
-                      type: boolean
                     inputSchema:
-                      description: |-
-                        inputSchema is the tool's JSON Schema as advertised, carried verbatim so an
-                        operator can see what an exposed tool would accept.
-                      type: string
+                      description: inputSchema is the tool's JSON Schema, verbatim.
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
                     name:
-                      description: name is the tool's name as the server reports it.
                       type: string
                   required:
                   - name
@@ -368,12 +392,6 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
-              exposedTools:
-                description: |-
-                  exposedTools is how many MCPTools this server currently materializes — the
-                  count of exposure entries that matched a discovered tool.
-                format: int64
-                type: integer
               observedGeneration:
                 format: int64
                 type: integer
