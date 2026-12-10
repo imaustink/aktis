@@ -1,6 +1,8 @@
 import { runAgent } from "@aktis/agent-runtime";
-import { buildReply, observedCredentialEnv } from "./reply.js";
+import { buildReply, configLine, observedCredentialEnv } from "./reply.js";
 import { isImmediate, readPacing } from "./pacing.js";
+import { parseFetches, parseToolCalls } from "./directives.js";
+import { callToolsViaShim, runFetches } from "./probes.js";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -47,5 +49,15 @@ await runAgent(async (session) => {
     if (pacing.silentForMs > 0) await sleep(pacing.silentForMs);
   }
 
-  return buildReply(session.goal, observed, { readOnly: session.readOnly, params: session.params });
+  // Contract v2 probes (directives.ts): what the run's config carried, a tool
+  // call through the MCP shim, a fetch through the egress proxy. Without a
+  // directive these add only the config line.
+  const turnText = [session.goal, ...Object.values(session.params ?? {})].join("\n");
+  const extra = [
+    configLine(session),
+    ...(await callToolsViaShim(session, parseToolCalls(turnText))),
+    ...(await runFetches(parseFetches(turnText))),
+  ];
+
+  return buildReply(session.goal, observed, { readOnly: session.readOnly, params: session.params }, extra);
 });

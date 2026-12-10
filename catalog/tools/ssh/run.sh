@@ -39,7 +39,7 @@ exec docker run --rm \
   "${ENV_ARGS[@]}" \
   --env "SSH_PRIVATE_KEY=${SSH_PRIVATE_KEY:?SSH_PRIVATE_KEY is required}" \
   --env "SSH_KNOWN_HOSTS=${SSH_KNOWN_HOSTS:?SSH_KNOWN_HOSTS is required}" \
-  --env "RECIPE_TRANSPORT=${RECIPE_TRANSPORT:-stdout}" \
+  --env "AKTIS_TRANSPORT=${AKTIS_TRANSPORT:-stdout}" \
   --cap-drop ALL \
   --security-opt no-new-privileges \
   --read-only \

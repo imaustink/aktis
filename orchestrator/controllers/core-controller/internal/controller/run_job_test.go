@@ -252,11 +252,11 @@ const testCallbackURL = "http://callback.test:8080/callback/wf/run"
 
 var testCallbackSecret = aktisv1alpha2.SecretKeySelector{Name: "callback-secret", Key: "secret"}
 
-// TestBuildRunJobCallbackEnv: the HTTP callback reaches a tool's container as
-// RECIPE_TRANSPORT, RECIPE_CALLBACK_URL and a secretKeyRef
-// RECIPE_CALLBACK_SECRET, and a pod agent's under the runtime contract's
-// bootstrap names AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET and AKTIS_RUN_ID
-// (docs/adr/0064, docs/adr/0065 §3) -- never both.
+// TestBuildRunJobCallbackEnv: the HTTP callback reaches every container as
+// AKTIS_CALLBACK_URL and a secretKeyRef AKTIS_CALLBACK_SECRET; a tool's also
+// gets AKTIS_TRANSPORT, a pod agent's the runtime contract's AKTIS_RUN_ID and
+// AKTIS_REVISION (docs/adr/0064, docs/adr/0065 §3). The retired RECIPE_*
+// names are set on neither.
 func TestBuildRunJobCallbackEnv(t *testing.T) {
 	envOf := func(p runJobParams) map[string]corev1.EnvVar {
 		job, err := buildRunJob(p)
@@ -276,16 +276,16 @@ func TestBuildRunJobCallbackEnv(t *testing.T) {
 
 	t.Run("tool", func(t *testing.T) {
 		env := envOf(runJobParams{jobName: "toolrun-abc", namespace: "default", image: "example/tool:latest", callbackURL: testCallbackURL, callbackSecret: testCallbackSecret})
-		if got := env["RECIPE_TRANSPORT"].Value; got != "callback" {
-			t.Errorf("RECIPE_TRANSPORT = %q, want callback", got)
+		if got := env["AKTIS_TRANSPORT"].Value; got != "callback" {
+			t.Errorf("AKTIS_TRANSPORT = %q, want callback", got)
 		}
-		if got := env["RECIPE_CALLBACK_URL"].Value; got != testCallbackURL {
-			t.Errorf("RECIPE_CALLBACK_URL = %q, want %q", got, testCallbackURL)
+		if got := env["AKTIS_CALLBACK_URL"].Value; got != testCallbackURL {
+			t.Errorf("AKTIS_CALLBACK_URL = %q, want %q", got, testCallbackURL)
 		}
-		if !secretOK(env["RECIPE_CALLBACK_SECRET"]) {
-			t.Errorf("RECIPE_CALLBACK_SECRET = %+v, want secretKeyRef callback-secret/secret", env["RECIPE_CALLBACK_SECRET"])
+		if !secretOK(env["AKTIS_CALLBACK_SECRET"]) {
+			t.Errorf("AKTIS_CALLBACK_SECRET = %+v, want secretKeyRef callback-secret/secret", env["AKTIS_CALLBACK_SECRET"])
 		}
-		for _, name := range []string{"AKTIS_CALLBACK_URL", "AKTIS_CALLBACK_SECRET", "AKTIS_RUN_ID", "AKTIS_REVISION"} {
+		for _, name := range []string{"AKTIS_RUN_ID", "AKTIS_REVISION", "RECIPE_TRANSPORT", "RECIPE_CALLBACK_URL", "RECIPE_CALLBACK_SECRET"} {
 			if _, ok := env[name]; ok {
 				t.Errorf("%s set on a tool", name)
 			}
@@ -307,7 +307,7 @@ func TestBuildRunJobCallbackEnv(t *testing.T) {
 		if got := env["AKTIS_REVISION"].Value; got != "agent-0123456789" {
 			t.Errorf("AKTIS_REVISION = %q, want agent-0123456789", got)
 		}
-		for _, name := range []string{"RECIPE_TRANSPORT", "RECIPE_CALLBACK_URL", "RECIPE_CALLBACK_SECRET"} {
+		for _, name := range []string{"AKTIS_TRANSPORT", "RECIPE_TRANSPORT", "RECIPE_CALLBACK_URL", "RECIPE_CALLBACK_SECRET"} {
 			if _, ok := env[name]; ok {
 				t.Errorf("%s set on an agent", name)
 			}

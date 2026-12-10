@@ -62,12 +62,11 @@ function transport(raw: string | undefined): AppConfig["transport"] {
   }
 }
 
-// NOTE: the messaging-transport env vars below are named RECIPE_* even
-// though this tool has nothing to do with recipes -- that's the actual wire
-// protocol core-controller's Job builder hardcodes for every Tool
-// (orchestrator/controllers/core-controller/internal/controller/run_job.go), a legacy
-// name carried over from the first tools it supported. See
-// catalog/tools/web-search/src/config.ts for the same note.
+// The `AKTIS_*` messaging env vars below are the contract core-controller's
+// Job builder injects into every ToolRun Job (`buildRunJob`,
+// orchestrator/controllers/core-controller/internal/controller/run_job.go;
+// docs/messaging.md). Read them under exactly these names, or result
+// delivery silently falls back to stdout.
 export const config: AppConfig = {
   maxBytes: num(process.env.WEB_FETCH_MAX_BYTES, 10 * 1024 * 1024),
   maxChars: num(process.env.WEB_FETCH_MAX_CHARS, 20_000),
@@ -76,11 +75,11 @@ export const config: AppConfig = {
   userAgent:
     process.env.WEB_FETCH_USER_AGENT ??
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-  transport: transport(process.env.RECIPE_TRANSPORT),
-  jobId: process.env.RECIPE_JOB_ID ?? randomUUID(),
-  eventsPath: process.env.RECIPE_EVENTS_PATH ?? "/tmp/web-fetch-events.ndjson",
-  callbackUrl: process.env.RECIPE_CALLBACK_URL,
-  callbackSecret: process.env.RECIPE_CALLBACK_SECRET,
-  callbackAllowedHosts: list(process.env.RECIPE_CALLBACK_ALLOWED_HOSTS),
-  callbackMaxRetries: num(process.env.RECIPE_CALLBACK_MAX_RETRIES, 3),
+  transport: transport(process.env.AKTIS_TRANSPORT),
+  jobId: process.env.AKTIS_JOB_ID ?? randomUUID(),
+  eventsPath: process.env.AKTIS_EVENTS_PATH ?? "/tmp/web-fetch-events.ndjson",
+  callbackUrl: process.env.AKTIS_CALLBACK_URL,
+  callbackSecret: process.env.AKTIS_CALLBACK_SECRET,
+  callbackAllowedHosts: list(process.env.AKTIS_CALLBACK_ALLOWED_HOSTS),
+  callbackMaxRetries: num(process.env.AKTIS_CALLBACK_MAX_RETRIES, 3),
 };

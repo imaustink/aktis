@@ -54,7 +54,7 @@ func (ix *Indexer) UpsertTool(ctx context.Context, tool ToolDescriptor) error {
 	ix.tools[tool.ID] = tool
 	ix.mu.Unlock()
 
-	// A hidden tool (a hidden MCPTool exposure, ADR 0045 §4) stays referenceable
+	// A hidden tool (a hidden MCPServer policy entry, ADR 0045 §4) stays referenceable
 	// by id but out of retrieval, the same Record.Hidden a knowledge base's
 	// scoped tools get via upsertHidden.
 	rec, err := record(tool.ID, tool.EmbeddingText(), tool.Audience(), tool)

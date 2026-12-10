@@ -89,10 +89,16 @@ describe("core-controller RBAC parity (no cluster)", () => {
     for (const g of ["core/secrets:get", "batch/cronjobs:create", "batch/cronjobs:update", "batch/cronjobs:delete"]) {
       expect(sorted(markers), g).toContain(g);
     }
-    // ...and the chart has nothing BEYOND get on secrets: this ClusterRole is
-    // cluster-wide, so a list/watch slipped in here would let the controller
-    // read every Secret in the cluster.
-    expect(sorted(grantsFromChart()).filter((g) => g.startsWith("core/secrets:"))).toEqual(["core/secrets:get"]);
+    // ...and the chart has nothing BEYOND get, create and update on secrets:
+    // this ClusterRole is cluster-wide, so a list/watch slipped in here would
+    // let the controller read every Secret in the cluster. create/update are
+    // the AgentRun reconciler writing each run's egress proxy credential
+    // Secret (docs/adr/0065 §5); it reads Secrets only by name.
+    expect(sorted(grantsFromChart()).filter((g) => g.startsWith("core/secrets:"))).toEqual([
+      "core/secrets:create",
+      "core/secrets:get",
+      "core/secrets:update",
+    ]);
   });
 
   it("generated role.yaml grants everything the markers declare", () => {

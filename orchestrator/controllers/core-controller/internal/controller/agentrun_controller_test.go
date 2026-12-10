@@ -109,7 +109,7 @@ var _ = Describe("AgentRun Controller", func() {
 		Expect(env["AKTIS_REVISION"].Value).To(Equal(rev.Name))
 		Expect(env["AKTIS_CALLBACK_URL"].Value).To(Equal(testCallbackURL))
 		Expect(env["AKTIS_CALLBACK_SECRET"].ValueFrom.SecretKeyRef.Name).To(Equal(testCallbackSecret.Name))
-		for _, name := range []string{"AGENT_GOAL", "RECIPE_TRANSPORT", "RECIPE_CALLBACK_URL"} {
+		for _, name := range []string{"AGENT_GOAL", "AKTIS_TRANSPORT", "RECIPE_TRANSPORT", "RECIPE_CALLBACK_URL"} {
 			Expect(env).NotTo(HaveKey(name))
 		}
 		Expect(*c.SecurityContext.ReadOnlyRootFilesystem).To(BeTrue())

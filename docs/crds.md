@@ -7,7 +7,7 @@ resource in the group **`core.aktis.ai/v1alpha2`**. They are all
 `orchestrator/controllers/core-controller/api/v1alpha2/*_types.go`), so installing that chart
 registers every kind below. `v1alpha2` replaced `v1alpha1` with no conversion
 ([ADR 0065](adr/0065-agent-runtime-cr-hierarchy.md)); to move a cluster
-across, see [Migrating from v1alpha1](#migrating-from-v1alpha1).
+across, see [Upgrading to v1alpha2](#upgrading-to-v1alpha2).
 
 Two kinds of actor reconcile them:
 
@@ -479,35 +479,68 @@ orchestrator so this is cluster config, watched like the catalog kinds
 
 ---
 
-## Migrating from v1alpha1
+## Upgrading to v1alpha2
 
 `v1alpha2` is a clean break: no conversion webhook, no compatibility fields.
 The CRDs keep `v1alpha1` only as an unserved, non-storage placeholder (any
 fields), because the API server refuses a CRD update that drops a version
 still listed in `status.storedVersions`. Nothing can read or write
-`v1alpha1`.
+`v1alpha1`. The checklist, in order:
 
-1. **Drain runs.** Let running AgentRuns and ToolRuns finish. A `v1alpha1`
+1. **Pin.** Pin both charts (`aktis`, `community-components`) and every image
+   to the release you are leaving, so nothing upgrades halfway while you
+   prepare (an Argo CD `targetRevision`, a Helm `--version`).
+2. **Drain runs.** Stop starting new work (pause EventTriggers, or the
+   factory), and let running AgentRuns and ToolRuns finish. A `v1alpha1`
    AgentRun has no `revisionRef` and can't be relaunched.
-2. **Rewrite your manifests** to `v1alpha2` (table below) and commit them with
-   the chart upgrade, so one sync applies both.
-3. **Upgrade the chart.** Argo CD applies the new CRDs from `crds/`. With plain
-   Helm, which never upgrades CRDs, apply them first:
-   `kubectl apply --server-side -f orchestrator/charts/aktis/charts/core-controller/crds/`.
+3. **Rewrite the catalog** to `v1alpha2` (table below): your own manifests,
+   and your `community-components` values (the SWE agents are now one
+   `AgentTemplate` on the shared `claude-code`/`opencode` AgentRuntimes; see
+   [its README](../orchestrator/charts/community-components/README.md)). A
+   custom Tool image that reads the messaging env must read `AKTIS_TRANSPORT`,
+   `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET` (and the other `AKTIS_*`
+   names in [messaging.md](messaging.md#configuration)): the `RECIPE_*` names
+   are gone, with no fallback. Commit all of it with the chart bump, so one
+   sync applies both.
+4. **Check the egress prerequisites.** Agent pod egress is on by default
+   (`egress.enabled`, [ADR 0065 §5](adr/0065-agent-runtime-cr-hierarchy.md)):
+   - your CNI must enforce NetworkPolicy, or pods are not isolated (the proxy
+     still enforces origins for traffic sent to it);
+   - `egress.networkPolicy.dnsPodLabels` must match your cluster DNS pods
+     (default `k8s-app: kube-dns`; check with
+     `kubectl -n kube-system get pods --show-labels`), or agent pods cannot
+     resolve anything. `null` allows port 53 to any destination;
+   - every origin an agent reaches must come from its revision (model
+     endpoint, MCP servers) or an `EgressPolicy` on its Agent or AgentRuntime;
+   - a private upstream CA goes in `egress.upstreamCA`.
+   Set `egress.enabled: false` to upgrade first and turn egress on later.
+5. **Sync the platform.** Bump the `aktis` chart. Argo CD applies the new
+   CRDs from `crds/`. With plain Helm, which never upgrades CRDs, apply them
+   first: `kubectl apply --server-side -f orchestrator/charts/aktis/charts/core-controller/crds/`.
    From then on every stored object reads as `v1alpha2`; fields the new schema
    doesn't have are dropped on read, so an object you haven't rewritten shows
    up incomplete until your new manifest is applied.
-4. **The `migrate-aktis` hook** (Helm post-upgrade, Argo PostSync) rewrites
-   every `core.aktis.ai` object unchanged, which stores it as `v1alpha2`, then
-   sets each CRD's `status.storedVersions` to `[v1alpha2]`. An object that
-   doesn't validate as `v1alpha2` (one not yet rewritten) is skipped and named
-   in the Job's log, and its CRD keeps `v1alpha1` in `storedVersions`. Fix or
-   delete the object; the next sync finishes the job. The hook is idempotent.
-5. **Removed kinds.** The `localtools` and `mcptools` CRDs are no longer in the
-   chart, but neither Helm nor Argo CD (chart CRDs carry `Prune=false`) deletes
-   them. Once LocalTools are rewritten as `Tool` `kind: local`, delete them by
-   hand; deleting a CRD deletes every object of that kind:
-   `kubectl delete crd localtools.core.aktis.ai mcptools.core.aktis.ai`.
+   With plain Helm, a release whose last manifest names `v1alpha1` (usually
+   `community-components`) fails to upgrade with `resource mapping not found
+   ... core.aktis.ai/v1alpha1`. Run
+   [`scripts/helm-map-v1alpha2.sh <namespace> <release>`](../scripts/helm-map-v1alpha2.sh)
+   for it first (Helm's documented fix for a removed API version: it rewrites
+   only the apiVersion in that release's stored manifest). Argo CD does not
+   need this.
+6. **Let the migration hook finish.** The `migrate-aktis` hook (Helm
+   post-upgrade, Argo PostSync) rewrites every `core.aktis.ai` object
+   unchanged, which stores it as `v1alpha2`, then sets each CRD's
+   `status.storedVersions` to `[v1alpha2]`. An object that doesn't validate as
+   `v1alpha2` (one not yet rewritten) is skipped and named in the Job's log,
+   and its CRD keeps `v1alpha1` in `storedVersions`. Fix or delete the object;
+   the next sync finishes the job. The hook is idempotent. Then check
+   `kubectl get agents`: every Agent should show a `SERVING` revision.
+7. **Delete the removed CRDs by hand.** The `localtools` and `mcptools` CRDs
+   are no longer in the chart, but neither Helm nor Argo CD (chart CRDs carry
+   `Prune=false`) deletes them. Once LocalTools are rewritten as `Tool`
+   `kind: local`, delete them; deleting a CRD deletes every object of that
+   kind: `kubectl delete crd localtools.core.aktis.ai mcptools.core.aktis.ai`.
+8. **Unpin** and resume triggers.
 
 A later release drops the `v1alpha1` placeholder; before upgrading to it,
 check every `core.aktis.ai` CRD has `status.storedVersions: [v1alpha2]`.

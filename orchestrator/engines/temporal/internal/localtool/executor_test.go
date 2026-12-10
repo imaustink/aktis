@@ -133,7 +133,7 @@ func TestExecutorOmitsSessionIDWhenNotGiven(t *testing.T) {
 }
 
 // The engine's real secrets (e.g. its own OPENAI_API_KEY) must never leak
-// into a LocalTool's env — only declared secretEnv entries do.
+// into a local Tool's env — only declared secretEnv entries do.
 func TestExecutorResolvesSecretEnvAndPassesOnlyDeclaredEnv(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "sk-orchestrator-secret")
 	sidecar := startSidecar(t, "node", func(localtool.RunRequest) (int, string, bool) {

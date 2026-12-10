@@ -74,13 +74,37 @@ export function runFlagsLine(run: RunFlags): string {
  * issue body and a comment is not the place to mirror it back in full. The last
  * line is {@link runFlagsLine}.
  */
-export function buildReply(goal: string, observedEnv: string[], run: RunFlags): string {
+export function buildReply(goal: string, observedEnv: string[], run: RunFlags, extra: readonly string[] = []): string {
   const truncated = goal.length > 200 ? `${goal.slice(0, 200)}...` : goal;
   return [
     `${STUB_REPLY_MARKER}: no model was called.`,
     "",
     `goal: ${truncated}`,
     `credential env present: ${observedEnv.join(", ") || "(none)"}`,
+    ...extra,
     runFlagsLine(run),
   ].join("\n");
+}
+
+/** What the run's `config` down-message (contract v2) carried, as far as a spec needs to see it. */
+export interface ConfigSummary {
+  tools: readonly { name: string; requireApproval?: boolean }[];
+  systemPrompt?: string;
+  model?: { model?: string };
+}
+
+/**
+ * The line that proves the `config` down-message reached the runtime before
+ * the goal did (agent-runtime starts the handler only once both arrived, in
+ * that order):
+ *
+ *     config: tools=<name[!]>,... systemPrompt=<first line, <=80 chars>
+ *
+ * Tool names sorted; `!` marks a tool the revision requires approval for.
+ */
+export function configLine(c: ConfigSummary): string {
+  const tools = [...c.tools].map((t) => `${t.name}${t.requireApproval ? "!" : ""}`).sort();
+  const firstLine = (c.systemPrompt ?? "").split("\n").find((l) => l.trim() !== "")?.trim() ?? "";
+  const prompt = firstLine.length > 80 ? `${firstLine.slice(0, 80)}...` : firstLine;
+  return `config: tools=${tools.join(",") || "(none)"} systemPrompt=${prompt || "(none)"}`;
 }

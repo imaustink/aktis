@@ -6,12 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * `vi.resetModules()` + dynamic import.
  */
 const ENV_KEYS = [
-  "RECIPE_TRANSPORT",
-  "RECIPE_JOB_ID",
-  "RECIPE_EVENTS_PATH",
-  "RECIPE_CALLBACK_URL",
-  "RECIPE_CALLBACK_ALLOWED_HOSTS",
-  "RECIPE_CALLBACK_MAX_RETRIES",
+  "AKTIS_TRANSPORT",
+  "AKTIS_JOB_ID",
+  "AKTIS_EVENTS_PATH",
+  "AKTIS_CALLBACK_URL",
+  "AKTIS_CALLBACK_ALLOWED_HOSTS",
+  "AKTIS_CALLBACK_MAX_RETRIES",
   "GITHUB_TOKEN",
   "GH_TOKEN",
   "GH_HOST",
@@ -57,17 +57,17 @@ describe("config", () => {
   });
 
   it("falls back from an unknown transport to stdout", async () => {
-    process.env.RECIPE_TRANSPORT = "carrier-pigeon";
+    process.env.AKTIS_TRANSPORT = "carrier-pigeon";
     expect((await loadConfig()).transport).toBe("stdout");
   });
 
   it("honors a valid transport value", async () => {
-    process.env.RECIPE_TRANSPORT = "callback";
+    process.env.AKTIS_TRANSPORT = "callback";
     expect((await loadConfig()).transport).toBe("callback");
   });
 
   it("treats the removed nats transport as unknown (ADR 0064)", async () => {
-    process.env.RECIPE_TRANSPORT = "nats";
+    process.env.AKTIS_TRANSPORT = "nats";
     expect((await loadConfig()).transport).toBe("stdout");
   });
 
@@ -116,7 +116,7 @@ describe("config", () => {
   });
 
   it("parses a comma list into trimmed, lower-cased, non-empty hosts", async () => {
-    process.env.RECIPE_CALLBACK_ALLOWED_HOSTS = " Orchestrator.Svc , , gateway.svc ";
+    process.env.AKTIS_CALLBACK_ALLOWED_HOSTS = " Orchestrator.Svc , , gateway.svc ";
     expect((await loadConfig()).callbackAllowedHosts).toEqual(["orchestrator.svc", "gateway.svc"]);
   });
 });

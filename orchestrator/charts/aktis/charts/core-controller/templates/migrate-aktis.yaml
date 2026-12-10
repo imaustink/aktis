@@ -12,7 +12,7 @@ does the two things no manifest can:
   - rewrites stored core.aktis.ai objects at the storage version (v1alpha2)
     and then trims each CRD's status.storedVersions, leaving any object that
     does not validate as v1alpha2 (and its CRD's storedVersions) alone until
-    it is fixed (docs/crds.md "Migrating from v1alpha1").
+    it is fixed (docs/crds.md "Upgrading to v1alpha2").
 Idempotent and a no-op on a cluster that never ran the old group. The RBAC
 below is plain (non-hook) so it exists before the PostSync Job runs.
 */}}

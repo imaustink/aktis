@@ -173,7 +173,7 @@ directly.
 | `MEALIE_BASE_URL` | *(required)* | No trailing slash |
 | `MEALIE_API_TOKEN` | *(required)* | Never logged/echoed — see [docs/security.md](../../../docs/security.md) |
 | `MEALIE_INGREDIENT_PARSER` | `nlp` | Which of Mealie's registered parsers to use (`nlp` \| `brute` \| `openai`) |
-| `RECIPE_CALLBACK_URL` / `RECIPE_CALLBACK_SECRET` | — | Injected automatically by the core-controller; do not set manually |
+| `AKTIS_CALLBACK_URL` / `AKTIS_CALLBACK_SECRET` | — | Injected automatically by the core-controller; do not set manually |
 
 ## Security model
 

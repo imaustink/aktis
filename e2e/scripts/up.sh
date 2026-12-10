@@ -94,6 +94,11 @@ SINK_SUM="$(shasum -a 256 "$SINK" | cut -c1-16)"
 sed "s/REPLACED_AT_APPLY/$SINK_SUM/" "$SINK" | kubectl apply -n "$NS" -f - >/dev/null
 kubectl -n "$NS" rollout status deploy/fake-sink --timeout=120s >/dev/null
 echo "  ✓ fake-sink"
+# fake-https-echo: the HTTPS upstream egress.e2e.ts reaches through the egress
+# proxy. Its TLS Secret comes from bootstrap-secrets.sh above.
+kubectl apply -n "$NS" -f "$REPO_ROOT/e2e/manifests/fake-https-echo.yaml" >/dev/null
+kubectl -n "$NS" rollout status deploy/fake-https-echo --timeout=120s >/dev/null
+echo "  ✓ fake-https-echo"
 
 step "Building the web-fetch Tool image into the cluster..."
 # The generic-hmac -> web-fetch EventTrigger runs this Tool as a ToolRun Job,
@@ -126,6 +131,15 @@ for sa in recipe-scraper recipe-publisher opencode-swe-agent web-search claude-c
   fi
 done
 echo "  ✓ ServiceAccounts"
+
+step "Mapping core.aktis.ai/v1alpha1 out of the Helm release records..."
+# A cluster deployed before v1alpha2 has releases whose last manifest names
+# core.aktis.ai/v1alpha1, which the CRDs above no longer serve, and helm
+# upgrade then refuses to start ("resource mapping not found"). Same remedy an
+# operator runs (docs/crds.md "Upgrading to v1alpha2"); a no-op otherwise.
+for release in agent-controller community-components; do
+  "$REPO_ROOT/scripts/helm-map-v1alpha2.sh" "$NS" "$release"
+done
 
 step "Building images and deploying (skaffold profile: e2e)..."
 # If you are ever debugging behaviour that "the code clearly does not do any

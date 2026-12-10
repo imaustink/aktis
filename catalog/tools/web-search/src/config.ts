@@ -62,24 +62,20 @@ function trimTrailingSlash(url: string): string {
   return url.endsWith("/") ? url.slice(0, -1) : url;
 }
 
-// NOTE: the messaging-transport env vars below are named RECIPE_* even
-// though this tool has nothing to do with recipes -- that's the actual wire
-// protocol core-controller's Job builder hardcodes for every Tool
-// (orchestrator/controllers/core-controller/internal/controller/run_job.go), a legacy
-// name carried over from the first tools it supported. Renaming these to
-// WEB_SEARCH_* (as an earlier version of this file did) silently breaks
-// result delivery: the controller injects RECIPE_TRANSPORT=callback
-// unconditionally, so a tool reading a different var name never sees it and
-// falls back to `stdout`, meaning its result never reaches the orchestrator.
+// The `AKTIS_*` messaging env vars below are the contract core-controller's
+// Job builder injects into every ToolRun Job (`buildRunJob`,
+// orchestrator/controllers/core-controller/internal/controller/run_job.go;
+// docs/messaging.md). Read them under exactly these names, or result
+// delivery silently falls back to stdout.
 export const config: AppConfig = {
   searxngBaseUrl: trimTrailingSlash(process.env.SEARXNG_BASE_URL ?? ""),
   fetchTimeoutMs: num(process.env.WEB_SEARCH_FETCH_TIMEOUT_MS, 15_000),
   maxResults: num(process.env.WEB_SEARCH_MAX_RESULTS, 10),
-  transport: transport(process.env.RECIPE_TRANSPORT),
-  jobId: process.env.RECIPE_JOB_ID ?? randomUUID(),
-  eventsPath: process.env.RECIPE_EVENTS_PATH ?? "/tmp/web-search-events.ndjson",
-  callbackUrl: process.env.RECIPE_CALLBACK_URL,
-  callbackSecret: process.env.RECIPE_CALLBACK_SECRET,
-  callbackAllowedHosts: list(process.env.RECIPE_CALLBACK_ALLOWED_HOSTS),
-  callbackMaxRetries: num(process.env.RECIPE_CALLBACK_MAX_RETRIES, 3),
+  transport: transport(process.env.AKTIS_TRANSPORT),
+  jobId: process.env.AKTIS_JOB_ID ?? randomUUID(),
+  eventsPath: process.env.AKTIS_EVENTS_PATH ?? "/tmp/web-search-events.ndjson",
+  callbackUrl: process.env.AKTIS_CALLBACK_URL,
+  callbackSecret: process.env.AKTIS_CALLBACK_SECRET,
+  callbackAllowedHosts: list(process.env.AKTIS_CALLBACK_ALLOWED_HOSTS),
+  callbackMaxRetries: num(process.env.AKTIS_CALLBACK_MAX_RETRIES, 3),
 };

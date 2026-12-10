@@ -1,6 +1,6 @@
 // Package localtool is the client side (ADR 0014) of a
-// LocalTool's dispatch to a per-language executor sidecar running in the same
-// pod. The engine never fetches, sandboxes, or runs a LocalTool's code
+// local Tool's (kind: local) dispatch to a per-language executor sidecar running in the same
+// pod. The engine never fetches, sandboxes, or runs a local Tool's code
 // itself — that is entirely the sidecar's job — it only resolves secretEnv
 // from k8s Secrets (the engine holds the k8s identity; the sidecars
 // deliberately do not) and relays one HTTP request over a pod-local unix
@@ -98,7 +98,7 @@ type Options struct {
 	// SocketDir holds one `<runtime>.sock` per executor sidecar.
 	SocketDir string
 	// DefaultTimeoutSeconds is the fallback per-execution timeout when a
-	// LocalTool sets none.
+	// local Tool sets none.
 	DefaultTimeoutSeconds int32
 	// SecretReader resolves secretEnv references into plaintext values.
 	SecretReader SecretReader
@@ -125,7 +125,7 @@ func NewExecutor(opts Options) *Executor {
 // discipline as a Job callback.
 //
 // sessionId, if given, is set as SESSION_ID in the tool process's own env
-// (upstream ADR 0012) — a LocalTool runs in-pod rather than as a separate
+// (upstream ADR 0012) — a local Tool runs in-pod rather than as a separate
 // Job, so there is no k8s annotation to attach it to; this is how its own
 // logs can still be correlated back to the caller's session.
 func (e *Executor) Run(ctx context.Context, tool catalog.ToolDescriptor, input, sessionID string) messaging.Event {

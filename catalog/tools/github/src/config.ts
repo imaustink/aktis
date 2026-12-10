@@ -7,15 +7,11 @@ import { normalizePem } from "@aktis/github-app-auth";
  * whatever `GITHUB_TOKEN` its ToolRun's secretEnv supplied, and report the
  * result -- no model/formatting knobs here (contrast recipe-scraper).
  *
- * The `RECIPE_*` names below are NOT a copy/paste mistake -- they are the
- * fixed messaging-contract env var names the Go core-controller's
- * `buildRunJob` (orchestrator/controllers/core-controller/internal/controller/run_job.go)
- * injects into every ToolRun-launched Job's container regardless of the
- * tool's own name (see that file's `RECIPE_TRANSPORT`/`RECIPE_CALLBACK_URL`/
- * `RECIPE_CALLBACK_SECRET`) --
- * every tool in this repo that is actually wired up as a production ToolRun
- * (recipe-scraper, recipe-publisher, this one) reads these same names so
- * the callback result-delivery plumbing works end-to-end.
+ * The `AKTIS_*` messaging env vars below are the contract core-controller's
+ * Job builder injects into every ToolRun Job (`buildRunJob`,
+ * orchestrator/controllers/core-controller/internal/controller/run_job.go;
+ * docs/messaging.md). Read them under exactly these names, or result
+ * delivery silently falls back to stdout.
  */
 export interface AppConfig {
   /**
@@ -102,13 +98,13 @@ function transport(raw: string | undefined): AppConfig["transport"] {
 
 export const config: AppConfig = {
   readOnly: process.env.TOOL_READ_ONLY === "true",
-  transport: transport(process.env.RECIPE_TRANSPORT),
-  jobId: process.env.RECIPE_JOB_ID ?? randomUUID(),
-  eventsPath: process.env.RECIPE_EVENTS_PATH ?? "/tmp/github-tool-events.ndjson",
-  callbackUrl: process.env.RECIPE_CALLBACK_URL,
-  callbackSecret: process.env.RECIPE_CALLBACK_SECRET,
-  callbackAllowedHosts: list(process.env.RECIPE_CALLBACK_ALLOWED_HOSTS),
-  callbackMaxRetries: num(process.env.RECIPE_CALLBACK_MAX_RETRIES, 3),
+  transport: transport(process.env.AKTIS_TRANSPORT),
+  jobId: process.env.AKTIS_JOB_ID ?? randomUUID(),
+  eventsPath: process.env.AKTIS_EVENTS_PATH ?? "/tmp/github-tool-events.ndjson",
+  callbackUrl: process.env.AKTIS_CALLBACK_URL,
+  callbackSecret: process.env.AKTIS_CALLBACK_SECRET,
+  callbackAllowedHosts: list(process.env.AKTIS_CALLBACK_ALLOWED_HOSTS),
+  callbackMaxRetries: num(process.env.AKTIS_CALLBACK_MAX_RETRIES, 3),
   githubToken: process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? "",
   githubAppId: process.env.GITHUB_APP_ID ?? "",
   githubAppPrivateKey: normalizePem(process.env.GITHUB_APP_PRIVATE_KEY),
