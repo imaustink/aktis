@@ -43,6 +43,21 @@ spec:
   # for the Agent below). The pod's credentials, ServiceAccount and env stay
   # here, so every Agent on this runtime shares them.
   type: claudeCode
+  {{- if .Values.egress.enabled }}
+  # What this runtime's pods may reach, and the credentials the egress proxy
+  # injects for them (egresspolicy-swe.yaml, docs/adr/0065 §5).
+  egressPolicyRefs:
+    {{- if or .Values.claudeCodeSweAgent.anthropicSecretKey .Values.claudeCodeSweAgent.claudeCodeOAuthTokenSecretKey (and .Values.claudeCodeSweAgent.identityLink.enabled (has "claude" .Values.claudeCodeSweAgent.identityLink.providers)) }}
+    - name: claude-code-model
+    {{- end }}
+    - name: claude-code-github
+    {{- if .Values.egress.buildOrigins }}
+    - name: swe-build
+    {{- end }}
+    {{- range .Values.claudeCodeSweAgent.extraEgressPolicyRefs }}
+    - name: {{ . }}
+    {{- end }}
+  {{- end }}
   workload:
     image: {{ .Values.claudeCodeSweAgent.image }}
     serviceAccountName: {{ .Values.claudeCodeSweAgent.serviceAccountName }}
@@ -132,8 +147,15 @@ spec:
           name: {{ .secretName }}
           key: {{ .key }}
       {{- end }}
-    {{- if or .Values.claudeCodeSweAgent.githubAppSlug .Values.claudeCodeSweAgent.remoteControl.enabled .Values.claudeCodeSweAgent.goMemLimit .Values.claudeCodeSweAgent.aws.profiles .Values.claudeCodeSweAgent.aws.region .Values.claudeCodeSweAgent.clusterRead.enabled }}
+    {{- if or .Values.claudeCodeSweAgent.githubAppSlug .Values.claudeCodeSweAgent.remoteControl.enabled .Values.claudeCodeSweAgent.goMemLimit .Values.claudeCodeSweAgent.aws.profiles .Values.claudeCodeSweAgent.aws.region .Values.claudeCodeSweAgent.clusterRead.enabled .Values.egress.enabled }}
     env:
+      {{- if .Values.egress.enabled }}
+      # Behind the egress proxy only the listed origins answer: skip Claude
+      # Code's telemetry, error reporting and update checks instead of
+      # retrying origins no policy allows.
+      - name: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+        value: "1"
+      {{- end }}
       {{- if .Values.claudeCodeSweAgent.clusterRead.enabled }}
       # The chart granted this Agent's ServiceAccount read-only access to this
       # cluster (templates/clusterrole-claude-code-swe-agent-cluster-read.yaml);

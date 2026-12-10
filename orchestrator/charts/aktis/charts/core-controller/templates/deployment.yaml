@@ -56,6 +56,13 @@ spec:
               containerPort: {{ .Values.metrics.port }}
               protocol: TCP
             {{- end }}
+          # Agent pod egress enforcement (ADR 0065 §5): the umbrella chart's
+          # templates/egress-proxy.yaml renders EGRESS_* into this ConfigMap.
+          # Absent (this subchart on its own), egress stays off.
+          envFrom:
+            - configMapRef:
+                name: {{ .Values.egressConfigMap | default (printf "%s-egress" .Release.Name) }}
+                optional: true
           env:
             {{- if .Values.runJob.imagePullPolicy }}
             - name: AGENT_IMAGE_PULL_POLICY

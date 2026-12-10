@@ -149,7 +149,7 @@ Kubernetes. Either half can be adopted without the other.
 │   └── tools-local/            # in-pod local Tool examples (`Tool` `kind: local`; Go, Node, Python, shell)
 ├── orchestrator/               # runs agents at scale; depends only on the framework
 │   ├── apps/                   # mcp-broker (Go module), fake-mcp-server (e2e fixture)
-│   ├── engines/temporal/       # Go module: the Temporal engine and every orchestrator service (agent-orchestrator, integration-gateway, connection-broker, corpus-sync, …)
+│   ├── engines/temporal/       # Go module: the Temporal engine and every orchestrator service (agent-orchestrator, integration-gateway, connection-broker, egress-proxy, corpus-sync, …)
 │   ├── controllers/core-controller/  # Go controller — CRDs + reconcilers, launches Jobs
 │   ├── sidecars/localtool-executor/  # in-pod executor for local Tools
 │   └── charts/                 # Helm: aktis (system) + community-components (catalog CRs)
@@ -283,6 +283,7 @@ paths.
 | `ghcr.io/imaustink/agent-controller/runtime-claude-code` | [catalog/runtimes/claude-code/Dockerfile](catalog/runtimes/claude-code/Dockerfile) |
 | `ghcr.io/imaustink/agent-controller/integration-gateway` | [orchestrator/engines/temporal/Dockerfile.integration-gateway](orchestrator/engines/temporal/Dockerfile.integration-gateway) |
 | `ghcr.io/imaustink/agent-controller/connection-broker` | [orchestrator/engines/temporal/Dockerfile.connection-broker](orchestrator/engines/temporal/Dockerfile.connection-broker) |
+| `ghcr.io/imaustink/agent-controller/egress-proxy` | [orchestrator/engines/temporal/Dockerfile.egress-proxy](orchestrator/engines/temporal/Dockerfile.egress-proxy) |
 | `ghcr.io/imaustink/agent-controller/recipe-scraper` | [catalog/tools/recipe-scraper/Dockerfile](catalog/tools/recipe-scraper/Dockerfile) |
 | `ghcr.io/imaustink/agent-controller/recipe-publisher` | [catalog/tools/recipe-publisher/Dockerfile](catalog/tools/recipe-publisher/Dockerfile) |
 | `ghcr.io/imaustink/agent-controller/web-search` | [catalog/tools/web-search/Dockerfile](catalog/tools/web-search/Dockerfile) |

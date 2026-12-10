@@ -238,10 +238,17 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "mcpserver")
 		os.Exit(1)
 	}
+	egress, err := controller.EgressConfigFromEnv()
+	if err != nil {
+		setupLog.Error(err, "Invalid egress configuration")
+		os.Exit(1)
+	}
+	setupLog.Info("agent pod egress", "enforced", egress.Enabled, "proxy", egress.ProxyHost)
 	if err := (&controller.AgentRunReconciler{
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),
 		PodReader: mgr.GetAPIReader(),
+		Egress:    egress,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "agentrun")
 		os.Exit(1)

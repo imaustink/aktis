@@ -1,0 +1,316 @@
+{{- /*
+  Agent pod egress enforcement (docs/adr/0065 §5, values `egress:`).
+
+  - The aktis egress proxy (orchestrator/engines/temporal/cmd/egress-proxy):
+    Deployment (HA: replicas, PDB, anti-affinity), Service, ServiceAccount
+    and a namespaced Role. It reads AgentRuns, AgentRevisions,
+    EgressPolicies, IdentityProviders and agent pods (informers), `get`s the
+    Secrets holding credentials it injects (never list/watch), and owns its
+    CA Secret and the CA ConfigMap agent pods mount.
+  - The HMAC key Secret a run's proxy credential is derived from (generated
+    once and kept).
+  - `<release>-egress`: the EGRESS_* settings core-controller reads (envFrom,
+    optional) to give each AgentRun its NetworkPolicy, proxy env, CA and
+    credential placeholders. Rendered with EGRESS_ENABLED=false when egress
+    is off, so the controller turns it off too.
+
+  Agent runs, their policies and their credential Secrets live in
+  egress.runNamespace (default the release namespace): where the engine
+  creates AgentRuns (temporal-engine catalog.namespace).
+*/ -}}
+{{- $name := printf "%s-egress-proxy" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $keySecret := .Values.egress.keySecret.name | default (printf "%s-egress-proxy-key" .Release.Name) }}
+{{- $caSecret := .Values.egress.caSecretName | default (printf "%s-egress-proxy-ca" .Release.Name) }}
+{{- $caConfigMap := .Values.egress.caConfigMapName | default (printf "%s-egress-ca" .Release.Name) }}
+{{- $runNS := .Values.egress.runNamespace | default .Release.Namespace }}
+{{- $selector := dict "app.kubernetes.io/name" "egress-proxy" "app.kubernetes.io/instance" .Release.Name }}
+{{- $callbackLabels := .Values.egress.networkPolicy.callback.podLabels }}
+{{- if not $callbackLabels }}
+{{- $callbackLabels = dict "app.kubernetes.io/name" "temporal-engine" "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" "gateway" }}
+{{- end }}
+{{- define "aktis.egress.labelString" -}}
+{{- $parts := list }}
+{{- range $k, $v := . }}{{ $parts = append $parts (printf "%s=%s" $k $v) }}{{ end }}
+{{- join "," $parts }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-egress" .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: egress-proxy
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+data:
+  EGRESS_ENABLED: {{ .Values.egress.enabled | ternary "true" "false" | quote }}
+  {{- if .Values.egress.enabled }}
+  EGRESS_PROXY_HOST: {{ printf "%s.%s.svc.cluster.local:%v" $name .Release.Namespace .Values.egress.port | quote }}
+  EGRESS_PROXY_NAMESPACE: {{ .Release.Namespace | quote }}
+  EGRESS_PROXY_POD_LABELS: {{ include "aktis.egress.labelString" $selector | quote }}
+  EGRESS_PROXY_PORT: {{ .Values.egress.port | quote }}
+  EGRESS_KEY_SECRET: {{ $keySecret | quote }}
+  EGRESS_KEY_SECRET_KEY: {{ .Values.egress.keySecret.key | quote }}
+  EGRESS_CA_CONFIGMAP: {{ $caConfigMap | quote }}
+  EGRESS_CALLBACK_POD_LABELS: {{ include "aktis.egress.labelString" $callbackLabels | quote }}
+  EGRESS_CALLBACK_NAMESPACE: {{ .Release.Namespace | quote }}
+  EGRESS_CALLBACK_PORT: {{ .Values.egress.networkPolicy.callback.port | quote }}
+  EGRESS_DNS_POD_LABELS: {{ include "aktis.egress.labelString" .Values.egress.networkPolicy.dnsPodLabels | quote }}
+  EGRESS_NO_PROXY: {{ join "," .Values.egress.noProxy | quote }}
+  {{- end }}
+{{- if .Values.egress.enabled }}
+{{- if not .Values.egress.keySecret.name }}
+---
+{{- /* Generated once, then kept: a new key on every upgrade would cut off
+  every run in flight. */}}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $keySecret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $keySecret }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: egress-proxy
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  {{- if and $existing (index $existing.data .Values.egress.keySecret.key) }}
+  {{ .Values.egress.keySecret.key }}: {{ index $existing.data .Values.egress.keySecret.key }}
+  {{- else }}
+  {{ .Values.egress.keySecret.key }}: {{ randAlphaNum 64 | b64enc }}
+  {{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+{{- range $role := list "runs" "ca" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "%s-%s" $name $role }}
+  namespace: {{ eq $role "runs" | ternary $runNS $.Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+rules:
+  {{- if eq $role "runs" }}
+  # A run's policy: its AgentRun, its revision, the EgressPolicies and
+  # IdentityProviders that revision names.
+  - apiGroups: ["core.aktis.ai"]
+    resources: ["agentruns", "agentrevisions", "egresspolicies", "identityproviders"]
+    verbs: ["get", "list", "watch"]
+  # Agent pods (label core.aktis.ai/agentrun), to check a request's source IP.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  # The credentials it injects: policy Secrets, ModelConfig credentials and
+  # the engine's per-run credential Secrets. `get` only: no list/watch of
+  # every Secret in the namespace.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+  {{- else }}
+  # Its CA keypair: created on first start, read after.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ $caSecret | quote }}]
+    verbs: ["get"]
+  # The CA ConfigMap agent pods mount.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ $caConfigMap | quote }}]
+    verbs: ["get", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "%s-%s" $name $role }}
+  namespace: {{ eq $role "runs" | ternary $runNS $.Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ printf "%s-%s" $name $role }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- toYaml $selector | nindent 4 }}
+  ports:
+    - name: proxy
+      port: {{ .Values.egress.port }}
+      targetPort: proxy
+    - name: metrics
+      port: 9090
+      targetPort: admin
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  {{- if gt (int .Values.egress.replicas) 1 }}
+  minAvailable: 1
+  {{- else }}
+  maxUnavailable: 1
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+    app.kubernetes.io/component: egress-proxy
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  {{- if (.Values.global).reloadOnChange }}
+  annotations:
+    reloader.stakater.com/auto: "true"
+  {{- end }}
+spec:
+  replicas: {{ .Values.egress.replicas }}
+  selector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        {{- toYaml $selector | nindent 8 }}
+        app.kubernetes.io/component: egress-proxy
+      {{- with .Values.egress.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- toYaml $selector | nindent 20 }}
+      {{- with .Values.egress.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.egress.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: egress-proxy
+          image: "{{ .Values.egress.image.repository }}:{{ .Values.egress.image.tag }}"
+          imagePullPolicy: {{ .Values.egress.image.pullPolicy }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: EGRESS_PROXY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $keySecret }}
+                  key: {{ .Values.egress.keySecret.key }}
+            - name: WATCH_NAMESPACE
+              value: {{ $runNS | quote }}
+            - name: CA_SECRET
+              value: {{ $caSecret | quote }}
+            - name: CA_CONFIGMAP
+              value: {{ $caConfigMap | quote }}
+            - name: PROXY_ADDR
+              value: {{ printf ":%v" .Values.egress.port | quote }}
+            - name: ADMIN_ADDR
+              value: ":9090"
+            - name: SECRET_CACHE_TTL
+              value: {{ .Values.egress.secretCacheTTL | quote }}
+            - name: VERIFY_SOURCE_IP
+              value: {{ .Values.egress.verifySourceIP | ternary "true" "false" | quote }}
+            {{- if .Values.egress.upstreamCA.configMapName }}
+            - name: UPSTREAM_CA_FILE
+              value: /etc/aktis/upstream-ca/{{ .Values.egress.upstreamCA.key }}
+            {{- end }}
+          ports:
+            - name: proxy
+              containerPort: {{ .Values.egress.port }}
+            - name: admin
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.egress.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          {{- if .Values.egress.upstreamCA.configMapName }}
+          volumeMounts:
+            - name: upstream-ca
+              mountPath: /etc/aktis/upstream-ca
+              readOnly: true
+          {{- end }}
+      {{- if .Values.egress.upstreamCA.configMapName }}
+      volumes:
+        - name: upstream-ca
+          configMap:
+            name: {{ .Values.egress.upstreamCA.configMapName }}
+      {{- end }}
+{{- end }}

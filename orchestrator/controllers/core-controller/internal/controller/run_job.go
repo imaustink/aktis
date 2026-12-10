@@ -99,6 +99,11 @@ type runJobParams struct {
 	// RECIPE_TRANSPORT / RECIPE_CALLBACK_*.
 	agentRunID string
 	revision   string
+
+	// egress, set for an AgentRun when egress enforcement is on (ADR 0065
+	// §5), swaps proxy-injected credentials for placeholders and adds the
+	// proxy env and CA bundle to every container.
+	egress *egressPod
 }
 
 // skillMount is one skill directory in an agent pod: either a subset of the
@@ -134,7 +139,12 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 			Key:                  p.callbackSecret.Key,
 		},
 	}
-	env := toCoreEnv(p.staticEnv, p.secretEnv, 3)
+	staticEnv, secretEnv := p.staticEnv, p.secretEnv
+	var egressTail []corev1.EnvVar
+	if p.egress != nil {
+		staticEnv, secretEnv, egressTail = p.egress.apply(staticEnv, secretEnv)
+	}
+	env := append(toCoreEnv(staticEnv, secretEnv, 3+len(egressTail)), egressTail...)
 	if p.agentRunID != "" {
 		env = append(env,
 			corev1.EnvVar{Name: "AKTIS_CALLBACK_URL", Value: p.callbackURL},
@@ -169,6 +179,12 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 		volumes = append(volumes, skillVols...)
 		runMounts = append(runMounts, skillMounts...)
 	}
+	initMounts := []corev1.VolumeMount{{Name: "tmp", MountPath: "/tmp"}}
+	if p.egress != nil {
+		volumes = append(volumes, p.egress.volume())
+		runMounts = append(runMounts, p.egress.mount())
+		initMounts = append(initMounts, p.egress.mount())
+	}
 
 	var initContainers []corev1.Container
 	if len(p.initContainers) > 0 {
@@ -180,15 +196,18 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 			// otherwise a per-invocation credential a caller injects via
 			// AgentRun.Spec.SecretEnv would never reach a credential-seeding
 			// init container, which is the point of having one.
+			icStatic, icSecret := ic.Env, mergeSecretEnv(p.secretEnv, ic.SecretEnv)
+			var icTail []corev1.EnvVar
+			if p.egress != nil {
+				icStatic, icSecret, icTail = p.egress.apply(icStatic, icSecret)
+			}
 			initContainers = append(initContainers, corev1.Container{
-				Name:    ic.Name,
-				Image:   ic.Image,
-				Command: ic.Command,
-				Args:    ic.Args,
-				Env:     toCoreEnv(ic.Env, mergeSecretEnv(p.secretEnv, ic.SecretEnv), 0),
-				VolumeMounts: []corev1.VolumeMount{
-					{Name: "tmp", MountPath: "/tmp"},
-				},
+				Name:         ic.Name,
+				Image:        ic.Image,
+				Command:      ic.Command,
+				Args:         ic.Args,
+				Env:          append(toCoreEnv(icStatic, icSecret, len(icTail)), icTail...),
+				VolumeMounts: initMounts,
 			})
 		}
 	}

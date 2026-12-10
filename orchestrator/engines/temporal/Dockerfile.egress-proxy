@@ -1,0 +1,24 @@
+# egress-proxy: the aktis egress proxy (cmd/egress-proxy, internal/egressproxy;
+# docs/adr/0065 §5). The only way out of an agent pod when egress enforcement
+# is on: allows the run's origins, tunnels destinations without auth, and
+# terminates TLS for destinations with auth to inject the real credential.
+#
+# A SEPARATE image on purpose: it holds the interception CA key and reads the
+# credentials agent pods no longer hold.
+#
+#   ./scripts/cluster/build-image.sh -t egress-proxy:latest -f orchestrator/engines/temporal/Dockerfile.egress-proxy orchestrator/engines/temporal
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -o /out/egress-proxy ./cmd/egress-proxy
+
+# distroless/static ships the Mozilla roots at /etc/ssl/certs/ca-certificates.crt:
+# the proxy verifies upstreams with them and publishes them, with its own CA,
+# as the CA ConfigMap's bundle.crt (SYSTEM_ROOTS_FILE).
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/egress-proxy /egress-proxy
+USER 65532:65532
+EXPOSE 3128 9090
+ENTRYPOINT ["/egress-proxy"]

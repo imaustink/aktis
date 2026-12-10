@@ -321,9 +321,11 @@ Copilot-CLI-based `copilot-swe`/`copilot-swe-agent` (see
   memory, and a longer deadline (`AgentRun` timeout, e.g. 1800s). The k8s
   securityContext is unchanged: it still runs non-root (uid 10001), with a
   read-only root filesystem and all capabilities dropped — every write goes to
-  a writable `emptyDir`/tmpfs under `$HOME`. An egress NetworkPolicy limiting
-  the Job to GitHub + Anthropic hosts is a recommended additional control
-  (tool/agent Jobs currently have none).
+  a writable `emptyDir`/tmpfs under `$HOME`. With the platform's egress
+  enforcement on (the default; see
+  [Agent pod egress](#agent-pod-egress-adr-0065-5)) the pod reaches only
+  GitHub, the Anthropic API and the package registries its EgressPolicies list,
+  and holds placeholders, not the App key, PAT or model credential.
 - **The former `swe` marker is repo/branch/PR identity, now round-tripped
   through the conversation workflow's state instead of chat history.**
   Continuing the same PR across separate coding-task turns needs this
@@ -342,6 +344,48 @@ Copilot-CLI-based `copilot-swe`/`copilot-swe-agent` (see
   a goal prefix on the next episode — the value never appears in anything the
   user or the LLM planner reads. Blast radius, if the workflow's state
   were compromised, remains bounded to the App's installed repositories.
+
+## Agent pod egress (ADR 0065 §5)
+
+Agent pods run model-driven shell on untrusted input (issues, PRs, web
+pages), so assume a pod can be made to run anything. The egress proxy
+(`orchestrator/engines/temporal/cmd/egress-proxy`, chart values `egress.*`)
+bounds what that buys an attacker:
+
+- **Network.** Each AgentRun gets a NetworkPolicy owned by the run: no
+  ingress; egress only to DNS, the engine's callback port and the proxy. The
+  pod's `HTTPS_PROXY` carries a per-run credential (an HMAC of the run's
+  name) in a Secret owned by the run; the proxy also checks the source IP
+  against the run's pods, so one run can't borrow another's allow list. The
+  CNI must enforce NetworkPolicy. Without that, the pod still holds no
+  credentials but can reach the internet directly.
+- **Allow list.** The proxy allows the origins the run's revision implies
+  (model endpoint, MCP servers, telemetry) plus its runtime's and Agent's
+  EgressPolicies, and nothing else. A denied request gets a 403 with
+  `X-Aktis-Egress: denied`. It never dials loopback, link-local or metadata
+  addresses, nor private addresses for wildcard origins.
+- **Credentials.** For a destination with `auth` the proxy terminates TLS
+  (leaf certificates from a CA it keeps in a Secret; pods trust the published
+  bundle), drops any header still carrying a placeholder, and sets the real
+  one. The pod sees only `aktis-placeholder-…` strings for model keys, the
+  Claude OAuth token, GitHub App keys, PATs and per-user linked tokens. A
+  stolen placeholder is useless outside its run. Tunnelled destinations
+  (no `auth`) are not intercepted.
+- **What still reaches the pod.** `secretEnv` entries no policy injects
+  (e.g. a preview environment's test identity), the App ID and installation
+  ID (not secrets), the ServiceAccount token, and for Claude Remote Control
+  the claude.ai login (`CLAUDE_LOGIN_CREDENTIALS_JSON`), whose refresh token
+  rotates in-pod. Inject these through an EgressPolicy where the protocol
+  allows it.
+- **The proxy itself** holds the HMAC key and can read every Secret in the
+  run namespace (`get` only, no list/watch). It logs decisions and counts
+  (`/metrics`), never header values. It is on the critical path of every run:
+  two replicas, a PDB and anti-affinity by default.
+- **Limits.** Credentials are scoped per destination, not per path: a run
+  allowed `api.github.com` with the App can do anything the App's token
+  allows on that host (repo-scoped to the run's target repository when it
+  has one, read-only on a read-only run). A continuation's write token is
+  installation-wide when no target repository is set.
 
 ## Local Tools: registry code execution inside the orchestrator pod (ADR 0014)
 

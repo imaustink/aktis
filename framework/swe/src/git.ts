@@ -80,6 +80,10 @@ export async function setupGitAuth(opts: {
 }): Promise<void> {
   const gitconfig = join(opts.homeDir, ".gitconfig");
   const host = opts.apiHost;
+  if (opts.token.startsWith("aktis-placeholder-")) {
+    await writeFile(gitconfig, proxiedGitConfig(opts), { mode: 0o600 });
+    return;
+  }
   const pushRewrite =
     opts.pushToken && opts.pushToken !== opts.token
       ? `[url "https://x-access-token:${opts.pushToken}@${host}/"]\n` + `\tpushInsteadOf = https://${host}/\n`
@@ -96,6 +100,40 @@ export async function setupGitAuth(opts: {
     `[safe]\n` +
     `\tdirectory = *\n`;
   await writeFile(gitconfig, content, { mode: 0o600 });
+}
+
+/**
+ * The `.gitconfig` for credentials that are egress-proxy placeholders
+ * (docs/adr/0065 §5). Git sends URL credentials only after a 401, and the
+ * proxy answers an unauthenticated request with the destination's default
+ * credential (the App), so a placeholder in the URL would never be presented
+ * and the user's read token never used. Instead each credential is sent up
+ * front as an `http.<url>.extraHeader`, keyed by a per-credential user name
+ * the rewrites put in the URL (git matches the user name exactly): fetches go
+ * to `aktis-read@`, pushes to `aktis-write@`. The proxy recognises the
+ * placeholder in the header and injects the matching real credential.
+ */
+function proxiedGitConfig(opts: { token: string; pushToken?: string; apiHost: string; identity: GitIdentity }): string {
+  const host = opts.apiHost;
+  const basic = (token: string) => Buffer.from(`x-access-token:${token}`).toString("base64");
+  const push = opts.pushToken || opts.token;
+  return (
+    `[user]\n` +
+    `\tname = ${opts.identity.name}\n` +
+    `\temail = ${opts.identity.email}\n` +
+    `[url "https://aktis-read@${host}/"]\n` +
+    `\tinsteadOf = https://${host}/\n` +
+    `[url "https://aktis-write@${host}/"]\n` +
+    `\tpushInsteadOf = https://${host}/\n` +
+    `[http "https://aktis-read@${host}/"]\n` +
+    `\textraHeader = Authorization: Basic ${basic(opts.token)}\n` +
+    `[http "https://aktis-write@${host}/"]\n` +
+    `\textraHeader = Authorization: Basic ${basic(push)}\n` +
+    `[init]\n` +
+    `\tdefaultBranch = main\n` +
+    `[safe]\n` +
+    `\tdirectory = *\n`
+  );
 }
 
 export interface CoAuthor {

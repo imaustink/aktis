@@ -68,3 +68,11 @@ searxng:
   #   kubectl create secret generic searxng-secrets \
   #     -n controller-agent --from-literal=secret-key="$(openssl rand -hex 32)"
   secretKeyExistingSecret: searxng-secrets
+
+# Agent pod egress enforcement (docs/adr/0065 §5) is off for the local demo
+# and e2e: the default skaffold profile builds no egress-proxy image, and the
+# e2e agents reach an in-cluster GitHub stub that no EgressPolicy lists. The
+# e2e profile does build the image; turn this on there to exercise the proxy
+# (your local CNI must enforce NetworkPolicy for the isolation half).
+egress:
+  enabled: false

@@ -3,6 +3,7 @@
   {"image": "runtime-opencode", "filter": "runtime-opencode", "dockerfile": "catalog/runtimes/opencode/Dockerfile", "context": "."},
   {"image": "runtime-claude-code", "filter": "runtime-claude-code", "dockerfile": "catalog/runtimes/claude-code/Dockerfile", "context": "."},
   {"image": "integration-gateway", "filter": "integration-gateway", "dockerfile": "orchestrator/engines/temporal/Dockerfile.integration-gateway", "context": "orchestrator/engines/temporal"},
+  {"image": "egress-proxy", "filter": "egress-proxy", "dockerfile": "orchestrator/engines/temporal/Dockerfile.egress-proxy", "context": "orchestrator/engines/temporal"},
   {"image": "connection-broker", "filter": "connection-broker", "dockerfile": "orchestrator/engines/temporal/Dockerfile.connection-broker", "context": "orchestrator/engines/temporal"},
   {"image": "mcp-broker", "filter": "mcp-broker", "dockerfile": "orchestrator/apps/mcp-broker/Dockerfile", "context": "."},
   {"image": "recipe-scraper", "filter": "recipe-scraper", "dockerfile": "catalog/tools/recipe-scraper/Dockerfile", "context": "."},

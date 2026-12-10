@@ -53,7 +53,7 @@ namespace, or `"*"`. Everything else is same-namespace.
 | --- | --- | --- | --- | --- |
 | [AgentRuntime](#agentruntime) | How agents run: `builtin`, `claudeCode`, `opencode` or `byo`, and the pod workload | operator | agentruntime controller | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
 | [ModelConfig](#modelconfig) | A model, its endpoint and credential | operator | modelconfig controller + engine | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
-| [EgressPolicy](#egresspolicy) | Extra origins agent pods may reach, with injected auth | operator | (declarative until ADR 0065 phase 4) | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
+| [EgressPolicy](#egresspolicy) | Extra origins agent pods may reach, with injected auth | operator | (enforced when the chart's `egress.enabled`) | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
 | [AgentTemplate](#agenttemplate) | What an agent does: catalog entry, prompt, model, tools, skills, sub-agents | operator | compiled by agent controller | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
 | [Agent](#agent) | Pairs a runtime with a template, plus access and identity | operator | agent controller | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
 | [AgentRevision](#agentrevision) | One Agent generation compiled and frozen | **system (core-controller)** | engine + agentrun controller | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
@@ -120,11 +120,20 @@ The only place a model is named.
 
 ### EgressPolicy
 
-Origins agent pods may reach beyond those a revision implies. Enforcement (the
-egress proxy, per-run NetworkPolicy) is phase 4 of ADR 0065; until then the
-policy is recorded on revisions but not enforced.
+Origins agent pods may reach beyond those a revision implies, and the
+credential the aktis egress proxy injects for each. Enforced when the `aktis`
+chart's `egress.enabled` is on (the default): each AgentRun pod gets a
+default-deny NetworkPolicy and goes through the proxy, which allows the
+revision's implied origins plus its runtime's and Agent's EgressPolicies, and
+holds only placeholders for the credentials below (ADR 0065 §5,
+[security.md](security.md#agent-pod-egress-adr-0065-5)). With egress off the
+policy is recorded on revisions and nothing more.
 
-- **Key spec fields:** `destinations[]` (**required**, ≥1, keyed by `origin`): `origin` (`scheme://host[:port]`, lowercase, optional leading `*.`, no path), `auth` (`header`, `prefix`, exactly one of `secretKeyRef` / `identityProvider`).
+- **Key spec fields:** `destinations[]` (**required**, ≥1, keyed by `origin`):
+  - `origin` (`scheme://host[:port]`, lowercase, optional leading `*.`, no path).
+  - `auth`: `header`, `scheme` (`raw` default, `bearer`, `basic-x-access-token`), `prefix` (raw only), exactly one source: `secretKeyRef`, `identityProvider` (the caller's linked token from the run's credential Secret), or `githubApp` (`appIdSecretKeyRef`, `privateKeySecretKeyRef`, optional `installationId` / `installationIdSecretKeyRef` / `apiURL` / `readOnlyPermissions`; the proxy mints installation tokens).
+  - `alternateAuth[]` (≤8, needs `auth`): more credentials for the same origin; the proxy uses the one whose placeholder the request presents, else `auth`.
+- **Placeholders:** the controller replaces a run's `secretEnv` entry with a literal `aktis-placeholder-…` value when a destination uses the same Secret key, IdentityProvider env var, or App private key.
 - **Status:** none.
 - **Sample:** `config/samples/core_v1alpha2_egresspolicy.yaml`.
 
