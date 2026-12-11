@@ -42,6 +42,9 @@ rules:
   # authorization pre-flight writes resolved values here and returns only the
   # object's NAME, so nothing a workflow can see holds credential material. The
   # launcher references the Secret and the kubelet is the only reader.
+  #
+  # The same grant writes each run's callback Secret (<run>-callback): the key
+  # derived from the callback master for that run alone, owned by the run.
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "get", "update", "patch"]

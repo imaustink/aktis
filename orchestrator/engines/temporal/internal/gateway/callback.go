@@ -28,9 +28,15 @@ type WorkflowSignaler interface {
 // and carries the pod-agent channel (agentchannel.go). It listens on its own
 // port so operators can keep it cluster-internal while exposing the chat
 // facade more broadly (Aktis ADR 0006's two-listener split, preserved).
+//
+// Every request is verified with the key of the run its path names
+// (messaging.DeriveRunKey over the path's workflow and run IDs), never with
+// the master key itself: a pod holds only its own run's key, so it cannot
+// sign for any other run, and a master-key signature verifies nowhere.
 type CallbackServer struct {
 	signaler WorkflowSignaler
-	secret   string
+	// master is the key run keys derive from. It stays in the engine.
+	master string
 
 	// downs answers the agent channel's down poll; nil when the signaler
 	// cannot query workflows (then the poll answers 501).
@@ -39,13 +45,13 @@ type CallbackServer struct {
 	downPollInterval time.Duration
 }
 
-// NewCallbackServer serves callbacks signed with secret. When signaler can
-// also query workflows (a client.Client can), the agent channel's down poll
-// is served too.
-func NewCallbackServer(signaler WorkflowSignaler, secret string) *CallbackServer {
+// NewCallbackServer serves callbacks signed with run keys derived from
+// master. When signaler can also query workflows (a client.Client can), the
+// agent channel's down poll is served too.
+func NewCallbackServer(signaler WorkflowSignaler, master string) *CallbackServer {
 	s := &CallbackServer{
 		signaler:         signaler,
-		secret:           secret,
+		master:           master,
 		downWait:         defaultDownWait,
 		downPollInterval: defaultDownPollInterval,
 	}
@@ -86,8 +92,10 @@ func (s *CallbackServer) handleCallback(c *gin.Context) {
 		return
 	}
 
-	// Signature over the exact raw body, before any parsing.
-	if err := messaging.Verify(s.secret, raw, c.GetHeader(messaging.SignatureHeader)); err != nil {
+	// Signature over the exact raw body, before any parsing, with the key of
+	// the tool run the path names.
+	key := messaging.DeriveRunKey(s.master, messaging.ToolRunKey, workflowID, jobID)
+	if err := messaging.Verify(key, raw, c.GetHeader(messaging.SignatureHeader)); err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "signature verification failed"})
 		return
 	}

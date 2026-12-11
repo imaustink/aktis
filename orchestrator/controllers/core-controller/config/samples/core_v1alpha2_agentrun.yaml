@@ -1,5 +1,7 @@
 # Normally created by the engine, not by hand. revisionRef pins the run to
-# one compiled AgentRevision; it must be Ready.
+# one compiled AgentRevision; it must be Ready. The engine also writes the
+# run's callback Secret (<run>-callback), holding a key valid for this run
+# only (docs/security.md); the gateway rejects its master key.
 apiVersion: core.aktis.ai/v1alpha2
 kind: AgentRun
 metadata:
@@ -12,5 +14,5 @@ spec:
   revisionRef: pr-reviewer-0123456789
   goal: Review https://github.com/example/repo/pull/1
   callback:
-    url: http://agent-orchestrator-callback.aktis.svc:8080/callback/wf/run
-    secretRef: { name: agent-orchestrator-secrets, key: AGENT_CALLBACK_SECRET }
+    url: http://agent-orchestrator-callback.aktis.svc:8080/callback/wf/pr-reviewer-run
+    secretRef: { name: pr-reviewer-run-callback, key: AKTIS_CALLBACK_SECRET }

@@ -2,6 +2,7 @@ package toolrun_test
 
 import (
 	"context"
+	"encoding/base64"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -10,7 +11,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/aktisai/orchestrator/engines/temporal/internal/messaging"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/toolrun"
 )
 
@@ -25,10 +28,11 @@ func newFakeDynamic() *dynamicfake.FakeDynamicClient {
 
 func TestLaunchCreatesToolRunCR(t *testing.T) {
 	client := newFakeDynamic()
-	launcher := toolrun.NewK8sLauncher(client, "controller-agent", toolrun.SecretRef{Name: "cb-secret", Key: "AGENT_CALLBACK_SECRET"})
+	launcher := toolrun.NewK8sLauncher(client, "controller-agent", testMaster)
 
 	spec := toolrun.LaunchSpec{
 		Name:           "run-abc123",
+		WorkflowID:     "wf-1",
 		ToolRef:        "recipe-scraper",
 		Args:           []string{"https://example.com/pasta"},
 		CallbackURL:    "http://gateway:8081/callback/wf-1/run-abc123",
@@ -44,7 +48,9 @@ func TestLaunchCreatesToolRunCR(t *testing.T) {
 	url, _, _ := unstructured.NestedString(obj.Object, "spec", "callback", "url")
 	require.Equal(t, spec.CallbackURL, url)
 	secretName, _, _ := unstructured.NestedString(obj.Object, "spec", "callback", "secretRef", "name")
-	require.Equal(t, "cb-secret", secretName)
+	require.Equal(t, "run-abc123-callback", secretName)
+	secretKey, _, _ := unstructured.NestedString(obj.Object, "spec", "callback", "secretRef", "key")
+	require.Equal(t, toolrun.CallbackSecretKey, secretKey)
 	args, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "args")
 	require.Equal(t, spec.Args, args)
 	timeout, _, _ := unstructured.NestedInt64(obj.Object, "spec", "timeoutSeconds")
@@ -55,16 +61,91 @@ func TestLaunchCreatesToolRunCR(t *testing.T) {
 
 	t.Run("relaunch with same name is idempotent", func(t *testing.T) {
 		require.NoError(t, launcher.Launch(context.Background(), spec))
+		require.Equal(t, messaging.DeriveRunKey(testMaster, messaging.ToolRunKey, "wf-1", "run-abc123"),
+			callbackKey(t, client, "controller-agent", "run-abc123-callback"))
 	})
+}
+
+const testMaster = "master-key"
+
+// callbackKey reads a run's callback key back out of its Secret.
+func callbackKey(t *testing.T, client *dynamicfake.FakeDynamicClient, ns, name string) string {
+	t.Helper()
+	secret, err := client.Resource(toolrun.SecretGVR).Namespace(ns).Get(context.Background(), name, metav1.GetOptions{})
+	require.NoError(t, err)
+	encoded, _, _ := unstructured.NestedString(secret.Object, "data", toolrun.CallbackSecretKey)
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	require.NoError(t, err)
+	return string(raw)
+}
+
+// The pod gets a key for its own run only -- derived from the master for
+// (toolrun, workflow, run) -- in a Secret the ToolRun owns, never the master.
+func TestLaunchWritesARunScopedCallbackSecret(t *testing.T) {
+	client := newFakeDynamic()
+	client.PrependReactor("create", "toolruns", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		action.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured).SetUID("run-uid")
+		return false, nil, nil
+	})
+	launcher := toolrun.NewK8sLauncher(client, "ns", testMaster)
+	for _, name := range []string{"run-a", "run-b"} {
+		require.NoError(t, launcher.Launch(context.Background(), toolrun.LaunchSpec{
+			Name: name, ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/callback/wf-1/" + name,
+		}))
+	}
+
+	keyA := callbackKey(t, client, "ns", "run-a-callback")
+	require.Equal(t, messaging.DeriveRunKey(testMaster, messaging.ToolRunKey, "wf-1", "run-a"), keyA)
+	require.NotEqual(t, testMaster, keyA, "the master key never reaches a pod")
+	require.NotEqual(t, keyA, callbackKey(t, client, "ns", "run-b-callback"))
+
+	secret, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Get(context.Background(), "run-a-callback", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, "true", secret.GetLabels()[toolrun.CallbackSecretLabel])
+	require.Equal(t, []metav1.OwnerReference{{
+		APIVersion: "core.aktis.ai/v1alpha2", Kind: "ToolRun", Name: "run-a", UID: "run-uid",
+	}}, secret.GetOwnerReferences())
+}
+
+// A retry after the ToolRun was created but before its Secret was written
+// writes the Secret; a stale value under the same name is replaced.
+func TestLaunchRetryWritesTheCallbackSecret(t *testing.T) {
+	client := newFakeDynamic()
+	ctx := context.Background()
+	_, err := client.Resource(toolrun.ToolRunGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "core.aktis.ai/v1alpha2", "kind": "ToolRun",
+		"metadata": map[string]any{"name": "run-r", "namespace": "ns"},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = client.Resource(toolrun.SecretGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{"name": "run-r-callback", "namespace": "ns"},
+		"data":     map[string]any{toolrun.CallbackSecretKey: base64.StdEncoding.EncodeToString([]byte("stale"))},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	launcher := toolrun.NewK8sLauncher(client, "ns", testMaster)
+	require.NoError(t, launcher.Launch(ctx, toolrun.LaunchSpec{
+		Name: "run-r", ToolRef: "t", WorkflowID: "wf-9", CallbackURL: "http://gw/callback/wf-9/run-r",
+	}))
+	require.Equal(t, messaging.DeriveRunKey(testMaster, messaging.ToolRunKey, "wf-9", "run-r"),
+		callbackKey(t, client, "ns", "run-r-callback"))
+}
+
+func TestLaunchRequiresAMasterKeyAndWorkflow(t *testing.T) {
+	spec := toolrun.LaunchSpec{Name: "x", ToolRef: "y", WorkflowID: "wf", CallbackURL: "http://gw/callback/wf/x"}
+	require.ErrorContains(t, toolrun.NewK8sLauncher(newFakeDynamic(), "ns", "").Launch(context.Background(), spec), "master key")
+	spec.WorkflowID = ""
+	require.Error(t, toolrun.NewK8sLauncher(newFakeDynamic(), "ns", testMaster).Launch(context.Background(), spec))
 }
 
 // ToolRun.spec.readOnly (ADR 0048) is the structured write-gate a Job reads
 // as TOOL_READ_ONLY.
 func TestLaunchCarriesReadOnly(t *testing.T) {
 	client := newFakeDynamic()
-	launcher := toolrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "s", Key: "k"})
+	launcher := toolrun.NewK8sLauncher(client, "ns", testMaster)
 	require.NoError(t, launcher.Launch(context.Background(), toolrun.LaunchSpec{
-		Name: "run-ro", ToolRef: "t", CallbackURL: "http://gw/cb", ReadOnly: true,
+		Name: "run-ro", ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/cb", ReadOnly: true,
 	}))
 	obj, err := client.Resource(toolrun.ToolRunGVR).Namespace("ns").Get(context.Background(), "run-ro", metav1.GetOptions{})
 	require.NoError(t, err)
@@ -74,7 +155,7 @@ func TestLaunchCarriesReadOnly(t *testing.T) {
 }
 
 func TestLaunchValidatesSpec(t *testing.T) {
-	launcher := toolrun.NewK8sLauncher(newFakeDynamic(), "ns", toolrun.SecretRef{Name: "s", Key: "k"})
+	launcher := toolrun.NewK8sLauncher(newFakeDynamic(), "ns", testMaster)
 	require.Error(t, launcher.Launch(context.Background(), toolrun.LaunchSpec{Name: "x", ToolRef: "y"})) // no callback URL
 }
 
@@ -82,10 +163,11 @@ func TestLaunchValidatesSpec(t *testing.T) {
 // 0032 §1), merged over the Tool's static secretEnv by the reconciler.
 func TestLaunchWritesSecretEnv(t *testing.T) {
 	client := newFakeDynamic()
-	launcher := toolrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+	launcher := toolrun.NewK8sLauncher(client, "ns", testMaster)
 
 	require.NoError(t, launcher.Launch(context.Background(), toolrun.LaunchSpec{
 		Name:        "run-gh",
+		WorkflowID:  "wf-1",
 		ToolRef:     "github",
 		CallbackURL: "http://gateway/callback/wf-1/run-gh",
 		SecretEnv: []toolrun.SecretEnvVar{{
@@ -107,7 +189,7 @@ func TestLaunchWritesSecretEnv(t *testing.T) {
 
 	t.Run("omitted entirely when there are no credentials", func(t *testing.T) {
 		require.NoError(t, launcher.Launch(context.Background(), toolrun.LaunchSpec{
-			Name: "run-plain", ToolRef: "web-fetch", CallbackURL: "http://gateway/callback/wf-1/run-plain",
+			Name: "run-plain", WorkflowID: "wf-1", ToolRef: "web-fetch", CallbackURL: "http://gateway/callback/wf-1/run-plain",
 		}))
 		plain, err := client.Resource(toolrun.ToolRunGVR).Namespace("ns").Get(context.Background(), "run-plain", metav1.GetOptions{})
 		require.NoError(t, err)
@@ -120,7 +202,7 @@ func TestLaunchWritesSecretEnv(t *testing.T) {
 	// Job-build time, surfacing as an opaque launch failure minutes later.
 	t.Run("rejects an incomplete secret reference", func(t *testing.T) {
 		err := launcher.Launch(context.Background(), toolrun.LaunchSpec{
-			Name: "run-bad", ToolRef: "github", CallbackURL: "http://gateway/callback/wf-1/run-bad",
+			Name: "run-bad", WorkflowID: "wf-1", ToolRef: "github", CallbackURL: "http://gateway/callback/wf-1/run-bad",
 			SecretEnv: []toolrun.SecretEnvVar{{Name: "GITHUB_TOKEN"}},
 		})
 		require.ErrorContains(t, err, "secretEnv[0]")
@@ -129,7 +211,7 @@ func TestLaunchWritesSecretEnv(t *testing.T) {
 
 func TestGetStatus(t *testing.T) {
 	client := newFakeDynamic()
-	launcher := toolrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "s", Key: "k"})
+	launcher := toolrun.NewK8sLauncher(client, "ns", testMaster)
 
 	t.Run("missing CR reports not found without error", func(t *testing.T) {
 		status, err := launcher.GetStatus(context.Background(), "nope")

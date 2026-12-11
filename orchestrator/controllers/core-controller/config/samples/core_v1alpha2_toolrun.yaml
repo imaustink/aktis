@@ -1,4 +1,6 @@
-# Normally created by the engine. Only kind job Tools have ToolRuns.
+# Normally created by the engine. Only kind job Tools have ToolRuns. The
+# engine also writes the run's callback Secret (<run>-callback), holding a
+# key valid for this run only (docs/security.md).
 apiVersion: core.aktis.ai/v1alpha2
 kind: ToolRun
 metadata:
@@ -10,5 +12,5 @@ spec:
   toolRef: web-fetch
   args: ["https://example.com"]
   callback:
-    url: http://agent-orchestrator-callback.aktis.svc:8080/callback/wf/run
-    secretRef: { name: agent-orchestrator-secrets, key: AGENT_CALLBACK_SECRET }
+    url: http://agent-orchestrator-callback.aktis.svc:8080/callback/wf/web-fetch-run
+    secretRef: { name: web-fetch-run-callback, key: AKTIS_CALLBACK_SECRET }

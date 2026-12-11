@@ -22,8 +22,8 @@ func (l *FakeLauncher) Launch(_ context.Context, spec LaunchSpec) error {
 	l.mu.Lock()
 	l.launched[spec.Name] = spec
 	l.mu.Unlock()
-	log.Printf("[fake toolrun] %q launched: tool=%s args=%v secretEnv=%v — post signed events to %s",
-		spec.Name, spec.ToolRef, spec.Args, secretEnvNames(spec.SecretEnv), spec.CallbackURL)
+	log.Printf("[fake toolrun] %q launched: tool=%s args=%v secretEnv=%v — post events to %s signed with this run's key, messaging.DeriveRunKey(AGENT_CALLBACK_SECRET, %q, %q, %q)",
+		spec.Name, spec.ToolRef, spec.Args, secretEnvNames(spec.SecretEnv), spec.CallbackURL, "toolrun", spec.WorkflowID, spec.Name)
 	return nil
 }
 

@@ -65,7 +65,7 @@ type downResponse struct {
 
 func (s *CallbackServer) handleAgentUp(c *gin.Context) {
 	workflowID, runID := c.Param("workflowID"), c.Param("jobID")
-	raw, ok := s.readSigned(c, maxCallbackBody)
+	raw, ok := s.readSigned(c, workflowID, runID, maxCallbackBody)
 	if !ok {
 		return
 	}
@@ -104,7 +104,7 @@ func (s *CallbackServer) handleAgentDown(c *gin.Context) {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "this gateway cannot query workflows"})
 		return
 	}
-	raw, ok := s.readSigned(c, maxDownRequestBody)
+	raw, ok := s.readSigned(c, workflowID, runID, maxDownRequestBody)
 	if !ok {
 		return
 	}
@@ -178,9 +178,11 @@ func (s *CallbackServer) queryOutbox(ctx context.Context, workflowID string, aft
 	return msgs, 0, nil
 }
 
-// readSigned reads a body of at most limit bytes and verifies its signature,
-// answering the request itself when either fails.
-func (s *CallbackServer) readSigned(c *gin.Context, limit int64) ([]byte, bool) {
+// readSigned reads a body of at most limit bytes and verifies its signature
+// with the key of the agent run the path names, answering the request itself
+// when either fails. The key binds the workflow ID too: the down poll reads
+// that workflow's outbox, so one run's key must not open another workflow's.
+func (s *CallbackServer) readSigned(c *gin.Context, workflowID, runID string, limit int64) ([]byte, bool) {
 	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, limit+1))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "read body: " + err.Error()})
@@ -191,7 +193,8 @@ func (s *CallbackServer) readSigned(c *gin.Context, limit int64) ([]byte, bool) 
 		return nil, false
 	}
 	// Signature over the exact raw body, before any parsing.
-	if err := messaging.Verify(s.secret, raw, c.GetHeader(messaging.SignatureHeader)); err != nil {
+	key := messaging.DeriveRunKey(s.master, messaging.AgentRunKey, workflowID, runID)
+	if err := messaging.Verify(key, raw, c.GetHeader(messaging.SignatureHeader)); err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "signature verification failed"})
 		return nil, false
 	}

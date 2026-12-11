@@ -25,6 +25,9 @@ docker run -d --rm -p 6334:6334 qdrant/qdrant      # vector store
 export OPENAI_API_KEY=sk-...
 go run ./cmd/dev-seed
 
+# The callback master key: worker and gateway need the same value.
+export AGENT_CALLBACK_SECRET=$(openssl rand -hex 32)
+
 # 3. Worker — fake tool mode: launches are logged, you play the tool by hand
 QDRANT_HOST=127.0.0.1 \
 TOOLRUN_MODE=fake \
@@ -32,7 +35,6 @@ CALLBACK_BASE_URL=http://127.0.0.1:8081 \
 go run ./cmd/worker                                # terminal 2
 
 # 4. Gateway — everyone resolves to a dev identity with the "cook" role
-AGENT_CALLBACK_SECRET=$(openssl rand -hex 32) \
 AGENT_DEFAULT_SUBJECT=user:dev \
 AGENT_DEFAULT_ROLES=cook \
 go run ./cmd/gateway                               # terminal 3
@@ -47,16 +49,20 @@ curl -s localhost:8080/v1/chat/completions \
 ```
 
 With `TOOLRUN_MODE=fake` the worker log prints each tool launch and its
-callback URL. Play the tool by posting a signed event (use the same secret
-you gave the gateway):
+callback URL. Play the tool by posting a signed event. A run signs with its
+own key, derived from the master for that run
+(`internal/messaging/runkey.go`); the master itself is refused:
 
 ```bash
 SECRET=<the AGENT_CALLBACK_SECRET value>
-URL=<callback URL from the worker log>
+URL=<callback URL from the worker log>     # .../callback/<workflow id>/<job id>
+WF=<workflow id from the callback URL>
 JOB=<job id from the worker log>
+KEY=$(printf 'aktis.callback-key.v1\0toolrun\0%d:%s\0%s' "${#WF}" "$WF" "$JOB" \
+  | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)
 BODY='{"job_id":"'$JOB'","seq":1,"ts":"2026-01-01T00:00:00Z","type":"succeeded","result":"# Pasta\nBoil water."}'
 curl -X POST "$URL" \
-  -H "x-signature: sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $NF}')" \
+  -H "x-signature: sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$KEY" | awk '{print $NF}')" \
   -d "$BODY"
 ```
 
@@ -101,13 +107,11 @@ kubectl create namespace $NS
 kubectl -n $NS create secret generic durable-agents-secrets \
   --from-literal=OPENAI_API_KEY=<key>
 
-# Callback HMAC — SAME value in BOTH namespaces:
-# gateway verifies with it; the controller injects it into tool Jobs to sign.
-SECRET=$(openssl rand -hex 32)
+# Callback master key, release namespace only: the gateway verifies with
+# per-run keys derived from it, and the worker writes each run's own key into
+# a Secret <run>-callback in $CATALOG_NS for that run's pod.
 kubectl -n $NS create secret generic durable-agents-callback \
-  --from-literal=AGENT_CALLBACK_SECRET="$SECRET"
-kubectl -n $CATALOG_NS create secret generic durable-agents-callback \
-  --from-literal=AGENT_CALLBACK_SECRET="$SECRET"
+  --from-literal=AGENT_CALLBACK_SECRET="$(openssl rand -hex 32)"
 ```
 
 ### Images

@@ -140,8 +140,31 @@ A pod agent's two-way channel uses the same URL and secret
 ([messaging.md](messaging.md#agents-in-a-cluster)), and there the secret is
 required: the gateway refuses an unsigned or mis-signed `up` or `down` with
 401, so knowing a run's id is not enough to speak for its agent or read its
-prompts and tool results. The secret is the gateway's one callback secret,
-shared by every run it launches, not a per-run key.
+prompts and tool results.
+
+`AKTIS_CALLBACK_SECRET` is a **per-run key**, so a pod that reads its own env
+(an agent pod runs model-driven shell, so assume it does) can sign only for
+its own run:
+
+- The engine holds one master key (`AGENT_CALLBACK_SECRET`, gateway and
+  worker only). For each run the worker derives
+  `HMAC-SHA256(master, kind ‖ workflowId ‖ runId)`, with `kind` `agentrun` or
+  `toolrun` and the IDs its callback URL `<base>/callback/<workflowId>/<runId>`
+  carries ([runkey.go](../orchestrator/engines/temporal/internal/messaging/runkey.go)).
+- It writes that key into a Secret `<run>-callback` owned by the AgentRun or
+  ToolRun (garbage-collected with it) and names it in `spec.callback.secretRef`;
+  core-controller passes it to the pod by `secretKeyRef`.
+- The gateway derives the key again from the request path and verifies with
+  it. A signature made with another run's key, with the same run ID under
+  another workflow, with a tool run's key on an agent route (or the reverse),
+  or with the master key itself is refused with 401. The workflow ID is part
+  of the key because a `down` poll reads that workflow's outbox.
+
+The master key never reaches a run's pod. Anyone who can create an AgentRun
+or ToolRun can still point `spec.callback.secretRef` at any Secret in its
+namespace. Keep CR creation to the engine, and where you can, keep the
+master's Secret out of the run namespace (temporal-engine `catalog.namespace`,
+which defaults to the release namespace, where the master lives).
 
 See [docs/messaging.md](messaging.md#http-callback-security) for the full
 callback contract.

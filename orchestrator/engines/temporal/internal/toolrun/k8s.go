@@ -11,6 +11,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/catalog"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/messaging"
 )
 
 var ToolRunGVR = schema.GroupVersionResource{
@@ -19,27 +20,28 @@ var ToolRunGVR = schema.GroupVersionResource{
 	Resource: "toolruns",
 }
 
-// SecretRef points at the HMAC callback secret in the ToolRun's namespace;
-// the controller injects it into the Job as AKTIS_CALLBACK_SECRET. The
-// gateway must hold the same secret value to verify signatures.
-type SecretRef struct {
-	Name string
-	Key  string
-}
-
 type K8sLauncher struct {
 	client    dynamic.Interface
 	namespace string
-	secretRef SecretRef
+	// masterKey is the gateway's callback master key (AGENT_CALLBACK_SECRET).
+	// Only the key derived from it for each run is written anywhere.
+	masterKey string
 }
 
-func NewK8sLauncher(client dynamic.Interface, namespace string, secretRef SecretRef) *K8sLauncher {
-	return &K8sLauncher{client: client, namespace: namespace, secretRef: secretRef}
+// NewK8sLauncher launches ToolRuns in namespace. Each run's pod signs its
+// callbacks with a key derived from masterKey for that run alone, written
+// into the run's own callback Secret (EnsureCallbackSecret).
+func NewK8sLauncher(client dynamic.Interface, namespace, masterKey string) *K8sLauncher {
+	return &K8sLauncher{client: client, namespace: namespace, masterKey: masterKey}
 }
 
 func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
-	if spec.Name == "" || spec.ToolRef == "" || spec.CallbackURL == "" {
-		return fmt.Errorf("launch spec requires name, toolRef, and callbackURL")
+	if spec.Name == "" || spec.ToolRef == "" || spec.CallbackURL == "" || spec.WorkflowID == "" {
+		return fmt.Errorf("launch spec requires name, toolRef, workflowID, and callbackURL")
+	}
+	key := messaging.DeriveRunKey(l.masterKey, messaging.ToolRunKey, spec.WorkflowID, spec.Name)
+	if key == "" {
+		return fmt.Errorf("launch %s: no callback master key configured", spec.Name)
 	}
 
 	crSpec := map[string]any{
@@ -47,8 +49,8 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 		"callback": map[string]any{
 			"url": spec.CallbackURL,
 			"secretRef": map[string]any{
-				"name": l.secretRef.Name,
-				"key":  l.secretRef.Key,
+				"name": CallbackSecretName(spec.Name),
+				"key":  CallbackSecretKey,
 			},
 		},
 	}
@@ -95,14 +97,19 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 		"spec": crSpec,
 	}}
 
-	_, err := l.client.Resource(ToolRunGVR).Namespace(l.namespace).Create(ctx, toolRun, metav1.CreateOptions{})
+	runs := l.client.Resource(ToolRunGVR).Namespace(l.namespace)
+	created, err := runs.Create(ctx, toolRun, metav1.CreateOptions{})
 	if errors.IsAlreadyExists(err) {
-		return nil // activity retry after a successful create
-	}
-	if err != nil {
+		// An activity retry after a successful create. The earlier attempt
+		// may have failed before writing the callback Secret.
+		created, err = runs.Get(ctx, spec.Name, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("read ToolRun %s for its callback secret: %w", spec.Name, err)
+		}
+	} else if err != nil {
 		return fmt.Errorf("create ToolRun %s (tool %s): %w", spec.Name, spec.ToolRef, err)
 	}
-	return nil
+	return EnsureCallbackSecret(ctx, l.client, created, key)
 }
 
 func (l *K8sLauncher) GetStatus(ctx context.Context, name string) (Status, error) {

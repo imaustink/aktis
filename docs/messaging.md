@@ -137,6 +137,10 @@ ADR 0065 §3). `HttpChannel` in
 runtime's side; the engine gateway's
 [agentchannel.go](../orchestrator/engines/temporal/internal/gateway/agentchannel.go)
 is the other ([ADR 0064](adr/0064-remove-nats-and-redis.md) §3).
+`AKTIS_CALLBACK_SECRET` is a key for this run alone, derived by the engine
+from its master key and the workflow and run IDs in the URL; the gateway
+verifies each request with the key of the run its path names
+([security.md](security.md)).
 
 - **Up:** `POST <callbackUrl>/up`, the agent message as the body, signed
   `x-signature: sha256=<hmac>` like a tool event. The gateway validates it and

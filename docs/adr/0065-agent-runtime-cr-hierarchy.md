@@ -188,6 +188,16 @@ Where the implementation refines or departs from the bullets above:
   namespace and name under a key only the controller and proxy read. The pod
   references it for `HTTPS_PROXY`/`HTTP_PROXY`; the proxy also checks the
   source IP against the run's pods.
+- **Callback key.** `AKTIS_CALLBACK_SECRET` is a key for the pod's own run
+  only, not the engine's callback secret: HMAC-SHA256 of the master
+  (`AGENT_CALLBACK_SECRET`) over the run's kind (`agentrun`/`toolrun`),
+  workflow ID and run ID, the IDs its callback URL
+  `<base>/callback/<workflowId>/<runId>` carries. The engine's worker writes
+  it into a Secret `<run>-callback`, owned by the run, and names that Secret
+  in `spec.callback.secretRef`; the gateway derives the key again from the
+  request path and verifies with it. A pod that reads its env can sign only
+  for its own run: not another run's events, `up` messages or `down` polls,
+  and the master key itself verifies nowhere. Tool runs get the same.
 - **Placeholders.** Deterministic, non-secret strings
   (`aktis-placeholder-secret-<hash>`, `aktis-placeholder-idp-<name>`,
   `aktis-placeholder-githubapp-<hash>`) computed the same way by controller

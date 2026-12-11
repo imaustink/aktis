@@ -88,6 +88,12 @@ receiver on port 8080. The controller wires the callback in by env:
 | `ToolRun` | `AKTIS_TRANSPORT=callback`, `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET` (secretKeyRef), `TOOL_READ_ONLY` when read-only, plus the Tool's `env`/`secretEnv` |
 | `AgentRun` | `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET` (secretKeyRef), `AKTIS_RUN_ID`, `AKTIS_REVISION`, the telemetry variables (`OTEL_*`, `TRACEPARENT`) when the engine set an endpoint, plus the runtime workload's `env`/`secretEnv` and the run's `secretEnv`. Nothing else: the agent's channel to its workflow (ADR 0064) carries the rest. |
 
+`AKTIS_CALLBACK_SECRET` comes from whatever `spec.callback.secretRef` names.
+The temporal engine points it at a Secret `<run>-callback` it writes per run,
+holding a key valid for that run only; the gateway rejects any other key,
+the engine's master included ([docs/security.md](../../../docs/security.md)).
+A run created by hand needs that run's key, not the master.
+
 A revision's skills are mounted read-only at `/etc/aktis/skills/<name>`
 (from the revision's skills ConfigMap, or an OCI image volume); their paths
 reach the agent in its `config`, not as an env var.
