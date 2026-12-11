@@ -210,6 +210,7 @@ export interface AgentRunItem {
     goal?: string;
     readOnly?: boolean;
     params?: Record<string, string>;
+    secretEnv?: { name: string }[];
     /** Who launched it, from where (the engine's launch record). */
     launch?: { entryPoint?: string; launchedBy?: string };
   };
@@ -525,6 +526,67 @@ export async function withPortForward<T>(
  * assertion about missing env vars, or as a wait that times out, with nothing
  * saying which agent actually ran.
  */
+/** An AgentRun as {@link runLaunchedDuring} first saw it. */
+export interface LaunchedRun {
+  name: string;
+  agentRef?: string;
+  /** `spec.secretEnv` entry NAMES, as {@link agentRunSecretEnvNames} reads them. */
+  secretEnvNames: string[];
+}
+
+/**
+ * The first AgentRun this file launched since `since`, watched for WHILE
+ * `turn` runs and, failing that, for up to `timeoutMs` after it.
+ *
+ * Why not `chatTurn` and then `waitFor(agentRunsSince)`: a chat turn returns
+ * when the agent's turn ends, and a run the engine gave up on is gone by then.
+ * The Temporal engine deletes the AgentRun of an agent that went silent past
+ * its idle window (StopAgentRun), and a real `claude-code-swe-agent` holding
+ * the suite's placeholder credential sometimes does: it waits on
+ * api.anthropic.com instead of failing on the 401 at once. Looking only after
+ * the turn then misses a run that launched exactly as the spec asserts, for
+ * its whole budget. So the run is recorded as first seen -- its agent and
+ * secret env names with it, which a deleted CR can no longer answer.
+ */
+export async function runLaunchedDuring<T>(
+  since: Date,
+  what: string,
+  turn: () => Promise<T>,
+  { timeoutMs = 420_000 }: { timeoutMs?: number } = {},
+): Promise<{ run: LaunchedRun; result: T }> {
+  let seen: LaunchedRun | undefined;
+  const probe = async (): Promise<LaunchedRun | undefined> => {
+    if (!seen) {
+      const item = (await agentRunItemsSince(since))[0];
+      if (item) {
+        seen = {
+          name: item.metadata.name,
+          agentRef: item.spec?.agentRef,
+          secretEnvNames: (item.spec?.secretEnv ?? []).map((e) => e.name),
+        };
+      }
+    }
+    return seen;
+  };
+  let turnOver = false;
+  const watching = (async () => {
+    while (!seen && !turnOver) {
+      await withDeadline(probe(), PROBE_TIMEOUT_MS).catch(() => undefined);
+      if (!seen && !turnOver) await new Promise((r) => setTimeout(r, 1_000));
+    }
+  })();
+  let result: T;
+  try {
+    result = await turn();
+  } finally {
+    turnOver = true;
+    await watching;
+  }
+  // A turn may also end before its launch shows (a parked turn resumed later).
+  const run = await waitFor(what, probe, { timeoutMs });
+  return { run, result };
+}
+
 export async function agentRunAgentRef(agentRunName: string): Promise<string | undefined> {
   const cr = await kubectlJson<{ spec?: { agentRef?: string } }>(["get", "agentrun", agentRunName]);
   return cr.spec?.agentRef;
@@ -550,7 +612,8 @@ export async function agentRunSecretEnvNames(agentRunName: string): Promise<stri
  * Deletes AgentRun CRs created at or after `since`, plus the Kubernetes
  * Secrets each one owns.
  *
- * Nothing else deletes them. The controller sets a TTL on the Job it creates,
+ * Little else deletes them (the engine deletes only a run it gave up on, see
+ * {@link runLaunchedDuring}). The controller sets a TTL on the Job it creates,
  * so Jobs disappear -- but the AgentRun CR and its `<run>-identity` Secret
  * persist indefinitely. A suite that triggers a handful of runs per execution
  * therefore leaves permanent residue: 50 CRs and 26 Secrets had accumulated
