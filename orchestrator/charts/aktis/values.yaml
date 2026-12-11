@@ -416,6 +416,12 @@ egress:
   # always there). Anything listed bypasses the proxy, so the NetworkPolicy
   # must allow it some other way.
   noProxy: []
+  # ServiceAccounts in runNamespace the proxy may mint tokens for, for
+  # EgressPolicy auth.serviceAccountToken (agent pods mount no token; the
+  # proxy sets one for the pod's own ServiceAccount on requests to the API
+  # server). Empty: any ServiceAccount there, which lets the proxy mint for
+  # any of them. List the agent runtimes' ServiceAccounts to narrow it.
+  tokenServiceAccounts: []
   # Extra roots the proxy trusts upstream (a private registry's CA, ...): a
   # ConfigMap key in the release namespace.
   upstreamCA:

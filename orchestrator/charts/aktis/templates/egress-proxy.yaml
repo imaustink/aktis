@@ -5,9 +5,13 @@
     Deployment (HA: replicas, PDB, anti-affinity), Service, ServiceAccount
     and a namespaced Role. It reads AgentRuns, AgentRevisions,
     EgressPolicies, IdentityProviders and agent pods (informers), `get`s the
-    Secrets holding credentials it injects (never list/watch), and owns its
-    CA Secret and the CA ConfigMap agent pods mount. It `update`s only the
-    Secrets in egress.writableSecrets (static claudeOAuth logins it renews).
+    Secrets holding credentials it injects (never list/watch), mints tokens
+    for run pods' ServiceAccounts (`serviceaccounts/token` create, for
+    auth.serviceAccountToken), and owns its CA Secret and the CA ConfigMap
+    agent pods mount. It `update`s only the Secrets in egress.writableSecrets
+    (static claudeOAuth logins it renews). Its own ServiceAccount token stays
+    mounted: it is the proxy's cluster identity, and its ca.crt is the cluster
+    CA it verifies the API server with.
   - The HMAC key Secret a run's proxy credential is derived from (generated
     once and kept).
   - `<release>-egress`: the EGRESS_* settings core-controller reads (envFrom,
@@ -131,6 +135,17 @@ rules:
       {{- end }}
     verbs: ["update"]
   {{- end }}
+  # Tokens for a run pod's own ServiceAccount (EgressPolicy
+  # auth.serviceAccountToken: kubectl in the pod, which mounts no token).
+  # Minted bound to the pod, which the API server checks runs as that
+  # ServiceAccount.
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    {{- with $.Values.egress.tokenServiceAccounts }}
+    resourceNames:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    verbs: ["create"]
   {{- else }}
   # Its CA keypair: created on first start, read after.
   - apiGroups: [""]

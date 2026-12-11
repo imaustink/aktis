@@ -102,6 +102,8 @@ claudeCodeSweAgent:
   # entry, so both are dry-run applied against the API server.
   clusterRead:
     enabled: true
+    # Renders the API server destination with auth.serviceAccountToken.
+    apiServerOrigin: https://10.96.0.1
     extraRules:
       - apiGroups: ["cert-manager.io"]
         resources: ["*"]

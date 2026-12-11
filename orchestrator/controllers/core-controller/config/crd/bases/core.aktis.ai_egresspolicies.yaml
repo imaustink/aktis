@@ -58,7 +58,8 @@ spec:
                         description: |-
                           EgressAuth is a header the egress proxy sets on requests to a destination,
                           so the pod never holds the credential (ADR 0065 §5). Exactly one source:
-                          secretKeyRef, identityProvider, githubApp or claudeOAuth.
+                          secretKeyRef, identityProvider, githubApp, claudeOAuth or
+                          serviceAccountToken.
 
                           The pod holds a placeholder instead (a fixed, non-secret string the
                           controller puts where the credential's env var would be). The proxy
@@ -235,15 +236,24 @@ spec:
                             - key
                             - name
                             type: object
+                          serviceAccountToken:
+                            description: |-
+                              serviceAccountToken mints a token for the run pod's ServiceAccount, for
+                              the cluster's API server (use scheme bearer). The core-controller also
+                              gives the pod a kubeconfig for the first destination whose default auth
+                              is this (ADR 0065 §5).
+                            type: object
                         required:
                         - header
                         type: object
                         x-kubernetes-validations:
                         - message: exactly one of secretKeyRef, identityProvider,
-                            githubApp or claudeOAuth must be set
+                            githubApp, claudeOAuth or serviceAccountToken must be
+                            set
                           rule: '(has(self.secretKeyRef) ? 1 : 0) + (has(self.identityProvider)
                             ? 1 : 0) + (has(self.githubApp) ? 1 : 0) + (has(self.claudeOAuth)
-                            ? 1 : 0) == 1'
+                            ? 1 : 0) + (has(self.serviceAccountToken) ? 1 : 0) ==
+                            1'
                         - message: prefix applies only to scheme raw
                           rule: '!has(self.prefix) || !has(self.scheme) || self.scheme
                             == ''raw'''
@@ -423,15 +433,22 @@ spec:
                           - key
                           - name
                           type: object
+                        serviceAccountToken:
+                          description: |-
+                            serviceAccountToken mints a token for the run pod's ServiceAccount, for
+                            the cluster's API server (use scheme bearer). The core-controller also
+                            gives the pod a kubeconfig for the first destination whose default auth
+                            is this (ADR 0065 §5).
+                          type: object
                       required:
                       - header
                       type: object
                       x-kubernetes-validations:
-                      - message: exactly one of secretKeyRef, identityProvider, githubApp
-                          or claudeOAuth must be set
+                      - message: exactly one of secretKeyRef, identityProvider, githubApp,
+                          claudeOAuth or serviceAccountToken must be set
                         rule: '(has(self.secretKeyRef) ? 1 : 0) + (has(self.identityProvider)
                           ? 1 : 0) + (has(self.githubApp) ? 1 : 0) + (has(self.claudeOAuth)
-                          ? 1 : 0) == 1'
+                          ? 1 : 0) + (has(self.serviceAccountToken) ? 1 : 0) == 1'
                       - message: prefix applies only to scheme raw
                         rule: '!has(self.prefix) || !has(self.scheme) || self.scheme
                           == ''raw'''

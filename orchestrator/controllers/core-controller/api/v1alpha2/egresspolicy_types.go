@@ -82,15 +82,26 @@ type EgressGitHubApp struct {
 	ReadOnlyPermissions map[string]string `json:"readOnlyPermissions,omitempty"`
 }
 
+// EgressServiceAccountToken makes the egress proxy present the run pod's own
+// Kubernetes identity: it mints a short-lived token for the pod's
+// ServiceAccount through the TokenRequest API, bound to the pod (so it stops
+// working when the pod goes) and with the API server's default audience, and
+// caches it until shortly before it expires. Agent pods in egress mode mount
+// no ServiceAccount token, so this is how kubectl in the pod reaches the API
+// server. The proxy verifies the upstream with the cluster's CA, not the
+// public roots: the token only ever goes to the cluster's own API server.
+type EgressServiceAccountToken struct{}
+
 // EgressAuth is a header the egress proxy sets on requests to a destination,
 // so the pod never holds the credential (ADR 0065 §5). Exactly one source:
-// secretKeyRef, identityProvider, githubApp or claudeOAuth.
+// secretKeyRef, identityProvider, githubApp, claudeOAuth or
+// serviceAccountToken.
 //
 // The pod holds a placeholder instead (a fixed, non-secret string the
 // controller puts where the credential's env var would be). The proxy
 // replaces whatever the client sent in `header` with the real value, and
 // drops any header that still carries a placeholder.
-// +kubebuilder:validation:XValidation:rule="(has(self.secretKeyRef) ? 1 : 0) + (has(self.identityProvider) ? 1 : 0) + (has(self.githubApp) ? 1 : 0) + (has(self.claudeOAuth) ? 1 : 0) == 1",message="exactly one of secretKeyRef, identityProvider, githubApp or claudeOAuth must be set"
+// +kubebuilder:validation:XValidation:rule="(has(self.secretKeyRef) ? 1 : 0) + (has(self.identityProvider) ? 1 : 0) + (has(self.githubApp) ? 1 : 0) + (has(self.claudeOAuth) ? 1 : 0) + (has(self.serviceAccountToken) ? 1 : 0) == 1",message="exactly one of secretKeyRef, identityProvider, githubApp, claudeOAuth or serviceAccountToken must be set"
 // +kubebuilder:validation:XValidation:rule="!has(self.prefix) || !has(self.scheme) || self.scheme == 'raw'",message="prefix applies only to scheme raw"
 type EgressAuth struct {
 	// header to set, e.g. "Authorization".
@@ -130,6 +141,13 @@ type EgressAuth struct {
 	// request passes with its own header.
 	// +optional
 	ClaudeOAuth *EgressClaudeOAuth `json:"claudeOAuth,omitempty"`
+
+	// serviceAccountToken mints a token for the run pod's ServiceAccount, for
+	// the cluster's API server (use scheme bearer). The core-controller also
+	// gives the pod a kubeconfig for the first destination whose default auth
+	// is this (ADR 0065 §5).
+	// +optional
+	ServiceAccountToken *EgressServiceAccountToken `json:"serviceAccountToken,omitempty"`
 }
 
 // EgressDestination is one origin agent pods may reach.

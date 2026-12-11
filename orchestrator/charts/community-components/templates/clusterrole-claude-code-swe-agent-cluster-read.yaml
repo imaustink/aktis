@@ -1,11 +1,13 @@
 {{- /*
 Read-only access to THIS cluster for claude-code-swe-agent's run pods
 (claudeCodeSweAgent.clusterRead in values.yaml), so a debugging task can run
-plain `kubectl` against the cluster it runs in: the run pod mounts the
-ServiceAccount token and kubectl falls back to in-cluster config.
+plain `kubectl` against the cluster it runs in, as the run pod's
+ServiceAccount: with egress enforcement on, through the egress proxy, which
+sets a token it mints for that ServiceAccount (the pod mounts none); with it
+off, with the token the pod mounts.
 
 get/list/watch only (plus pods/log), never create/update/patch/delete/exec.
-Secrets are deliberately absent: the token sits in a pod running arbitrary
+Secrets are deliberately absent: this access is driven by arbitrary
 model-driven shell, so RBAC -- not an application-layer filter like
 kubectlReadonly's -- is the only boundary. RBAC objects are readable so the
 agent can explain "why is X forbidden"; they hold no secret material.

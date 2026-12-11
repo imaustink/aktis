@@ -18,7 +18,9 @@
     REST API), with the GitHub App (the proxy mints installation tokens,
     read-only on a read-only run, scoped to the run's target repository) as
     the default and the caller's linked `github` token or the static PAT as
-    alternates; plus GitHub's content hosts without auth.
+    alternates; plus GitHub's content hosts without auth; plus, with
+    clusterRead, the cluster's API server with the run pod's own
+    ServiceAccount token (auth.serviceAccountToken).
   - swe-build: package registries (egress.buildOrigins) without auth, so
     builds and tests work.
 
@@ -126,10 +128,19 @@ spec:
     - origin: https://codeload.github.com
     - origin: https://*.githubusercontent.com
     {{- with $v.clusterRead }}
-    {{- if and .enabled .apiServerOrigin }}
-    # The cluster's API server for clusterRead (the ServiceAccount token is the
-    # pod's own; tunnelled).
+    {{- if .enabled }}
+    {{- if not .apiServerOrigin }}
+    {{- fail (printf "%s.clusterRead with egress.enabled needs clusterRead.apiServerOrigin (https://<KUBERNETES_SERVICE_HOST>): the run pod mounts no ServiceAccount token and reaches the API server only through the egress proxy" $agent.key) }}
+    {{- end }}
+    # The cluster's API server for clusterRead. The pod holds no
+    # ServiceAccount token: the proxy mints one for the pod's own
+    # ServiceAccount and sets it, and the core-controller gives the pod a
+    # kubeconfig for this origin (docs/adr/0065 §5).
     - origin: {{ .apiServerOrigin }}
+      auth:
+        header: Authorization
+        scheme: bearer
+        serviceAccountToken: {}
     {{- end }}
     {{- end }}
     {{- range $v.extraEgressDestinations }}

@@ -15,9 +15,10 @@ import (
 
 // credentials resolves an auth candidate to the credential for one run.
 type credentials struct {
-	store  Store
-	github *gitHubApps
-	claude *claudeLogins
+	store           Store
+	github          *gitHubApps
+	claude          *claudeLogins
+	serviceAccounts *serviceAccountTokens
 }
 
 // credentialError is a credential the proxy could not produce for a run. Its
@@ -42,8 +43,97 @@ func (c *credentials) value(ctx context.Context, run *agentRun, rev *agentRevisi
 		return c.github.token(ctx, cand.namespace, a.GitHubApp, run)
 	case a.ClaudeOAuth != nil:
 		return c.claude.accessToken(ctx, c, run, rev, cand)
+	case a.ServiceAccountToken != nil:
+		return c.serviceAccounts.token(ctx, run)
 	}
 	return "", &credentialError{"auth has no source"}
+}
+
+// Lifetime of a minted ServiceAccount token, and how long before expiry a
+// cached one is replaced. The API server's minimum is 10 minutes.
+const (
+	serviceAccountTokenTTL     = 30 * time.Minute
+	serviceAccountTokenRefresh = 10 * time.Minute
+)
+
+// serviceAccountTokens mints and caches tokens for run pods' ServiceAccounts
+// (EgressPolicy auth.serviceAccountToken). Each is bound to the run's pod, so
+// the API server rejects it once the pod is gone, and it is only ever minted
+// for the ServiceAccount that pod runs as.
+type serviceAccountTokens struct {
+	store  Store
+	now    func() time.Time
+	minted func()
+
+	mu       sync.Mutex
+	tokens   map[string]cachedToken
+	inflight map[string]*sync.Mutex
+}
+
+func newServiceAccountTokens(st Store) *serviceAccountTokens {
+	return &serviceAccountTokens{store: st, now: time.Now, tokens: map[string]cachedToken{}, inflight: map[string]*sync.Mutex{}}
+}
+
+func (s *serviceAccountTokens) fresh(key string) (string, bool) {
+	t, ok := s.tokens[key]
+	if ok && s.now().Before(t.expires.Add(-serviceAccountTokenRefresh)) {
+		return t.token, true
+	}
+	return "", false
+}
+
+// token is a token for the ServiceAccount of run's pod.
+func (s *serviceAccountTokens) token(ctx context.Context, run *agentRun) (string, error) {
+	ns := run.Metadata.Namespace
+	pod := s.store.RunPod(ns, run.Metadata.Name)
+	if pod == nil {
+		return "", &credentialError{"serviceAccountToken: the run has no running pod"}
+	}
+	key := ns + "/" + pod.ServiceAccount + "/" + pod.UID
+
+	s.mu.Lock()
+	if t, ok := s.fresh(key); ok {
+		s.mu.Unlock()
+		return t, nil
+	}
+	lock, ok := s.inflight[key]
+	if !ok {
+		lock = &sync.Mutex{}
+		s.inflight[key] = lock
+	}
+	s.mu.Unlock()
+
+	// One mint per pod at a time; whoever waited reuses the result.
+	lock.Lock()
+	defer lock.Unlock()
+	s.mu.Lock()
+	if t, ok := s.fresh(key); ok {
+		s.mu.Unlock()
+		return t, nil
+	}
+	s.mu.Unlock()
+
+	tok, expires, err := s.store.ServiceAccountToken(ctx, ns, pod, serviceAccountTokenTTL)
+	if err != nil {
+		return "", &credentialError{fmt.Sprintf("serviceAccountToken: %v", err)}
+	}
+	if expires.IsZero() {
+		expires = s.now().Add(serviceAccountTokenTTL)
+	}
+	s.mu.Lock()
+	// Drop tokens that have expired (pods long gone) while here.
+	for k, t := range s.tokens {
+		if !s.now().Before(t.expires) {
+			delete(s.tokens, k)
+			delete(s.inflight, k)
+		}
+	}
+	s.tokens[key] = cachedToken{token: tok, expires: expires}
+	s.mu.Unlock()
+	if s.minted != nil {
+		s.minted()
+	}
+	return tok, nil
 }
 
 // identityProviderValue is the run's credential from an IdentityProvider:

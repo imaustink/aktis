@@ -201,7 +201,8 @@ Where the implementation refines or departs from the bullets above:
   and the master key itself verifies nowhere. Tool runs get the same.
 - **Placeholders.** Deterministic, non-secret strings
   (`aktis-placeholder-secret-<hash>`, `aktis-placeholder-idp-<name>`,
-  `aktis-placeholder-githubapp-<hash>`) computed the same way by controller
+  `aktis-placeholder-githubapp-<hash>`, `aktis-placeholder-claudeoauth-<id>`,
+  `aktis-placeholder-serviceaccount-token`) computed the same way by controller
   and proxy. The controller swaps a `secretEnv` entry for its placeholder when
   a destination in the run's policies (or the ModelConfig credential) uses the
   same Secret key, IdentityProvider, or GitHub App private key; everything
@@ -213,6 +214,23 @@ Where the implementation refines or departs from the bullets above:
   git). `alternateAuth` lists further credentials for one origin; the proxy
   uses the one whose placeholder the request presents, else `auth`. This is
   how a hybrid run reads as the user and writes as the App through one host.
+- **No ServiceAccount token in the pod.** Agent pods in egress mode set
+  `automountServiceAccountToken: false`; they still run as their
+  ServiceAccount. `auth.serviceAccountToken: {}` is the way back to the
+  Kubernetes API: the proxy mints a token for the run pod's own
+  ServiceAccount (TokenRequest, 30 minutes, bound to the pod, default
+  audience, cached until 10 minutes before expiry), sends it only to an
+  `https` upstream verified with the cluster CA (the proxy's own
+  `ca.crt`, or `CLUSTER_CA_FILE`), and presents its own leaf to the pod,
+  with an IP SAN when the origin is an IP such as the `kubernetes` Service.
+  The proxy's Role adds `serviceaccounts/token` create in the run
+  namespace (`egress.tokenServiceAccounts` narrows it by name). For the
+  first such destination the controller writes a kubeconfig into
+  `<run>-egress` (server the origin, CA the proxy's, `proxy-url` the run's
+  proxy URL, no credentials), mounts it alone at `/etc/aktis/kube/config`,
+  sets `KUBECONFIG`, and drops `egress.noProxy` entries that would cover the
+  API server. Outside egress mode the pod keeps its token (it holds its
+  real credentials anyway). Tool pods are unchanged.
 - **Per-user credentials** come from the run's credential Secret the engine
   already writes (keyed by env var name, referenced in the AgentRun's
   `secretEnv`), not from connection-broker: no new path for user tokens.

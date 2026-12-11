@@ -35,6 +35,11 @@ type Config struct {
 	VerifySourceIP bool
 	// UpstreamRoots verifies upstream TLS; nil means the system roots.
 	UpstreamRoots *x509.CertPool
+	// ClusterRoots verifies the upstream of a request that gets a
+	// ServiceAccount token (the cluster's API server): the cluster CA, and
+	// only it, so the token never goes anywhere else. Nil refuses those
+	// requests.
+	ClusterRoots *x509.CertPool
 	// DialTimeout bounds upstream dials. Default 10s.
 	DialTimeout time.Duration
 	// AllowPrivateUpstreams turns off the private-address guard (tests).
@@ -62,6 +67,8 @@ type Server struct {
 	metrics  *Metrics
 	log      *slog.Logger
 	upstream *http.Transport
+	// cluster is upstream verified with ClusterRoots (nil without them).
+	cluster *http.Transport
 }
 
 // NewServer builds the proxy. httpClient is used for GitHub App token mints.
@@ -72,7 +79,9 @@ func NewServer(cfg Config, st Store, ca *CA, metrics *Metrics, log *slog.Logger,
 	s := &Server{cfg: cfg, store: st, ca: ca, metrics: metrics, log: log}
 	gh := newGitHubApps(st, httpClient)
 	gh.minted = func() { metrics.inc("aktis_egress_github_tokens_minted_total") }
-	s.creds = &credentials{store: st, github: gh, claude: newClaudeLogins(cfg, st, httpClient, metrics, log)}
+	sat := newServiceAccountTokens(st)
+	sat.minted = func() { metrics.inc("aktis_egress_serviceaccount_tokens_minted_total") }
+	s.creds = &credentials{store: st, github: gh, claude: newClaudeLogins(cfg, st, httpClient, metrics, log), serviceAccounts: sat}
 	s.upstream = &http.Transport{
 		Proxy:                 nil,
 		DialContext:           s.dial,
@@ -83,6 +92,10 @@ func NewServer(cfg Config, st Store, ca *CA, metrics *Metrics, log *slog.Logger,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: time.Second,
+	}
+	if cfg.ClusterRoots != nil {
+		s.cluster = s.upstream.Clone()
+		s.cluster.TLSClientConfig = &tls.Config{RootCAs: cfg.ClusterRoots, MinVersion: tls.VersionTLS12}
 	}
 	return s
 }
@@ -331,6 +344,18 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 		// (Remote Control's session tokens) passes as sent.
 		cand = nil
 	}
+	transport := s.upstream
+	if cand != nil && cand.auth.ServiceAccountToken != nil {
+		// A ServiceAccount token goes only to a server the cluster CA vouches
+		// for, over TLS: never in clear, never to a publicly trusted host.
+		if s.cluster == nil || target.Scheme != "https" {
+			s.metrics.inc("aktis_egress_credential_errors_total", "source", cand.auth.sourceKind())
+			s.log.Warn("egress credential unavailable", "run", id.name(), "host", target.Hostname(), "source", cand.auth.sourceKind(), "error", "no cluster CA or not https")
+			http.Error(w, "aktis egress proxy: no credential for "+target.Hostname()+": serviceAccountToken needs an https origin and the proxy's cluster CA", http.StatusBadGateway)
+			return
+		}
+		transport = s.cluster
+	}
 	var value string
 	var modifyResponse func(*http.Response) error
 	if cand != nil {
@@ -379,7 +404,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 				}
 			}
 		},
-		Transport:      s.upstream,
+		Transport:      transport,
 		ModifyResponse: modifyResponse,
 		FlushInterval:  -1, // stream (SSE, chunked) as it arrives; Upgrade (WebSocket) is spliced
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

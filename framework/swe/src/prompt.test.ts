@@ -22,7 +22,7 @@ describe("buildSweTurnPrompt", () => {
     expect(bare).toContain("kubectl has no preconfigured cluster");
     const set = buildSweTurnPrompt({ instruction: "x", marker: null, awsProfiles: ["prod"], kubeInCluster: true });
     expect(set).toContain("`prod`");
-    expect(set).toContain("connected, with no kubeconfig");
+    expect(set).toContain("kubectl is already connected to the Kubernetes cluster this pod runs in");
   });
 
   it("adds the outcome section for a review", () => {

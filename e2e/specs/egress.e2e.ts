@@ -31,6 +31,12 @@ requireLocalClusterContext();
  *   :9443  in the policy without auth: tunnelled. The pod sees the upstream's
  *          own certificate, and its own (absent) Authorization.
  *   :10443 in no policy: the proxy refuses the CONNECT (403).
+ *   the cluster's API server (https://<kubernetes Service IP>), in the policy
+ *          with auth.serviceAccountToken: the pod mounts no ServiceAccount
+ *          token, so the proxy mints one for the pod's own ServiceAccount;
+ *          the API server's answer names that ServiceAccount, not
+ *          system:anonymous. The run also gets the credential-free
+ *          kubeconfig (KUBECONFIG) kubectl would use for that origin.
  *   direct to :9443, bypassing the proxy: the run's default-deny
  *          NetworkPolicy must stop it. That half needs a node that enforces
  *          NetworkPolicy. ferry enforces it in per-pod VMs (ferry-netpol), but
@@ -66,6 +72,8 @@ function fetchLine(reply: string, url: string, direct = false): string {
 describe("ADR 0065 §5: agent pod egress through the proxy", () => {
   let startedAt: Date;
   let reply = "";
+  /** https://<the kubernetes Service's ClusterIP>, as kubectl in a pod dials it. */
+  let apiOrigin = "";
 
   beforeAll(async () => {
     startedAt = await runsMark();
@@ -79,6 +87,8 @@ describe("ADR 0065 §5: agent pod egress through the proxy", () => {
     await applyManifest("fake-https-echo.yaml");
     await kubectl(["rollout", "status", "deploy/fake-https-echo", "--timeout=180s"]);
     await upsertSecret(SECRET, "token", TOKEN, label);
+    const apiService = await kubectlJson<{ spec: { clusterIP: string } }>(["get", "service", "kubernetes", "-n", "default"]);
+    apiOrigin = `https://${apiService.spec.clusterIP}`;
 
     await kubectlApplyStdin(
       JSON.stringify({
@@ -92,6 +102,7 @@ describe("ADR 0065 §5: agent pod egress through the proxy", () => {
               auth: { header: "Authorization", scheme: "bearer", secretKeyRef: { name: SECRET, key: "token" } },
             },
             { origin: TUNNEL_ORIGIN },
+            { origin: apiOrigin, auth: { header: "Authorization", scheme: "bearer", serviceAccountToken: {} } },
           ],
         },
       }),
@@ -140,6 +151,9 @@ describe("ADR 0065 §5: agent pod egress through the proxy", () => {
       `[stub-fetch ${TUNNEL_ORIGIN}/tunnel]`,
       `[stub-fetch ${DENIED_ORIGIN}/denied]`,
       `[stub-fetch ${TUNNEL_ORIGIN}/direct direct]`,
+      // A request the run's ServiceAccount is not allowed: the 403 names who
+      // the API server saw.
+      `[stub-fetch ${apiOrigin}/api/v1/namespaces/default/secrets]`,
     ].join(" ");
     const r = await invokeEventOnceMatched(() => webhookEnvelope("generic-hmac", { e2eEgress: ID, directive }));
     expect(r.status, JSON.stringify(r.body)).toBe(202);
@@ -205,6 +219,55 @@ describe("ADR 0065 §5: agent pod egress through the proxy", () => {
     const line = fetchLine(reply, `${TUNNEL_ORIGIN}/tunnel`);
     expect(line).toMatch(/^200 issuer=aktis e2e upstream CA /);
     expect(line).toContain('"authorization":null');
+  });
+
+  it("the run's pod holds no ServiceAccount token and gets a credential-free kubeconfig", async () => {
+    const run = (await agentRunDetailsSince(startedAt)).find((r) => r.agentRef === AGENT);
+    expect(run, "the egress run's AgentRun").toBeDefined();
+    const job = await kubectlJson<{
+      spec: {
+        template: {
+          spec: {
+            automountServiceAccountToken?: boolean;
+            volumes?: { name: string; secret?: { secretName: string; items?: { key: string; path: string }[] } }[];
+            containers: { env?: { name: string; value?: string }[] }[];
+          };
+        };
+      };
+    }>(["get", "job", run!.jobName as string]);
+    const spec = job.spec.template.spec;
+    expect(spec.automountServiceAccountToken).toBe(false);
+    const env = new Map((spec.containers[0]?.env ?? []).map((e) => [e.name, e.value]));
+    expect(env.get("KUBECONFIG")).toBe("/etc/aktis/kube/config");
+    const kubeVol = spec.volumes?.find((v) => v.name === "aktis-egress-kubeconfig");
+    expect(kubeVol?.secret?.items).toEqual([{ key: "kubeconfig", path: "config" }]);
+    // The kubeconfig names the API server origin and holds no credential.
+    const sec = await kubectlJson<{ data?: Record<string, string> }>(["get", "secret", kubeVol!.secret!.secretName]);
+    const kubeconfig = Buffer.from(sec.data?.kubeconfig ?? "", "base64").toString("utf8");
+    expect(kubeconfig).toContain(`server: ${apiOrigin}`);
+    expect(kubeconfig).toContain("certificate-authority: /etc/aktis/egress-ca/ca.crt");
+    expect(kubeconfig).not.toMatch(/^\s*(token|client-key-data|client-certificate-data|password):/m);
+
+    // The pod itself: no projected ServiceAccount token volume or mount.
+    const pods = await kubectlJson<{
+      items: { spec: { volumes?: { projected?: { sources?: { serviceAccountToken?: unknown }[] } }[]; containers: { volumeMounts?: { mountPath: string }[] }[] } }[];
+    }>(["get", "pods", "-l", `job-name=${run!.jobName as string}`]);
+    for (const pod of pods.items) {
+      const tokenVolume = (pod.spec.volumes ?? []).some((v) => v.projected?.sources?.some((s) => s.serviceAccountToken));
+      expect(tokenVolume, "a projected ServiceAccount token volume").toBe(false);
+      for (const c of pod.spec.containers) {
+        expect((c.volumeMounts ?? []).map((m) => m.mountPath)).not.toContain("/var/run/secrets/kubernetes.io/serviceaccount");
+      }
+    }
+  });
+
+  it("the API server sees the pod's own ServiceAccount, through the proxy's minted token", () => {
+    const line = fetchLine(reply, `${apiOrigin}/api/v1/namespaces/default/secrets`);
+    // Intercepted (the aktis CA), and authenticated as the run's ServiceAccount:
+    // the read is forbidden by RBAC, but not anonymous.
+    expect(line).toMatch(/^403 issuer=aktis egress proxy CA /);
+    expect(line).toContain("system:serviceaccount:");
+    expect(line).not.toContain("system:anonymous");
   });
 
   it("an origin in no policy is refused by the proxy", () => {

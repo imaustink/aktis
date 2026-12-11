@@ -461,14 +461,24 @@ claudeCodeSweAgent:
   # debugging tasks. When enabled, the chart creates a ClusterRole
   # "<serviceAccountName>-cluster-read" + a ClusterRoleBinding of the same name
   # to the agent's ServiceAccount, and sets SWE_KUBE_IN_CLUSTER so the prompt
-  # tells the agent kubectl already reaches this cluster (the run pod mounts
-  # the SA token; kubectl falls back to in-cluster config with no kubeconfig).
+  # tells the agent kubectl already reaches this cluster.
+  #
+  # How kubectl authenticates depends on egress enforcement (egress.enabled):
+  # - on: the run pod mounts NO ServiceAccount token. The `<runtime>-github`
+  #   EgressPolicy allows `apiServerOrigin` with auth.serviceAccountToken, so
+  #   the egress proxy mints a short-lived token for the pod's own
+  #   ServiceAccount (bound to the pod) and sets it on each request; the
+  #   core-controller gives the pod a credential-free kubeconfig (KUBECONFIG)
+  #   pointing kubectl at that origin through the proxy. Nothing in the pod
+  #   can be copied out and replayed as the ServiceAccount.
+  # - off: the run pod mounts the ServiceAccount token, and kubectl uses
+  #   in-cluster config with no kubeconfig.
   #
   # Built-in kinds only get/list/watch (plus pods/log), and NEVER Secrets --
-  # unlike kubectlReadonly above, this SA's token sits in a pod that runs
-  # arbitrary model-driven shell, so Secret values must not be one `kubectl
-  # get` away. Every run of this Agent gets the access, including GitHub
-  # triggered ones (ai-triage / ai-review).
+  # unlike kubectlReadonly above, this access is driven by arbitrary
+  # model-driven shell, so Secret values must not be one `kubectl get` away.
+  # Every run of this Agent gets the access, including GitHub triggered ones
+  # (ai-triage / ai-review).
   #
   # "Never Secrets" is NOT "never secret material": get/list on pods returns
   # every container's literal `env` values, and ConfigMap data is readable
@@ -491,10 +501,12 @@ claudeCodeSweAgent:
     # false drops core `configmaps` from the ClusterRole.
     configmaps: true
     extraRules: []
-    # With egress enforcement on, the API server must be an allowed origin:
-    # its in-cluster address as client-go dials it,
-    # https://<KUBERNETES_SERVICE_HOST> (e.g. https://10.43.0.1 on k3s,
-    # https://10.96.0.1 on kubeadm). Tunnelled; "" adds nothing.
+    # Required with egress enforcement on (rendering fails without it): the
+    # API server's in-cluster address, https://<KUBERNETES_SERVICE_HOST>
+    # (e.g. https://10.43.0.1 on k3s, https://10.96.0.1 on kubeadm). The
+    # proxy verifies it with the cluster CA, so use the address the API
+    # server's certificate names (the Service IP always is). Ignored with
+    # egress off.
     apiServerOrigin: ""
     # - apiGroups: ["cert-manager.io"]
     #   resources: ["*"]

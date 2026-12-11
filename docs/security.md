@@ -396,8 +396,8 @@ bounds what that buys an attacker:
   (no `auth`) are not intercepted.
 - **What still reaches the pod.** `secretEnv` entries no policy injects
   (e.g. a preview environment's test identity), the App ID and installation
-  ID (not secrets) and the ServiceAccount token. Inject these through an
-  EgressPolicy where the protocol allows it.
+  ID (not secrets). Inject these through an EgressPolicy where the protocol
+  allows it.
 - **Claude Remote Control.** The claude.ai login (access and rotating refresh
   token) stays with the proxy (`auth.claudeOAuth`, ADR 0065 §5 "as built").
   The pod gets a placeholder `~/.claude/.credentials.json` that never
@@ -410,11 +410,29 @@ bounds what that buys an attacker:
   under a Secret lease and writes back. Remote Control does not run without
   the egress proxy. Remote Control's own session tokens (derived, short-lived
   JWTs the service hands the CLI) do reach the pod, as they must.
-- **The proxy itself** holds the HMAC key and can read every Secret in the
-  run namespace (`get` only, no list/watch), and `update` only the Secrets
-  listed in `egress.writableSecrets` (static Claude logins it renews). It logs decisions and counts
-  (`/metrics`), never header values. It is on the critical path of every run:
-  two replicas, a PDB and anti-affinity by default.
+- **No ServiceAccount token.** An agent pod in egress mode sets
+  `automountServiceAccountToken: false`: it still runs as its
+  ServiceAccount (the kubelet pulls with its imagePullSecrets), but holds no
+  token to copy out and replay. A runtime that needs the Kubernetes API (the
+  SWE agent's `clusterRead`) lists the API server in an EgressPolicy with
+  `auth.serviceAccountToken`: the proxy mints a 30-minute token for the
+  pod's own ServiceAccount (TokenRequest, bound to the pod, so it dies with
+  the pod; refreshed 10 minutes before expiry), verifies the upstream with
+  the cluster CA only (the token never goes to any other host), and sets
+  `Authorization`. The controller gives such a pod a kubeconfig with the
+  origin, the proxy CA, the proxy as `proxy-url` and no credentials, and
+  keeps `NO_PROXY` from covering the API server. RBAC on the ServiceAccount
+  still decides what the run can do. Tool pods (ToolRuns) are unchanged: a
+  tool that calls the API uses its own mounted token.
+- **The proxy itself** holds the HMAC key, can read every Secret in the
+  run namespace (`get` only, no list/watch), `update` only the Secrets
+  listed in `egress.writableSecrets` (static Claude logins it renews), and
+  mint tokens for the ServiceAccounts there (`serviceaccounts/token` create;
+  narrow it with `egress.tokenServiceAccounts`). It mints one only for the
+  ServiceAccount of an authenticated run's own pod, bound to that pod. It
+  logs decisions and counts (`/metrics`), never header values. It is on the
+  critical path of every run: two replicas, a PDB and anti-affinity by
+  default.
 - **Limits.** Credentials are scoped per destination, not per path: a run
   allowed `api.github.com` with the App can do anything the App's token
   allows on that host (repo-scoped to the run's target repository when it
