@@ -288,7 +288,14 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
-            {{- with .Values.egress.claudeCredentialURL }}
+            {{- $gw := index .Values "integration-gateway" | default dict }}
+            {{- $credURL := .Values.egress.claudeCredentialURL }}
+            {{- if and (not $credURL) $gw.enabled }}
+            {{- $gwName := $gw.fullnameOverride | default (ternary .Release.Name (printf "%s-integration-gateway" .Release.Name) (contains "integration-gateway" .Release.Name)) | trunc 63 | trimSuffix "-" }}
+            {{- $gwPort := (($gw.service | default dict).port) | default 8090 }}
+            {{- $credURL = printf "http://%s.%s.svc:%v/claude-auth/api/credential" $gwName .Release.Namespace $gwPort }}
+            {{- end }}
+            {{- with $credURL }}
             - name: CLAUDE_CREDENTIAL_URL
               value: {{ . | quote }}
             {{- end }}

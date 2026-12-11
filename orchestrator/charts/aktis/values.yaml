@@ -397,10 +397,9 @@ egress:
   # them. Linked logins (claudeOAuth.identityProvider) need nothing here.
   writableSecrets: []
   # Where the proxy asks integration-gateway for a renewed linked Claude login
-  # (POST /claude-auth/api/credential with the run's grant). Empty: the URL
-  # in the run's grant (the gateway's public URL). Set to an in-cluster URL,
-  # e.g. http://<release>-integration-gateway.<ns>.svc:<port>/claude-auth/api/credential,
-  # to keep that call inside the cluster.
+  # (POST /claude-auth/api/credential with the run's grant). Empty: this
+  # release's integration-gateway Service when integration-gateway.enabled,
+  # otherwise the URL in the run's grant (the gateway's public URL).
   claudeCredentialURL: ""
   # NetworkPolicy peers for agent pods. dnsPodLabels select the cluster DNS
   # pods in any namespace (empty: port 53 to anywhere). callback.podLabels
