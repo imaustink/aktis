@@ -391,6 +391,17 @@ egress:
   secretCacheTTL: 30s
   # Also require each request to come from its run's pod IP.
   verifySourceIP: true
+  # Secrets (in runNamespace) holding a static Claude Code login that an
+  # EgressPolicy's claudeOAuth.secretKeyRef names: the proxy renews such a
+  # login itself and writes the rotated tokens back, so it needs `update` on
+  # them. Linked logins (claudeOAuth.identityProvider) need nothing here.
+  writableSecrets: []
+  # Where the proxy asks integration-gateway for a renewed linked Claude login
+  # (POST /claude-auth/api/credential with the run's grant). Empty: the URL
+  # in the run's grant (the gateway's public URL). Set to an in-cluster URL,
+  # e.g. http://<release>-integration-gateway.<ns>.svc:<port>/claude-auth/api/credential,
+  # to keep that call inside the cluster.
+  claudeCredentialURL: ""
   # NetworkPolicy peers for agent pods. dnsPodLabels select the cluster DNS
   # pods in any namespace (empty: port 53 to anywhere). callback.podLabels
   # select the engine gateway's callback listener (empty: any pod in the

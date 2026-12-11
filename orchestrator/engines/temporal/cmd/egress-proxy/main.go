@@ -16,6 +16,9 @@
 //	SECRET_CACHE_TTL      how long a read Secret is reused (default 30s)
 //	PROXY_ADDR            default :3128
 //	ADMIN_ADDR            default :9090
+//	CLAUDE_CREDENTIAL_URL the integration gateway's /claude-auth/api/credential, for
+//	                      linked claudeOAuth logins (default: the URL in the run's grant)
+//	POD_NAME              this replica, in a claudeOAuth Secret's refresh lease (default: hostname)
 package main
 
 import (
@@ -129,11 +132,17 @@ func run(log *slog.Logger) error {
 	}
 	ready.Store(true)
 
+	holder := os.Getenv("POD_NAME")
+	if holder == "" {
+		holder, _ = os.Hostname()
+	}
 	proxy := egressproxy.NewServer(egressproxy.Config{
-		Namespace:      watchNS,
-		Key:            key,
-		VerifySourceIP: os.Getenv("VERIFY_SOURCE_IP") != "false",
-		UpstreamRoots:  upstreamRoots,
+		Namespace:           watchNS,
+		Key:                 key,
+		VerifySourceIP:      os.Getenv("VERIFY_SOURCE_IP") != "false",
+		UpstreamRoots:       upstreamRoots,
+		ClaudeCredentialURL: os.Getenv("CLAUDE_CREDENTIAL_URL"),
+		Holder:              holder,
 	}, store, ca, metrics, log, &http.Client{Timeout: 30 * time.Second})
 	srv := &http.Server{
 		Addr:              env("PROXY_ADDR", ":3128"),

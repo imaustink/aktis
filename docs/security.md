@@ -396,12 +396,23 @@ bounds what that buys an attacker:
   (no `auth`) are not intercepted.
 - **What still reaches the pod.** `secretEnv` entries no policy injects
   (e.g. a preview environment's test identity), the App ID and installation
-  ID (not secrets), the ServiceAccount token, and for Claude Remote Control
-  the claude.ai login (`CLAUDE_LOGIN_CREDENTIALS_JSON`), whose refresh token
-  rotates in-pod. Inject these through an EgressPolicy where the protocol
-  allows it.
+  ID (not secrets) and the ServiceAccount token. Inject these through an
+  EgressPolicy where the protocol allows it.
+- **Claude Remote Control.** The claude.ai login (access and rotating refresh
+  token) stays with the proxy (`auth.claudeOAuth`, ADR 0065 §5 "as built").
+  The pod gets a placeholder `~/.claude/.credentials.json` that never
+  expires; the proxy swaps the access-token placeholder for the real token on
+  the Anthropic origins Remote Control uses (WebSocket upgrades included),
+  answers the CLI's own refresh with placeholders, refuses placeholders in
+  URLs, and redacts the real token from response headers and non-streaming
+  bodies. A linked login is renewed by integration-gateway only, which the
+  proxy asks with the run's grant; a static one the proxy renews itself
+  under a Secret lease and writes back. Remote Control does not run without
+  the egress proxy. Remote Control's own session tokens (derived, short-lived
+  JWTs the service hands the CLI) do reach the pod, as they must.
 - **The proxy itself** holds the HMAC key and can read every Secret in the
-  run namespace (`get` only, no list/watch). It logs decisions and counts
+  run namespace (`get` only, no list/watch), and `update` only the Secrets
+  listed in `egress.writableSecrets` (static Claude logins it renews). It logs decisions and counts
   (`/metrics`), never header values. It is on the critical path of every run:
   two replicas, a PDB and anti-affinity by default.
 - **Limits.** Credentials are scoped per destination, not per path: a run

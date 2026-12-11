@@ -2,7 +2,6 @@ package claudeauth
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"math"
@@ -80,11 +79,11 @@ type APIOptions struct {
 //     must dispatch it BEFORE Handle.
 //   - Handle (/claude-auth/api/:action) requires
 //     `Authorization: Bearer <GATEWAY_IDENTITY_LINK_TOKEN>` and 401s
-//     without it, EXCEPT POST /claude-auth/api/refresh, which authenticates
-//     with the narrow, expiring write-back grant minted for one AgentRun's
-//     subject and 401s on a bad one. The master bearer could read and mint
-//     credentials for every subject and therefore never enters a run's
-//     environment.
+//     without it, EXCEPT POST /claude-auth/api/credential, which
+//     authenticates with the narrow, expiring grant minted for one AgentRun's
+//     subject (read by the egress proxy, never by the pod) and 401s on a bad
+//     one. The master bearer could read and mint credentials for every
+//     subject and therefore never enters a run's environment.
 //
 // server.ts order: connections, identity-link callback, HandlePage, Handle,
 // identity-link API.
@@ -302,12 +301,12 @@ func (a *API) Handle(w http.ResponseWriter, r *http.Request) bool {
 	}
 	action := segments[2]
 
-	// Dispatched BEFORE the master-bearer gate: this is the one route an
-	// individual AgentRun calls, and it authenticates with the narrow,
-	// expiring write-back grant minted for that run's subject. handleRefresh
-	// itself 401s on a bad grant.
-	if r.Method == http.MethodPost && action == "refresh" {
-		a.handleRefresh(w, r)
+	// Dispatched BEFORE the master-bearer gate: this is the one route called
+	// on behalf of an individual AgentRun (by the egress proxy), and it
+	// authenticates with the narrow, expiring grant minted for that run's
+	// subject. handleCredential itself 401s on a bad grant.
+	if r.Method == http.MethodPost && action == "credential" {
+		a.handleCredential(w, r)
 		return true
 	}
 
@@ -375,32 +374,32 @@ func (a *API) handleWritebackToken(w http.ResponseWriter, r *http.Request) {
 		// as an object until it is swept, having already stopped authorizing
 		// anything at expiresAt.
 		SecretName string `json:"secretName"`
-	}{token, a.publicURL("/claude-auth/api/refresh"), ttlSeconds, secretName})
+	}{token, a.publicURL("/claude-auth/api/credential"), ttlSeconds, secretName})
 }
 
-// handleRefresh persists a credentialsJson blob that a run's own Claude Code
-// CLI refreshed in-pod, replacing the stored `login` record for the subject
-// the presented grant was minted for.
+// handleCredential answers the freshest `login` blob for the subject the
+// presented grant was minted for: `{"credentialsJson": ...}`, refreshed
+// first when it is at or near expiry (freshLoginBlob, serialized per subject
+// by the claudeCredentialRefresh workflow).
 //
-// Why this route has to exist: the stored blob is copied into each run's
-// ephemeral HOME (an emptyDir), the CLI refreshes its access token there, and
-// Anthropic ROTATES the refresh token when it does -- so the stored copy is
-// dead as soon as the first run refreshes, and every later run fails with
-// "Login expired · Please run /login" even though the human linked their
-// account only hours earlier. Writing the refreshed blob back is what makes
-// the link survive.
+// Its caller is the egress proxy (docs/adr/0065 §5), which holds a Remote
+// Control run's login so the agent pod never does, and asks here for a
+// renewed copy when the one the run started with nears expiry. The gateway
+// stays the only party that ever spends the stored refresh token: neither
+// the proxy nor the pod refreshes a linked login itself, so the rotation race
+// a pod-side refresh had (two runs spending one token) cannot happen.
 //
-// The subject comes from the grant, NEVER from the request body: a run can
-// only ever overwrite its own subject's credential, so a leaked or misused
-// grant can't clobber someone else's link.
-func (a *API) handleRefresh(w http.ResponseWriter, r *http.Request) {
+// The subject comes from the grant, NEVER from the request: a grant reads
+// exactly one subject's login, and only until it expires (the run's timeout
+// plus a margin).
+func (a *API) handleCredential(w http.ResponseWriter, r *http.Request) {
 	presented, _ := idlink.BearerToken(r)
 	presented = strings.TrimSpace(presented)
 	subject := ""
 	if presented != "" {
 		var err error
 		if subject, err = a.o.Store.ResolveWritebackToken(r.Context(), presented); err != nil {
-			a.fail(w, "refresh", err)
+			a.fail(w, "credential", err)
 			return
 		}
 	}
@@ -408,39 +407,19 @@ func (a *API) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	body := readJSON(r)
-	credentialsJSON, ok := idlink.StringField(body, "credentialsJson")
-	if !ok || strings.TrimSpace(credentialsJSON) == "" {
-		idlink.WriteJSON(w, http.StatusBadRequest, idlink.ErrorBody{Error: "Request body must be JSON with a non-empty string `credentialsJson` field"})
-		return
-	}
-	// Reject anything that isn't a credentials FILE. Without this a run could
-	// replace a working link with junk it happened to read, and the damage
-	// would only show up on the next run as a fresh re-link prompt.
-	if !json.Valid([]byte(credentialsJSON)) {
-		idlink.WriteJSON(w, http.StatusBadRequest, idlink.ErrorBody{Error: "`credentialsJson` must be the JSON contents of a ~/.claude/.credentials.json file"})
-		return
-	}
 	ctx := r.Context()
-	if err := a.o.Store.Set(ctx, subject, Record{Kind: KindLogin, CredentialsJSON: credentialsJSON, CreatedAt: isoTime(a.o.Now())}); err != nil {
-		a.fail(w, "refresh", err)
-		return
-	}
-	// Set swallows its own storage errors (by design -- a failed link write
-	// must not crash a login page), which would make a silently-dropped
-	// refresh indistinguishable from a stored one and put us right back at the
-	// stale-credential failure this route exists to fix. Read back and say so
-	// explicitly instead.
-	stored, err := a.o.Store.Get(ctx, subject, KindLogin)
+	record, err := a.o.Store.Get(ctx, subject, KindLogin)
 	if err != nil {
-		a.fail(w, "refresh", err)
+		a.fail(w, "credential", err)
 		return
 	}
-	if stored == nil || stored.CredentialsJSON != credentialsJSON {
-		idlink.WriteJSON(w, http.StatusBadGateway, idlink.ErrorBody{Error: "The refreshed credentials could not be persisted"})
+	if record == nil || record.CredentialsJSON == "" {
+		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	idlink.WriteJSON(w, http.StatusOK, statusBody{"ok"})
+	idlink.WriteJSON(w, http.StatusOK, struct {
+		CredentialsJSON string `json:"credentialsJson"`
+	}{a.freshLoginBlob(ctx, subject, record.CredentialsJSON)})
 }
 
 type statusBody struct {

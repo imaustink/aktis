@@ -171,7 +171,8 @@ shows on the runtime, not only on each Agent.
   (identity link, ADRs 0022/0030) are fetched from connection-broker for the
   run's actor. Rotation needs no restart.
 - This replaces `secretEnv` for model and GitHub credentials and the
-  credential-seeding initContainer. `secretEnv` remains for values a runtime
+  credential-seeding initContainer (Remote Control's claude.ai login
+  included: `claudeOAuth`, below). `secretEnv` remains for values a runtime
   must hold in-process.
 - The CNI must enforce NetworkPolicy; the chart documents it.
 
@@ -222,13 +223,55 @@ Where the implementation refines or departs from the bullets above:
   interception). The proxy keeps its CA in a Secret it creates and publishes
   `ca.crt` plus a full bundle (system roots + CA) in a ConfigMap the pods
   mount, so no initContainer is needed.
-- **Exception: Claude Remote Control.** `claude-remote`
-  (`CLAUDE_LOGIN_CREDENTIALS_JSON`) is a full claude.ai login whose refresh
-  token rotates in-pod and is written back; it cannot be injected from
-  outside. Its seeding initContainer stays, and `claude.ai` is a tunnelled
-  origin when Remote Control is on. The inference credential
-  (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`) is an ordinary
-  injected bearer token.
+- **Claude Remote Control (`claudeOAuth`).** Remote Control authenticates
+  with a full claude.ai login (`~/.claude/.credentials.json`) whose refresh
+  token rotates on every refresh. The pod never holds it:
+  - `auth.claudeOAuth` names the login: `identityProvider` (the caller's
+    linked `claude-remote` login, from the run's credential Secret) or
+    `secretKeyRef` (one static `.credentials.json`). core-controller drops
+    the real `CLAUDE_LOGIN_CREDENTIALS_JSON` and the run's credential grant
+    (`CLAUDE_CREDENTIALS_WRITEBACK_URL`/`_TOKEN`) from the pod and sets
+    `CLAUDE_LOGIN_CREDENTIALS_JSON` to a placeholder copy: the same
+    non-secret fields (scopes, subscription, rate-limit tier), access token
+    `aktis-placeholder-claudeoauth-<id>`, refresh token
+    `aktis-placeholder-claudeoauth-refresh-<id>`, `expiresAt` in 2100. The
+    runtime writes it to `~/.claude/.credentials.json` (mode 0600) and
+    refuses a file whose tokens are not placeholders. The seeding
+    initContainer is gone.
+  - The community chart puts the login on `api.anthropic.com` (an alternate
+    there), `claude.ai`, `platform.claude.com`, `console.anthropic.com` and
+    `bridge.claudeusercontent.com`. The proxy injects it only where a request
+    presents the access-token placeholder; Remote Control's own session
+    tokens (`session_ingress_token`, the bridge's JWTs) and anything else
+    pass through untouched. WebSocket upgrades and long-lived streams are
+    intercepted like any request (HTTP/1.1 upstream, spliced after the 101).
+  - The CLI should never refresh (the placeholder never expires). If it does,
+    the proxy answers `POST /v1/oauth/token` with the refresh placeholder
+    itself, with placeholders and a year's `expires_in`; a refresh carrying a
+    placeholder never leaves the cluster. A placeholder in a URL query is
+    refused (400). Token-shaped values in request bodies are not swapped.
+  - The proxy redacts the real token from response headers and from
+    non-streaming response bodies on these destinations, and drops its cached
+    copy on a 401.
+  - Renewal. A linked login is renewed only by integration-gateway (its
+    `claudeCredentialRefresh` workflow, one per subject): near expiry (10
+    min) the proxy calls `POST /claude-auth/api/credential` with the run's
+    grant (which reads only that subject's login, until the run's timeout
+    plus 15 min) and uses the fresh copy. The pod no longer writes logins
+    back; the old `/claude-auth/api/refresh` route is gone. A static login
+    the proxy renews itself, as Claude Code does (`POST
+    https://platform.claude.com/v1/oauth/token`, JSON `grant_type`
+    `refresh_token`, client ID `9d1c250a-e61b-44d9-88ed-5944d1962f5e`),
+    single-flight per Secret: in-process, and across replicas by a lease
+    annotation (`egress.aktis.ai/claude-refresh-lease`) taken with a
+    resourceVersion-conditional update; it writes the rotated tokens back
+    (other fields kept) and releases the lease. It needs `update` on that
+    Secret (`egress.writableSecrets`).
+  - Remote Control requires egress: the chart fails `remoteControl.enabled`
+    without `egress.enabled`, and the runtime refuses to start a Remote
+    Control run without `AKTIS_EGRESS=proxy`.
+  - The inference credential (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude
+    setup-token`) is an ordinary injected bearer token.
 
 ## Consequences
 

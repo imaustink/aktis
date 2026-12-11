@@ -66,6 +66,8 @@ func EgressAuthPlaceholder(namespace string, a EgressAuth) string {
 		return IdentityProviderPlaceholder(a.IdentityProvider)
 	case a.GitHubApp != nil:
 		return GitHubAppPlaceholder(namespace, a.GitHubApp.PrivateKeySecretKeyRef)
+	case a.ClaudeOAuth != nil:
+		return ClaudeOAuthPlaceholder(namespace, *a.ClaudeOAuth)
 	}
 	return ""
 }

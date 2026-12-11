@@ -58,13 +58,54 @@ spec:
                         description: |-
                           EgressAuth is a header the egress proxy sets on requests to a destination,
                           so the pod never holds the credential (ADR 0065 §5). Exactly one source:
-                          secretKeyRef, identityProvider or githubApp.
+                          secretKeyRef, identityProvider, githubApp or claudeOAuth.
 
                           The pod holds a placeholder instead (a fixed, non-secret string the
                           controller puts where the credential's env var would be). The proxy
                           replaces whatever the client sent in `header` with the real value, and
                           drops any header that still carries a placeholder.
                         properties:
+                          claudeOAuth:
+                            description: |-
+                              claudeOAuth is a claude.ai login the proxy holds and renews (Claude
+                              Code's Remote Control; egress_claudeoauth.go). Unlike the other sources
+                              it is set only on requests that present its placeholder; any other
+                              request passes with its own header.
+                            properties:
+                              identityProvider:
+                                description: |-
+                                  identityProvider names the IdentityProvider of the caller's linked login
+                                  (the community `claude-remote`, flow claude-remote-login). The engine's
+                                  per-run credential Secret holds it under the provider's envVar; the
+                                  integration gateway owns its refresh, and the proxy asks the gateway for
+                                  a fresh copy, with the run's credential grant, when it nears expiry.
+                                minLength: 1
+                                type: string
+                              secretKeyRef:
+                                description: |-
+                                  secretKeyRef is a Secret key, in the policy's namespace, holding the
+                                  credentials file's JSON. The proxy refreshes it in place (under a lease
+                                  on the Secret, so concurrent runs and proxy replicas spend the rotating
+                                  refresh token once) and so needs `update` on that Secret
+                                  (the aktis chart's egress.writableSecrets).
+                                properties:
+                                  key:
+                                    description: key within the Secret's data.
+                                    minLength: 1
+                                    type: string
+                                  name:
+                                    description: name of the Secret.
+                                    minLength: 1
+                                    type: string
+                                required:
+                                - key
+                                - name
+                                type: object
+                            type: object
+                            x-kubernetes-validations:
+                            - message: exactly one of secretKeyRef or identityProvider
+                                must be set
+                              rule: has(self.secretKeyRef) != has(self.identityProvider)
                           githubApp:
                             description: githubApp mints a GitHub App installation
                               token per run.
@@ -198,10 +239,11 @@ spec:
                         - header
                         type: object
                         x-kubernetes-validations:
-                        - message: exactly one of secretKeyRef, identityProvider or
-                            githubApp must be set
+                        - message: exactly one of secretKeyRef, identityProvider,
+                            githubApp or claudeOAuth must be set
                           rule: '(has(self.secretKeyRef) ? 1 : 0) + (has(self.identityProvider)
-                            ? 1 : 0) + (has(self.githubApp) ? 1 : 0) == 1'
+                            ? 1 : 0) + (has(self.githubApp) ? 1 : 0) + (has(self.claudeOAuth)
+                            ? 1 : 0) == 1'
                         - message: prefix applies only to scheme raw
                           rule: '!has(self.prefix) || !has(self.scheme) || self.scheme
                             == ''raw'''
@@ -211,6 +253,47 @@ spec:
                       description: auth makes the proxy terminate TLS for this origin
                         and set a header.
                       properties:
+                        claudeOAuth:
+                          description: |-
+                            claudeOAuth is a claude.ai login the proxy holds and renews (Claude
+                            Code's Remote Control; egress_claudeoauth.go). Unlike the other sources
+                            it is set only on requests that present its placeholder; any other
+                            request passes with its own header.
+                          properties:
+                            identityProvider:
+                              description: |-
+                                identityProvider names the IdentityProvider of the caller's linked login
+                                (the community `claude-remote`, flow claude-remote-login). The engine's
+                                per-run credential Secret holds it under the provider's envVar; the
+                                integration gateway owns its refresh, and the proxy asks the gateway for
+                                a fresh copy, with the run's credential grant, when it nears expiry.
+                              minLength: 1
+                              type: string
+                            secretKeyRef:
+                              description: |-
+                                secretKeyRef is a Secret key, in the policy's namespace, holding the
+                                credentials file's JSON. The proxy refreshes it in place (under a lease
+                                on the Secret, so concurrent runs and proxy replicas spend the rotating
+                                refresh token once) and so needs `update` on that Secret
+                                (the aktis chart's egress.writableSecrets).
+                              properties:
+                                key:
+                                  description: key within the Secret's data.
+                                  minLength: 1
+                                  type: string
+                                name:
+                                  description: name of the Secret.
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - key
+                              - name
+                              type: object
+                          type: object
+                          x-kubernetes-validations:
+                          - message: exactly one of secretKeyRef or identityProvider
+                              must be set
+                            rule: has(self.secretKeyRef) != has(self.identityProvider)
                         githubApp:
                           description: githubApp mints a GitHub App installation token
                             per run.
@@ -344,10 +427,11 @@ spec:
                       - header
                       type: object
                       x-kubernetes-validations:
-                      - message: exactly one of secretKeyRef, identityProvider or
-                          githubApp must be set
+                      - message: exactly one of secretKeyRef, identityProvider, githubApp
+                          or claudeOAuth must be set
                         rule: '(has(self.secretKeyRef) ? 1 : 0) + (has(self.identityProvider)
-                          ? 1 : 0) + (has(self.githubApp) ? 1 : 0) == 1'
+                          ? 1 : 0) + (has(self.githubApp) ? 1 : 0) + (has(self.claudeOAuth)
+                          ? 1 : 0) == 1'
                       - message: prefix applies only to scheme raw
                         rule: '!has(self.prefix) || !has(self.scheme) || self.scheme
                           == ''raw'''

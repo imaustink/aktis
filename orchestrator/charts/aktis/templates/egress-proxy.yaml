@@ -6,7 +6,8 @@
     and a namespaced Role. It reads AgentRuns, AgentRevisions,
     EgressPolicies, IdentityProviders and agent pods (informers), `get`s the
     Secrets holding credentials it injects (never list/watch), and owns its
-    CA Secret and the CA ConfigMap agent pods mount.
+    CA Secret and the CA ConfigMap agent pods mount. It `update`s only the
+    Secrets in egress.writableSecrets (static claudeOAuth logins it renews).
   - The HMAC key Secret a run's proxy credential is derived from (generated
     once and kept).
   - `<release>-egress`: the EGRESS_* settings core-controller reads (envFrom,
@@ -118,6 +119,18 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get"]
+  {{- with $.Values.egress.writableSecrets }}
+  # Static claudeOAuth logins (secretKeyRef) the proxy renews itself: it
+  # writes the rotated tokens back and takes a short lease annotation so one
+  # replica refreshes at a time. Named Secrets only.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames:
+      {{- range . }}
+      - {{ . | quote }}
+      {{- end }}
+    verbs: ["update"]
+  {{- end }}
   {{- else }}
   # Its CA keypair: created on first start, read after.
   - apiGroups: [""]
@@ -255,6 +268,15 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            # Names this replica in a claudeOAuth refresh lease.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- with .Values.egress.claudeCredentialURL }}
+            - name: CLAUDE_CREDENTIAL_URL
+              value: {{ . | quote }}
+            {{- end }}
             - name: EGRESS_PROXY_KEY
               valueFrom:
                 secretKeyRef:

@@ -63,10 +63,11 @@ type Store interface {
 	// destination (docs/adr/0031). The caller must have established that
 	// both subjects are the same human.
 	Rekey(ctx context.Context, fromSubject, toSubject string, kind Kind) (RekeyResult, error)
-	// CreateWritebackToken mints a single-purpose, expiring bearer token that
-	// authorizes only replacing subject's `login` record
-	// (POST /claude-auth/api/refresh). It returns the backing Secret's name
-	// so the AgentRun it is minted for can own it.
+	// CreateWritebackToken mints a single-purpose, expiring bearer token (a
+	// run's credential grant) that authorizes only reading subject's fresh
+	// `login` record (POST /claude-auth/api/credential, the egress proxy's
+	// call). It returns the backing Secret's name so the AgentRun it is
+	// minted for can own it.
 	CreateWritebackToken(ctx context.Context, subject string, ttl time.Duration) (token, secretName string, err error)
 	// ResolveWritebackToken returns the token's subject, or "" when it is
 	// unknown or expired.

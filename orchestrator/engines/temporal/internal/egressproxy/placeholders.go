@@ -42,6 +42,8 @@ func placeholderFor(namespace string, a egressAuth) string {
 		return identityProviderPlaceholder(a.IdentityProvider)
 	case a.GitHubApp != nil:
 		return gitHubAppPlaceholder(namespace, a.GitHubApp.PrivateKeySecretKeyRef)
+	case a.ClaudeOAuth != nil:
+		return claudeOAuthPlaceholder(namespace, *a.ClaudeOAuth)
 	}
 	return ""
 }

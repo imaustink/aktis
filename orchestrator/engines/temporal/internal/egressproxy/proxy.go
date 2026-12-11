@@ -39,6 +39,18 @@ type Config struct {
 	DialTimeout time.Duration
 	// AllowPrivateUpstreams turns off the private-address guard (tests).
 	AllowPrivateUpstreams bool
+
+	// ClaudeTokenURL and ClaudeClientID are where and as whom a claudeOAuth
+	// login is refreshed. Default Claude Code's own (ClaudeTokenURL,
+	// ClaudeClientID).
+	ClaudeTokenURL string
+	ClaudeClientID string
+	// ClaudeCredentialURL, when set, is where a linked claudeOAuth login is
+	// fetched from instead of the URL in the run's grant (the integration
+	// gateway's in-cluster /claude-auth/api/credential).
+	ClaudeCredentialURL string
+	// Holder names this replica in a claudeOAuth Secret's refresh lease.
+	Holder string
 }
 
 // Server is the egress proxy.
@@ -60,7 +72,7 @@ func NewServer(cfg Config, st Store, ca *CA, metrics *Metrics, log *slog.Logger,
 	s := &Server{cfg: cfg, store: st, ca: ca, metrics: metrics, log: log}
 	gh := newGitHubApps(st, httpClient)
 	gh.minted = func() { metrics.inc("aktis_egress_github_tokens_minted_total") }
-	s.creds = &credentials{store: st, github: gh}
+	s.creds = &credentials{store: st, github: gh, claude: newClaudeLogins(cfg, st, httpClient, metrics, log)}
 	s.upstream = &http.Transport{
 		Proxy:                 nil,
 		DialContext:           s.dial,
@@ -310,8 +322,17 @@ func (s *Server) intercept(ctx context.Context, conn net.Conn, id *runIdentity, 
 // forward sends one request upstream through the reverse proxy, with the
 // rule's credential set.
 func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity, rl *rule, target *url.URL, mode string) {
+	if s.claudeIntercept(w, r, id, rl) {
+		return
+	}
 	cand := rl.selectAuth(r.Header)
+	if cand != nil && cand.auth.ClaudeOAuth != nil && !claudeInjects(cand, r) {
+		// A claude.ai login replaces only its own placeholder; anything else
+		// (Remote Control's session tokens) passes as sent.
+		cand = nil
+	}
 	var value string
+	var modifyResponse func(*http.Response) error
 	if cand != nil {
 		v, err := s.creds.value(r.Context(), id.run, id.rev, cand)
 		if err != nil {
@@ -326,6 +347,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 			return
 		}
 		value = headerValue(cand.auth, v)
+		if cand.auth.ClaudeOAuth != nil {
+			modifyResponse = s.claudeResponse(claudeKey(id.run, cand), v, cand.placeholder)
+		}
 		s.metrics.inc("aktis_egress_injections_total", "source", cand.auth.sourceKind())
 		s.log.Info("egress request", "run", id.name(), "host", target.Hostname(), "method", r.Method, "path", r.URL.Path, "auth", cand.auth.sourceKind(), "header", cand.auth.Header)
 	} else if mode == "http" {
@@ -355,8 +379,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 				}
 			}
 		},
-		Transport:     s.upstream,
-		FlushInterval: -1, // stream (SSE, chunked) as it arrives
+		Transport:      s.upstream,
+		ModifyResponse: modifyResponse,
+		FlushInterval:  -1, // stream (SSE, chunked) as it arrives; Upgrade (WebSocket) is spliced
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			s.metrics.inc("aktis_egress_upstream_errors_total", "mode", mode)
 			s.log.Warn("egress upstream request failed", "run", id.name(), "host", target.Hostname(), "error", err.Error())

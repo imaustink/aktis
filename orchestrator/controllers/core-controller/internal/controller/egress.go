@@ -192,6 +192,12 @@ var egressEnvNames = map[string]bool{
 	"NO_PROXY": true, "no_proxy": true, "ALL_PROXY": true, "all_proxy": true,
 	"NODE_USE_ENV_PROXY": true, "NODE_EXTRA_CA_CERTS": true, "SSL_CERT_FILE": true,
 	"GIT_SSL_CAINFO": true, "REQUESTS_CA_BUNDLE": true, "CURL_CA_BUNDLE": true, "AKTIS_EGRESS": true,
+	// A claude.ai login and the engine's grant to fetch one are the proxy's
+	// alone in egress mode: the pod gets a placeholder file through a
+	// claudeOAuth auth (egress_claudeoauth.go), or nothing.
+	aktisv1alpha2.ClaudeCredentialsEnv:         true,
+	aktisv1alpha2.ClaudeCredentialGrantEnvs[0]: true,
+	aktisv1alpha2.ClaudeCredentialGrantEnvs[1]: true,
 }
 
 // apply rewrites a container's env for egress mode: placeholders for the
@@ -335,8 +341,8 @@ func (r *AgentRunReconciler) apiReader() client.Reader {
 
 // egressPlaceholders works out which env vars stand for credentials the proxy
 // injects for this run: every auth source of the revision's EgressPolicies
-// (a Secret key, an IdentityProvider's envVar, a GitHub App's private key),
-// and the ModelConfig credential. Anything else in secretEnv stays a real
+// (a Secret key, an IdentityProvider's envVar, a GitHub App's private key, a
+// claude.ai login's placeholder file), and the ModelConfig credential. Anything else in secretEnv stays a real
 // value: it is something the runtime must hold in-process.
 func (r *AgentRunReconciler) egressPlaceholders(ctx context.Context, run *aktisv1alpha2.AgentRun, rev *aktisv1alpha2.AgentRevision, pod *egressPod) error {
 	log := logf.FromContext(ctx)
@@ -365,6 +371,8 @@ func (r *AgentRunReconciler) egressPlaceholders(ctx context.Context, run *aktisv
 			}
 		case a.GitHubApp != nil && ns == run.Namespace:
 			pod.bySecret[a.GitHubApp.PrivateKeySecretKeyRef.Name+"/"+a.GitHubApp.PrivateKeySecretKeyRef.Key] = placeholder
+		case a.ClaudeOAuth != nil:
+			return r.claudeOAuthPlaceholder(ctx, run, rev, ns, *a.ClaudeOAuth, idpEnv, pod)
 		}
 		return nil
 	}

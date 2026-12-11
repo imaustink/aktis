@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -286,6 +287,11 @@ var _ = Describe("egress placeholders", func() {
 		Expect(aktisv1alpha2.SecretKeyPlaceholder("aktis", "swe", "ANTHROPIC_API_KEY")).To(Equal("aktis-placeholder-secret-cfb050a8e3a3201c"))
 		Expect(aktisv1alpha2.IdentityProviderPlaceholder("github")).To(Equal("aktis-placeholder-idp-github"))
 		Expect(aktisv1alpha2.GitHubAppPlaceholder("aktis", aktisv1alpha2.SecretKeySelector{Name: "swe", Key: "GITHUB_APP_PRIVATE_KEY"})).To(Equal("aktis-placeholder-githubapp-a503108330782586"))
+		remote := aktisv1alpha2.EgressClaudeOAuth{IdentityProvider: "claude-remote"}
+		Expect(aktisv1alpha2.ClaudeOAuthPlaceholder("aktis", remote)).To(Equal("aktis-placeholder-claudeoauth-idp-claude-remote"))
+		Expect(aktisv1alpha2.ClaudeOAuthRefreshPlaceholder("aktis", remote)).To(Equal("aktis-placeholder-claudeoauth-refresh-idp-claude-remote"))
+		static := aktisv1alpha2.EgressClaudeOAuth{SecretKeyRef: &aktisv1alpha2.SecretKeySelector{Name: "swe", Key: "CLAUDE_LOGIN_CREDENTIALS_JSON"}}
+		Expect(aktisv1alpha2.ClaudeOAuthPlaceholder("aktis", static)).To(Equal("aktis-placeholder-claudeoauth-secret-c23d6cc90b83f858"))
 	})
 })
 
@@ -301,6 +307,16 @@ var _ = Describe("EgressPolicy admission", func() {
 			Spec:       aktisv1alpha2.EgressPolicySpec{Destinations: []aktisv1alpha2.EgressDestination{d}},
 		}
 	}
+	It("accepts a claudeOAuth login from either source", func() {
+		for i, c := range []aktisv1alpha2.EgressClaudeOAuth{{IdentityProvider: "claude-remote"}, {SecretKeyRef: &aktisv1alpha2.SecretKeySelector{Name: "s", Key: "k"}}} {
+			p := policy(fmt.Sprintf("claude-ok-%d", i), aktisv1alpha2.EgressDestination{
+				Origin: "https://claude.ai",
+				Auth:   &aktisv1alpha2.EgressAuth{Header: "Authorization", Scheme: aktisv1alpha2.EgressAuthSchemeBearer, ClaudeOAuth: &c},
+			})
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, p) })
+		}
+	})
 	It("accepts a githubApp default with an identityProvider alternate", func() {
 		p := policy("gh-ok", aktisv1alpha2.EgressDestination{
 			Origin:        "https://github.com",
@@ -317,6 +333,9 @@ var _ = Describe("EgressPolicy admission", func() {
 	},
 		Entry("two sources", aktisv1alpha2.EgressDestination{Origin: "https://github.com", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization", IdentityProvider: "github", GitHubApp: app}}, "exactly one of"),
 		Entry("no source", aktisv1alpha2.EgressDestination{Origin: "https://github.com", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization"}}, "exactly one of"),
+		Entry("claudeOAuth beside another source", aktisv1alpha2.EgressDestination{Origin: "https://claude.ai", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization", IdentityProvider: "claude", ClaudeOAuth: &aktisv1alpha2.EgressClaudeOAuth{IdentityProvider: "claude-remote"}}}, "exactly one of"),
+		Entry("claudeOAuth with both of its sources", aktisv1alpha2.EgressDestination{Origin: "https://claude.ai", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization", ClaudeOAuth: &aktisv1alpha2.EgressClaudeOAuth{IdentityProvider: "claude-remote", SecretKeyRef: &aktisv1alpha2.SecretKeySelector{Name: "s", Key: "k"}}}}, "exactly one of secretKeyRef or identityProvider"),
+		Entry("claudeOAuth with no source", aktisv1alpha2.EgressDestination{Origin: "https://claude.ai", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization", ClaudeOAuth: &aktisv1alpha2.EgressClaudeOAuth{}}}, "exactly one of secretKeyRef or identityProvider"),
 		Entry("alternateAuth without auth", aktisv1alpha2.EgressDestination{Origin: "https://github.com", AlternateAuth: []aktisv1alpha2.EgressAuth{{Header: "Authorization", IdentityProvider: "github"}}}, "alternateAuth requires auth"),
 		Entry("prefix with scheme bearer", aktisv1alpha2.EgressDestination{Origin: "https://github.com", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization", Scheme: aktisv1alpha2.EgressAuthSchemeBearer, Prefix: "token ", IdentityProvider: "github"}}, "prefix"),
 		Entry("an unknown scheme", aktisv1alpha2.EgressDestination{Origin: "https://github.com", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization", Scheme: "digest", IdentityProvider: "github"}}, "Unsupported value"),

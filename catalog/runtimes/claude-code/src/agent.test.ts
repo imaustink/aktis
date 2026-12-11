@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -30,6 +30,25 @@ const turn = (over: Record<string, unknown> = {}) => ({
   readOnly: false,
   signal: new AbortController().signal,
   onProgress: () => {},
+  ...over,
+});
+
+const placeholderLogin = (over: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    claudeAiOauth: {
+      accessToken: "aktis-placeholder-claudeoauth-idp-claude-remote",
+      refreshToken: "aktis-placeholder-claudeoauth-refresh-idp-claude-remote",
+      expiresAt: 4102444800000,
+      scopes: ["user:inference", "user:sessions:claude_code"],
+      subscriptionType: "max",
+      ...over,
+    },
+  });
+
+const rcEnv = (over: Record<string, string> = {}): NodeJS.ProcessEnv => ({
+  CLAUDE_REMOTE_CONTROL: "true",
+  AKTIS_EGRESS: "proxy",
+  CLAUDE_LOGIN_CREDENTIALS_JSON: placeholderLogin(),
   ...over,
 });
 
@@ -90,13 +109,41 @@ describe("createClaudeCodeAgent", () => {
     next = { finalMessage: null, failed: true, failureDetail: "Login expired", authError: true, sessionId: null };
     const oneShot = createClaudeCodeAgent(session(), loadClaudeConfig({ ANTHROPIC_API_KEY: "k" }), { runners });
     expect(await oneShot.runTurn("x", turn())).toMatchObject({ failed: true, failureCode: "claude_auth_expired" });
-    const rc = createClaudeCodeAgent(session(), loadClaudeConfig({ CLAUDE_REMOTE_CONTROL: "true" }), { runners });
+    const rc = createClaudeCodeAgent(session(), loadClaudeConfig(rcEnv()), { runners });
     await rc.prepare!({ homeDir: home, workdir: home, readOnly: false });
     expect(await rc.runTurn("x", turn())).toMatchObject({ failed: true, failureCode: "claude_remote_auth_expired" });
     const rcCall = calls.at(-1)!;
     expect(rcCall.mode).toBe("rc");
     expect(rcCall.opts.env.ANTHROPIC_API_KEY).toBeUndefined();
     expect(rcCall.opts.extraArgs).not.toContain("--max-turns");
+  });
+
+  it("writes Remote Control's placeholder login, owner-only, and nothing else", async () => {
+    const rc = createClaudeCodeAgent(session(), loadClaudeConfig(rcEnv()), { runners });
+    await rc.prepare!({ homeDir: home, workdir: home, readOnly: false });
+    const path = join(home, ".claude", ".credentials.json");
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(JSON.parse(placeholderLogin()));
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+
+  it("refuses Remote Control without the egress proxy", async () => {
+    const rc = createClaudeCodeAgent(session(), loadClaudeConfig(rcEnv({ AKTIS_EGRESS: "" })), { runners });
+    await expect(rc.prepare!({ homeDir: home, workdir: home, readOnly: false })).rejects.toThrow(/egress proxy/);
+    expect(existsSync(join(home, ".claude", ".credentials.json"))).toBe(false);
+  });
+
+  it("refuses to write a real login into the pod", async () => {
+    for (const json of [
+      placeholderLogin({ accessToken: "sk-ant-oat01-real" }),
+      placeholderLogin({ refreshToken: "sk-ant-ort01-real" }),
+      "",
+      "{",
+      `{"other":{}}`,
+    ]) {
+      const rc = createClaudeCodeAgent(session(), loadClaudeConfig(rcEnv({ CLAUDE_LOGIN_CREDENTIALS_JSON: json })), { runners });
+      await expect(rc.prepare!({ homeDir: home, workdir: home, readOnly: false })).rejects.toThrow(/CLAUDE_LOGIN_CREDENTIALS_JSON/);
+      expect(existsSync(join(home, ".claude", ".credentials.json"))).toBe(false);
+    }
   });
 
   it("passes structured output through", async () => {

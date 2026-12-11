@@ -17,6 +17,7 @@ import (
 type credentials struct {
 	store  Store
 	github *gitHubApps
+	claude *claudeLogins
 }
 
 // credentialError is a credential the proxy could not produce for a run. Its
@@ -39,6 +40,8 @@ func (c *credentials) value(ctx context.Context, run *agentRun, rev *agentRevisi
 		return c.identityProviderValue(ctx, run, rev, a.IdentityProvider)
 	case a.GitHubApp != nil:
 		return c.github.token(ctx, cand.namespace, a.GitHubApp, run)
+	case a.ClaudeOAuth != nil:
+		return c.claude.accessToken(ctx, c, run, rev, cand)
 	}
 	return "", &credentialError{"auth has no source"}
 }

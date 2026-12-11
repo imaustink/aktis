@@ -90,6 +90,7 @@ type egressAuth struct {
 	SecretKeyRef     *secretKeySelector `json:"secretKeyRef"`
 	IdentityProvider string             `json:"identityProvider"`
 	GitHubApp        *egressGitHubApp   `json:"githubApp"`
+	ClaudeOAuth      *egressClaudeOAuth `json:"claudeOAuth"`
 }
 
 type egressDestination struct {
@@ -120,6 +121,8 @@ func (a egressAuth) sourceKind() string {
 		return "identityProvider"
 	case a.GitHubApp != nil:
 		return "githubApp"
+	case a.ClaudeOAuth != nil:
+		return "claudeOAuth"
 	}
 	return "none"
 }

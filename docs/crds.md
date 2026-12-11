@@ -131,7 +131,7 @@ policy is recorded on revisions and nothing more.
 
 - **Key spec fields:** `destinations[]` (**required**, ≥1, keyed by `origin`):
   - `origin` (`scheme://host[:port]`, lowercase, optional leading `*.`, no path).
-  - `auth`: `header`, `scheme` (`raw` default, `bearer`, `basic-x-access-token`), `prefix` (raw only), exactly one source: `secretKeyRef`, `identityProvider` (the caller's linked token from the run's credential Secret), or `githubApp` (`appIdSecretKeyRef`, `privateKeySecretKeyRef`, optional `installationId` / `installationIdSecretKeyRef` / `apiURL` / `readOnlyPermissions`; the proxy mints installation tokens).
+  - `auth`: `header`, `scheme` (`raw` default, `bearer`, `basic-x-access-token`), `prefix` (raw only), exactly one source: `secretKeyRef`, `identityProvider` (the caller's linked token from the run's credential Secret), `githubApp` (`appIdSecretKeyRef`, `privateKeySecretKeyRef`, optional `installationId` / `installationIdSecretKeyRef` / `apiURL` / `readOnlyPermissions`; the proxy mints installation tokens), or `claudeOAuth` (a Claude Code claude.ai login for Remote Control, from exactly one of `identityProvider` (e.g. `claude-remote`, the caller's linked login) or `secretKeyRef` (a static `.credentials.json`); the pod gets a placeholder credentials file, the proxy injects and renews the real token, [ADR 0065 §5](adr/0065-agent-runtime-cr-hierarchy.md)).
   - `alternateAuth[]` (≤8, needs `auth`): more credentials for the same origin; the proxy uses the one whose placeholder the request presents, else `auth`.
 - **Placeholders:** the controller replaces a run's `secretEnv` entry with a literal `aktis-placeholder-…` value when a destination uses the same Secret key, IdentityProvider env var, or App private key.
 - **Status:** none.
@@ -473,7 +473,7 @@ orchestrator so this is cluster config, watched like the catalog kinds
   - `crossEntryPoint` (bool) — key the credential by principal vs raw entry-point subject ([ADR 0030](adr/0030-authorization-preflight-outside-the-llm.md) §6).
   - `agentCredential.secretRef` ({name, key}) — the operator's own credential for the provider, used by `agent`-identity Tools and MCPServers ([ADR 0049](adr/0049-configurable-agent-identity-mode.md) step 5). The Secret must be labelled `core.aktis.ai/agent-credential=true`, so an IdentityProvider alone cannot point the engine at an unrelated Secret.
 - **Status:** `conditions`.
-- **Referenced by:** `identityProviders` on `Agent.identity`, `Tool.identity`, `MCPServer.identity`, `AgentRuntime`, `Connection`; `ModelConfig.credential.identityProvider`; `EgressPolicy` `auth.identityProvider`.
+- **Referenced by:** `identityProviders` on `Agent.identity`, `Tool.identity`, `MCPServer.identity`, `AgentRuntime`, `Connection`; `ModelConfig.credential.identityProvider`; `EgressPolicy` `auth.identityProvider` and `auth.claudeOAuth.identityProvider`.
 - **Acted on by:** `identityprovider_controller.go` (uniqueness, and the `agentCredential` Secret's existence, key and opt-in label); the orchestrator reads it, and the Temporal worker reads `agentCredential` per agent-identity tool call.
 - **Sample:** none.
 

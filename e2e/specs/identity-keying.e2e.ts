@@ -340,7 +340,7 @@ describe("chat and triage converge on one credential (ADR 0031)", () => {
     await expectCredentialAgent(startedAt, "the adopted credential to carry a launch with no re-authorization");
 
     // Moved, not copied. A leftover copy is the failure mode that matters: the
-    // claude-remote write-back only ever writes the new key, so the old one
+    // gateway only ever refreshes and renews the new key, so the old one
     // would rot and then fail whichever flow still read it.
     for (const kind of ["setup-token", "login"] as const) {
       const subjects = await claudeCredentialSubjects(kind);

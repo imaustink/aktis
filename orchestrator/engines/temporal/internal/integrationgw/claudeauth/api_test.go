@@ -472,23 +472,22 @@ func TestAPILoginWithoutLoginFlowsIs501(t *testing.T) {
 	assert.Equal(t, 404, h.do(t, req{method: "GET", path: "/claude-auth/flow-1?mode=login"}).Code)
 }
 
-// A Remote Control run's credential is a whole ~/.claude/.credentials.json
-// copied into an ephemeral pod HOME; the CLI refreshes it there -- rotating
-// the refresh token -- and these two routes are how the run hands it back.
-func TestAPIWriteback(t *testing.T) {
-	mint := func(t *testing.T, h *apiHarness, subject string) map[string]any {
+// A Remote Control run's login is held by the egress proxy, never the pod;
+// the proxy reads a renewed copy with the run's grant from this route.
+func TestAPICredentialGrant(t *testing.T) {
+	mint := func(t *testing.T, h *apiHarness, subject string) string {
 		rec := h.call(t, "POST", "/claude-auth/api/writeback-token", map[string]any{"subject": subject})
 		require.Equal(t, 200, rec.Code)
-		return jsonOf(t, rec)
+		return jsonOf(t, rec)["token"].(string)
 	}
-	refresh := func(h *apiHarness, token, body string) *httptest.ResponseRecorder {
-		return h.do(t, req{method: "POST", path: "/claude-auth/api/refresh", body: body, auth: "Bearer " + token, contentType: "application/json"})
+	credential := func(h *apiHarness, token, body string) *httptest.ResponseRecorder {
+		return h.do(t, req{method: "POST", path: "/claude-auth/api/credential", body: body, auth: "Bearer " + token, contentType: "application/json"})
 	}
 
-	t.Run("mints a grant whose url points at the refresh route, in TS field order", func(t *testing.T) {
+	t.Run("mints a grant whose url points at the credential route, in TS field order", func(t *testing.T) {
 		h := newAPIHarness(true)
 		rec := h.call(t, "POST", "/claude-auth/api/writeback-token", map[string]any{"subject": "user-wb-1"})
-		assert.Equal(t, `{"token":"grant-1","url":"https://gateway.example.com/claude-auth/api/refresh","ttlSeconds":3600,"secretName":"claude-writeback-grant-1"}`, rec.Body.String())
+		assert.Equal(t, `{"token":"grant-1","url":"https://gateway.example.com/claude-auth/api/credential","ttlSeconds":3600,"secretName":"claude-writeback-grant-1"}`, rec.Body.String())
 	})
 
 	t.Run("caps and defaults the ttl", func(t *testing.T) {
@@ -513,70 +512,45 @@ func TestAPIWriteback(t *testing.T) {
 	})
 
 	t.Run("the master bearer is not a grant", func(t *testing.T) {
-		rec := refresh(newAPIHarness(true), bearer, `{"credentialsJson":"{}"}`)
-		assert.Equal(t, 401, rec.Code)
+		assert.Equal(t, 401, credential(newAPIHarness(true), bearer, `{}`).Code)
 	})
 
-	t.Run("stores the refreshed blob against the grant's subject", func(t *testing.T) {
+	t.Run("answers the grant's subject's login, refreshed through the refresher", func(t *testing.T) {
 		h := newAPIHarness(true)
 		h.put("user-wb-3", Record{Kind: KindLogin, CredentialsJSON: `{"claudeAiOauth":{"accessToken":"old"}}`})
-		g := mint(t, h, "user-wb-3")
-		refreshed := `{"claudeAiOauth":{"accessToken":"new","refreshToken":"rotated"}}`
-		b, _ := json.Marshal(map[string]string{"credentialsJson": refreshed})
-		rec := refresh(h, g["token"].(string), string(b))
+		tok := mint(t, h, "user-wb-3")
+		rec := credential(h, tok, `{}`)
 		assert.Equal(t, 200, rec.Code)
-		assert.Equal(t, `{"status":"ok"}`, rec.Body.String())
-		assert.Equal(t, refreshed, h.get("user-wb-3", KindLogin).CredentialsJSON)
+		assert.Equal(t, `{"credentialsJson":"{\"claudeAiOauth\":{\"accessToken\":\"old\"}}"}`, rec.Body.String())
+		h.api.o.Refresher = stubRefresher{blob: `{"fresh":1}`}
+		assert.Equal(t, `{"credentialsJson":"{\"fresh\":1}"}`, credential(h, tok, `{}`).Body.String())
 	})
 
 	t.Run("takes the subject from the grant, never from the body", func(t *testing.T) {
 		h := newAPIHarness(true)
 		h.put("victim", Record{Kind: KindLogin, CredentialsJSON: `{"claudeAiOauth":"victim-blob"}`})
-		g := mint(t, h, "user-wb-4")
-		rec := refresh(h, g["token"].(string), `{"subject":"victim","credentialsJson":"{\"claudeAiOauth\":\"attacker-blob\"}"}`)
-		assert.Equal(t, 200, rec.Code)
-		assert.Equal(t, `{"claudeAiOauth":"victim-blob"}`, h.get("victim", KindLogin).CredentialsJSON)
-		assert.Equal(t, `{"claudeAiOauth":"attacker-blob"}`, h.get("user-wb-4", KindLogin).CredentialsJSON)
+		h.put("user-wb-4", Record{Kind: KindLogin, CredentialsJSON: `{"claudeAiOauth":"own-blob"}`})
+		rec := credential(h, mint(t, h, "user-wb-4"), `{"subject":"victim"}`)
+		assert.Equal(t, `{"credentialsJson":"{\"claudeAiOauth\":\"own-blob\"}"}`, rec.Body.String())
 	})
 
-	t.Run("401s an unknown or missing grant", func(t *testing.T) {
+	t.Run("401s an unknown or missing grant; 404s a subject with no login", func(t *testing.T) {
 		h := newAPIHarness(true)
-		assert.Equal(t, 401, refresh(h, "not-a-real-grant", `{"credentialsJson":"{}"}`).Code)
-		assert.Equal(t, 401, h.do(t, req{method: "POST", path: "/claude-auth/api/refresh", body: `{"credentialsJson":"{}"}`}).Code)
+		assert.Equal(t, 401, credential(h, "not-a-real-grant", `{}`).Code)
+		assert.Equal(t, 401, h.do(t, req{method: "POST", path: "/claude-auth/api/credential", body: `{}`}).Code)
+		h.put("user-wb-5", Record{Kind: KindSetupToken, Token: "sk-ant-oat01-setup"})
+		rec := credential(h, mint(t, h, "user-wb-5"), `{}`)
+		assert.Equal(t, 404, rec.Code)
+		assert.NotContains(t, rec.Body.String(), "sk-ant")
 	})
 
-	t.Run("rejects a body that isn't a credentials file", func(t *testing.T) {
+	t.Run("there is no write route any more", func(t *testing.T) {
 		h := newAPIHarness(true)
-		existing := `{"claudeAiOauth":{"accessToken":"keep-me"}}`
-		h.put("user-wb-5", Record{Kind: KindLogin, CredentialsJSON: existing})
-		tok := mint(t, h, "user-wb-5")["token"].(string)
-		rec := refresh(h, tok, `{"credentialsJson":"{\"claudeAiOauth\": {\"accessTo"}`)
-		assert.Equal(t, 400, rec.Code)
-		assert.Equal(t, "{\"error\":\"`credentialsJson` must be the JSON contents of a ~/.claude/.credentials.json file\"}", rec.Body.String())
-		for _, body := range []string{`{"credentialsJson":"  "}`, `{"credentialsJson":5}`, `nope`} {
-			rec = refresh(h, tok, body)
-			assert.Equal(t, 400, rec.Code)
-			assert.Equal(t, "{\"error\":\"Request body must be JSON with a non-empty string `credentialsJson` field\"}", rec.Body.String())
-		}
-		assert.Equal(t, existing, h.get("user-wb-5", KindLogin).CredentialsJSON)
-	})
-
-	t.Run("502 when the store silently drops the write", func(t *testing.T) {
-		h := newAPIHarness(true)
-		tok := mint(t, h, "user-wb-6")["token"].(string)
-		h.store.dropSets = true
-		rec := refresh(h, tok, `{"credentialsJson":"{\"claudeAiOauth\":{\"accessToken\":\"new\"}}"}`)
-		assert.Equal(t, 502, rec.Code)
-		assert.Equal(t, `{"error":"The refreshed credentials could not be persisted"}`, rec.Body.String())
-	})
-
-	t.Run("leaves the setup-token record untouched", func(t *testing.T) {
-		h := newAPIHarness(true)
-		keep := Record{Kind: KindSetupToken, Token: "sk-ant-oat01-keep"}
-		h.put("user-wb-7", keep)
-		tok := mint(t, h, "user-wb-7")["token"].(string)
-		_ = refresh(h, tok, `{"credentialsJson":"{\"claudeAiOauth\":{\"accessToken\":\"new\"}}"}`)
-		assert.Equal(t, &keep, h.get("user-wb-7", KindSetupToken))
+		h.put("user-wb-6", Record{Kind: KindLogin, CredentialsJSON: `{"claudeAiOauth":{"accessToken":"keep"}}`})
+		tok := mint(t, h, "user-wb-6")
+		rec := h.do(t, req{method: "POST", path: "/claude-auth/api/refresh", body: `{"credentialsJson":"{}"}`, auth: "Bearer " + tok, contentType: "application/json"})
+		assert.Equal(t, 401, rec.Code)
+		assert.Equal(t, `{"claudeAiOauth":{"accessToken":"keep"}}`, h.get("user-wb-6", KindLogin).CredentialsJSON)
 	})
 }
 

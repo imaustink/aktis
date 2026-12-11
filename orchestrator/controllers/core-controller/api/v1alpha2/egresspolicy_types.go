@@ -84,13 +84,13 @@ type EgressGitHubApp struct {
 
 // EgressAuth is a header the egress proxy sets on requests to a destination,
 // so the pod never holds the credential (ADR 0065 §5). Exactly one source:
-// secretKeyRef, identityProvider or githubApp.
+// secretKeyRef, identityProvider, githubApp or claudeOAuth.
 //
 // The pod holds a placeholder instead (a fixed, non-secret string the
 // controller puts where the credential's env var would be). The proxy
 // replaces whatever the client sent in `header` with the real value, and
 // drops any header that still carries a placeholder.
-// +kubebuilder:validation:XValidation:rule="(has(self.secretKeyRef) ? 1 : 0) + (has(self.identityProvider) ? 1 : 0) + (has(self.githubApp) ? 1 : 0) == 1",message="exactly one of secretKeyRef, identityProvider or githubApp must be set"
+// +kubebuilder:validation:XValidation:rule="(has(self.secretKeyRef) ? 1 : 0) + (has(self.identityProvider) ? 1 : 0) + (has(self.githubApp) ? 1 : 0) + (has(self.claudeOAuth) ? 1 : 0) == 1",message="exactly one of secretKeyRef, identityProvider, githubApp or claudeOAuth must be set"
 // +kubebuilder:validation:XValidation:rule="!has(self.prefix) || !has(self.scheme) || self.scheme == 'raw'",message="prefix applies only to scheme raw"
 type EgressAuth struct {
 	// header to set, e.g. "Authorization".
@@ -123,6 +123,13 @@ type EgressAuth struct {
 	// githubApp mints a GitHub App installation token per run.
 	// +optional
 	GitHubApp *EgressGitHubApp `json:"githubApp,omitempty"`
+
+	// claudeOAuth is a claude.ai login the proxy holds and renews (Claude
+	// Code's Remote Control; egress_claudeoauth.go). Unlike the other sources
+	// it is set only on requests that present its placeholder; any other
+	// request passes with its own header.
+	// +optional
+	ClaudeOAuth *EgressClaudeOAuth `json:"claudeOAuth,omitempty"`
 }
 
 // EgressDestination is one origin agent pods may reach.
