@@ -56,15 +56,16 @@ spec:
                         A request presenting no known placeholder gets auth. Requires auth.
                       items:
                         description: |-
-                          EgressAuth is a header the egress proxy sets on requests to a destination,
-                          so the pod never holds the credential (ADR 0065 §5). Exactly one source:
-                          secretKeyRef, identityProvider, githubApp, claudeOAuth or
-                          serviceAccountToken.
+                          EgressAuth is a credential the egress proxy sets on requests to a
+                          destination, so the pod never holds it (ADR 0065 §5). Exactly one source:
+                          secretKeyRef, identityProvider, githubApp, claudeOAuth,
+                          serviceAccountToken or pocketIDPasskey.
 
                           The pod holds a placeholder instead (a fixed, non-secret string the
                           controller puts where the credential's env var would be). The proxy
                           replaces whatever the client sent in `header` with the real value, and
-                          drops any header that still carries a placeholder.
+                          drops any header that still carries a placeholder. pocketIDPasskey is the
+                          exception: it takes no header and sets a session cookie of its own.
                         properties:
                           claudeOAuth:
                             description: |-
@@ -195,7 +196,9 @@ spec:
                                 may be set
                               rule: '!(has(self.installationId) && has(self.installationIdSecretKeyRef))'
                           header:
-                            description: header to set, e.g. "Authorization".
+                            description: |-
+                              header to set, e.g. "Authorization". Required, except with
+                              pocketIDPasskey (which takes none).
                             pattern: ^[A-Za-z0-9-]+$
                             type: string
                           identityProvider:
@@ -206,6 +209,34 @@ spec:
                               spec.secretEnv), else the runtime workload's secretEnv of that name.
                             minLength: 1
                             type: string
+                          pocketIDPasskey:
+                            description: |-
+                              pocketIDPasskey signs in to the destination, a Pocket ID instance, with
+                              a passkey and sets the session cookie on the few requests an OIDC
+                              sign-in needs (egress_pocketidpasskey.go). The pod gets nothing for it.
+                            properties:
+                              secretKeyRef:
+                                description: |-
+                                  secretKeyRef is a Secret key, in the policy's namespace, holding the
+                                  passkey as Chrome's virtual authenticator exports it (JSON:
+                                  credentialId, privateKey (base64 PKCS#8, an ES256 P-256 key), rpId,
+                                  userHandle, and optionally signCount, backupEligibility, backupState).
+                                properties:
+                                  key:
+                                    description: key within the Secret's data.
+                                    minLength: 1
+                                    type: string
+                                  name:
+                                    description: name of the Secret.
+                                    minLength: 1
+                                    type: string
+                                required:
+                                - key
+                                - name
+                                type: object
+                            required:
+                            - secretKeyRef
+                            type: object
                           prefix:
                             description: prefix goes before the credential with scheme
                               raw, e.g. "Bearer ".
@@ -243,17 +274,19 @@ spec:
                               gives the pod a kubeconfig for the first destination whose default auth
                               is this (ADR 0065 §5).
                             type: object
-                        required:
-                        - header
                         type: object
                         x-kubernetes-validations:
                         - message: exactly one of secretKeyRef, identityProvider,
-                            githubApp, claudeOAuth or serviceAccountToken must be
-                            set
+                            githubApp, claudeOAuth, serviceAccountToken or pocketIDPasskey
+                            must be set
                           rule: '(has(self.secretKeyRef) ? 1 : 0) + (has(self.identityProvider)
                             ? 1 : 0) + (has(self.githubApp) ? 1 : 0) + (has(self.claudeOAuth)
-                            ? 1 : 0) + (has(self.serviceAccountToken) ? 1 : 0) ==
-                            1'
+                            ? 1 : 0) + (has(self.serviceAccountToken) ? 1 : 0) + (has(self.pocketIDPasskey)
+                            ? 1 : 0) == 1'
+                        - message: header is required, except with pocketIDPasskey,
+                            which takes no header, scheme or prefix
+                          rule: 'has(self.pocketIDPasskey) ? !has(self.header) &&
+                            !has(self.scheme) && !has(self.prefix) : has(self.header)'
                         - message: prefix applies only to scheme raw
                           rule: '!has(self.prefix) || !has(self.scheme) || self.scheme
                             == ''raw'''
@@ -392,7 +425,9 @@ spec:
                               may be set
                             rule: '!(has(self.installationId) && has(self.installationIdSecretKeyRef))'
                         header:
-                          description: header to set, e.g. "Authorization".
+                          description: |-
+                            header to set, e.g. "Authorization". Required, except with
+                            pocketIDPasskey (which takes none).
                           pattern: ^[A-Za-z0-9-]+$
                           type: string
                         identityProvider:
@@ -403,6 +438,34 @@ spec:
                             spec.secretEnv), else the runtime workload's secretEnv of that name.
                           minLength: 1
                           type: string
+                        pocketIDPasskey:
+                          description: |-
+                            pocketIDPasskey signs in to the destination, a Pocket ID instance, with
+                            a passkey and sets the session cookie on the few requests an OIDC
+                            sign-in needs (egress_pocketidpasskey.go). The pod gets nothing for it.
+                          properties:
+                            secretKeyRef:
+                              description: |-
+                                secretKeyRef is a Secret key, in the policy's namespace, holding the
+                                passkey as Chrome's virtual authenticator exports it (JSON:
+                                credentialId, privateKey (base64 PKCS#8, an ES256 P-256 key), rpId,
+                                userHandle, and optionally signCount, backupEligibility, backupState).
+                              properties:
+                                key:
+                                  description: key within the Secret's data.
+                                  minLength: 1
+                                  type: string
+                                name:
+                                  description: name of the Secret.
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - key
+                              - name
+                              type: object
+                          required:
+                          - secretKeyRef
+                          type: object
                         prefix:
                           description: prefix goes before the credential with scheme
                             raw, e.g. "Bearer ".
@@ -440,15 +503,19 @@ spec:
                             gives the pod a kubeconfig for the first destination whose default auth
                             is this (ADR 0065 §5).
                           type: object
-                      required:
-                      - header
                       type: object
                       x-kubernetes-validations:
                       - message: exactly one of secretKeyRef, identityProvider, githubApp,
-                          claudeOAuth or serviceAccountToken must be set
+                          claudeOAuth, serviceAccountToken or pocketIDPasskey must
+                          be set
                         rule: '(has(self.secretKeyRef) ? 1 : 0) + (has(self.identityProvider)
                           ? 1 : 0) + (has(self.githubApp) ? 1 : 0) + (has(self.claudeOAuth)
-                          ? 1 : 0) + (has(self.serviceAccountToken) ? 1 : 0) == 1'
+                          ? 1 : 0) + (has(self.serviceAccountToken) ? 1 : 0) + (has(self.pocketIDPasskey)
+                          ? 1 : 0) == 1'
+                      - message: header is required, except with pocketIDPasskey,
+                          which takes no header, scheme or prefix
+                        rule: 'has(self.pocketIDPasskey) ? !has(self.header) && !has(self.scheme)
+                          && !has(self.prefix) : has(self.header)'
                       - message: prefix applies only to scheme raw
                         rule: '!has(self.prefix) || !has(self.scheme) || self.scheme
                           == ''raw'''

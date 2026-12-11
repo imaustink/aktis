@@ -81,7 +81,7 @@ func NewServer(cfg Config, st Store, ca *CA, metrics *Metrics, log *slog.Logger,
 	gh.minted = func() { metrics.inc("aktis_egress_github_tokens_minted_total") }
 	sat := newServiceAccountTokens(st)
 	sat.minted = func() { metrics.inc("aktis_egress_serviceaccount_tokens_minted_total") }
-	s.creds = &credentials{store: st, github: gh, claude: newClaudeLogins(cfg, st, httpClient, metrics, log), serviceAccounts: sat}
+	s.creds = &credentials{store: st, github: gh, claude: newClaudeLogins(cfg, st, httpClient, metrics, log), serviceAccounts: sat, pocketID: newPocketIDLogins(st, metrics, log)}
 	s.upstream = &http.Transport{
 		Proxy:                 nil,
 		DialContext:           s.dial,
@@ -344,6 +344,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 		// (Remote Control's session tokens) passes as sent.
 		cand = nil
 	}
+	// A Pocket ID passkey is no header credential: it is handled below on
+	// every request to its origin, whichever candidate the request selects.
+	pocket := rl.pocketIDCandidate()
+	if cand != nil && cand.auth.PocketIDPasskey != nil {
+		cand = nil
+	}
 	transport := s.upstream
 	if cand != nil && cand.auth.ServiceAccountToken != nil {
 		// A ServiceAccount token goes only to a server the cluster CA vouches
@@ -383,6 +389,13 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 	if allow := r.Context().Value(allowPrivateKey); allow == nil {
 		r = r.WithContext(context.WithValue(r.Context(), allowPrivateKey, rl.allowsPrivate()))
 	}
+	var pocketSession string
+	if pocket != nil {
+		var ok bool
+		if pocketSession, modifyResponse, ok = s.pocketIDRequest(w, r, id, pocket, target, s.upstream, modifyResponse); !ok {
+			return
+		}
+	}
 
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -392,6 +405,11 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 			pr.Out.URL.Path, pr.Out.URL.RawPath = pr.In.URL.Path, pr.In.URL.RawPath
 			if cand != nil {
 				pr.Out.Header.Set(cand.auth.Header, value)
+			}
+			if pocket != nil {
+				// Never the pod's own Pocket ID session; the proxy's only on
+				// the paths that get it.
+				stripPocketIDCookies(pr.Out.Header, pocketSession)
 			}
 			// Never forward a placeholder: drop any header still carrying one
 			// (another candidate's header the client also filled, say).

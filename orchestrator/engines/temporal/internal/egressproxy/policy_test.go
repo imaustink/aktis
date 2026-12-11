@@ -25,6 +25,7 @@ func TestPlaceholderVectors(t *testing.T) {
 		identityProviderPlaceholder("github"):                                                        "aktis-placeholder-idp-github",
 		gitHubAppPlaceholder("aktis", secretKeySelector{Name: "swe", Key: "GITHUB_APP_PRIVATE_KEY"}): "aktis-placeholder-githubapp-a503108330782586",
 		placeholderFor("aktis", egressAuth{ServiceAccountToken: &struct{}{}}):                        "aktis-placeholder-serviceaccount-token",
+		placeholderFor("aktis", egressAuth{PocketIDPasskey: &egressPocketIDPasskey{SecretKeyRef: secretKeySelector{Name: "glyph-agent-passkey", Key: "credential.json"}}}): "aktis-placeholder-pocketidpasskey-703055cc3e07e8d5",
 	} {
 		if got != want {
 			t.Errorf("got %s, want %s", got, want)

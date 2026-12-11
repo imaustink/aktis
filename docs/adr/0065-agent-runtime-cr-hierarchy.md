@@ -231,6 +231,32 @@ Where the implementation refines or departs from the bullets above:
   sets `KUBECONFIG`, and drops `egress.noProxy` entries that would cover the
   API server. Outside egress mode the pod keeps its token (it holds its
   real credentials anyway). Tool pods are unchanged.
+- **Pocket ID passkey (`pocketIDPasskey`).** An agent that tests a preview
+  environment signs in to it through Pocket ID as a test user. The user's
+  passkey (Chrome's virtual-authenticator export: credential id, PKCS#8
+  ES256 key, rpId, userHandle, backup flags) stays with the proxy:
+  - `auth.pocketIDPasskey.secretKeyRef` on the Pocket ID origin. The auth
+    takes no `header`, `scheme` or `prefix` (CEL); `header` is required for
+    every other source. The pod gets nothing for it; a `secretEnv` entry
+    that still references the passkey's Secret key gets a placeholder
+    (`aktis-placeholder-pocketidpasskey-<hash>`).
+  - The proxy signs in itself: `GET /api/webauthn/login/start` (challenge,
+    `__Host-session`), an assertion with clientDataJSON origin the
+    destination's origin, flags UP|UV (BE and BS as exported, BS only with
+    BE), signed over authenticatorData and the clientDataJSON hash, the
+    userHandle as exported; `POST /api/webauthn/login/finish` with
+    `Origin`. It keeps `__Host-access_token` until two minutes before the
+    JWT's `exp` (read unverified) or a 401 from Pocket ID, and
+    `__Host-known_browser` for later logins. One login per passkey and
+    origin at a time, shared by every run; a failed one is not retried for
+    5 s (Pocket ID rate limits finish).
+  - It sets `__Host-access_token` only on `GET`/`POST /authorize`,
+    `GET /api/users/me` and `POST /api/oidc/interactions/<id>/complete`
+    (unescaped paths only), a built-in list, so the run can't enrol a
+    passkey or mint an API key with the session. It drops
+    `__Host-access_token`, `__Host-session`, `__Host-known_browser` and
+    `__Secure-reauthentication_token` from every request the pod sends
+    there and their `Set-Cookie` from every answer.
 - **Per-user credentials** come from the run's credential Secret the engine
   already writes (keyed by env var name, referenced in the AgentRun's
   `secretEnv`), not from connection-broker: no new path for user tokens.

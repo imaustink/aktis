@@ -19,6 +19,7 @@ type credentials struct {
 	github          *gitHubApps
 	claude          *claudeLogins
 	serviceAccounts *serviceAccountTokens
+	pocketID        *pocketIDLogins
 }
 
 // credentialError is a credential the proxy could not produce for a run. Its
@@ -45,6 +46,9 @@ func (c *credentials) value(ctx context.Context, run *agentRun, rev *agentRevisi
 		return c.claude.accessToken(ctx, c, run, rev, cand)
 	case a.ServiceAccountToken != nil:
 		return c.serviceAccounts.token(ctx, run)
+	case a.PocketIDPasskey != nil:
+		// A session cookie, set by forward on its own paths; never a header.
+		return "", &credentialError{"pocketIDPasskey sets no header"}
 	}
 	return "", &credentialError{"auth has no source"}
 }

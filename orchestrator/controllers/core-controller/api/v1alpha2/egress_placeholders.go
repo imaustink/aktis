@@ -74,6 +74,8 @@ func EgressAuthPlaceholder(namespace string, a EgressAuth) string {
 		return ClaudeOAuthPlaceholder(namespace, *a.ClaudeOAuth)
 	case a.ServiceAccountToken != nil:
 		return ServiceAccountTokenPlaceholder
+	case a.PocketIDPasskey != nil:
+		return PocketIDPasskeyPlaceholder(namespace, a.PocketIDPasskey.SecretKeyRef)
 	}
 	return ""
 }

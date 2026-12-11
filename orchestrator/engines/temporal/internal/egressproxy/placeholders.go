@@ -50,6 +50,8 @@ func placeholderFor(namespace string, a egressAuth) string {
 		return claudeOAuthPlaceholder(namespace, *a.ClaudeOAuth)
 	case a.ServiceAccountToken != nil:
 		return serviceAccountTokenPlaceholder
+	case a.PocketIDPasskey != nil:
+		return pocketIDPasskeyPlaceholder(namespace, a.PocketIDPasskey.SecretKeyRef)
 	}
 	return ""
 }

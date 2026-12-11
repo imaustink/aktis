@@ -410,6 +410,21 @@ bounds what that buys an attacker:
   under a Secret lease and writes back. Remote Control does not run without
   the egress proxy. Remote Control's own session tokens (derived, short-lived
   JWTs the service hands the CLI) do reach the pod, as they must.
+- **Pocket ID sign-in.** A runtime that tests an app behind Pocket ID (a
+  preview environment's OIDC login) does not hold the test user's passkey.
+  The proxy does (`auth.pocketIDPasskey` on the Pocket ID origin): it runs
+  the WebAuthn login itself (an ES256 assertion for Pocket ID's challenge
+  and origin), caches the session until shortly before its JWT expires or
+  Pocket ID answers 401, one login at a time per passkey, and sets the
+  `__Host-access_token` cookie only on `GET`/`POST /authorize`,
+  `GET /api/users/me` and `POST /api/oidc/interactions/<id>/complete`. That
+  allow list is built in: a session on any other path (passkey enrolment
+  under `/api/webauthn/register/*`, `/api/api-keys`) would let the run give
+  itself a credential that outlives it. On every request to that origin the
+  proxy drops the pod's own Pocket ID session cookies, and on every answer
+  their `Set-Cookie`, so the browser in the pod never holds a session. What
+  the run can still do is sign in to OIDC clients as that user while it
+  runs; give the user access to the preview clients only.
 - **No ServiceAccount token.** An agent pod in egress mode sets
   `automountServiceAccountToken: false`: it still runs as its
   ServiceAccount (the kubelet pulls with its imagePullSecrets), but holds no
@@ -433,7 +448,8 @@ bounds what that buys an attacker:
   logs decisions and counts (`/metrics`), never header values. It is on the
   critical path of every run: two replicas, a PDB and anti-affinity by
   default.
-- **Limits.** Credentials are scoped per destination, not per path: a run
+- **Limits.** Credentials are scoped per destination, not per path (the
+  Pocket ID session is the exception, above): a run
   allowed `api.github.com` with the App can do anything the App's token
   allows on that host (repo-scoped to the run's target repository when it
   has one, read-only on a read-only run). A continuation's write token is

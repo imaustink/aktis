@@ -146,6 +146,14 @@ var _ = Describe("AgentRun Controller with egress enforcement", func() {
 				Auth:   &aktisv1alpha2.EgressAuth{Header: "x-api-key", SecretKeyRef: &aktisv1alpha2.SecretKeySelector{Name: "swe-secrets", Key: "ANTHROPIC_API_KEY"}},
 			}}},
 		})
+		passkey := aktisv1alpha2.SecretKeySelector{Name: "glyph", Key: "credential.json"}
+		create(&aktisv1alpha2.EgressPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "pocket-id", Namespace: "default"},
+			Spec: aktisv1alpha2.EgressPolicySpec{Destinations: []aktisv1alpha2.EgressDestination{{
+				Origin: "https://pocket-id.example.com",
+				Auth:   &aktisv1alpha2.EgressAuth{PocketIDPasskey: &aktisv1alpha2.EgressPocketIDPasskey{SecretKeyRef: passkey}},
+			}}},
+		})
 
 		rev := revisionWith("egress-agent-bbbbbbbbbb", &aktisv1alpha2.Workload{
 			Image: "example.com/agent:1", ServiceAccountName: "agent",
@@ -154,10 +162,11 @@ var _ = Describe("AgentRun Controller with egress enforcement", func() {
 				{Name: "ANTHROPIC_API_KEY", SecretRef: aktisv1alpha2.SecretKeySelector{Name: "swe-secrets", Key: "ANTHROPIC_API_KEY"}},
 				{Name: "GITHUB_APP_PRIVATE_KEY", SecretRef: appKey},
 				{Name: "GITHUB_APP_ID", SecretRef: aktisv1alpha2.SecretKeySelector{Name: "swe-secrets", Key: "GITHUB_APP_ID"}},
-				{Name: "GLYPH_AGENT_PASSKEY", SecretRef: aktisv1alpha2.SecretKeySelector{Name: "glyph", Key: "credential.json"}},
+				{Name: "GLYPH_AGENT_PASSKEY", SecretRef: passkey},
+				{Name: "PREVIEW_PASSWORD", SecretRef: aktisv1alpha2.SecretKeySelector{Name: "preview", Key: "password"}},
 			},
 			InitContainers: []aktisv1alpha2.InitContainer{{Name: "seed", Image: "example.com/seed:1"}},
-		}, []string{"github", "anthropic", "missing-policy"}, &aktisv1alpha2.RevisionModel{
+		}, []string{"github", "anthropic", "pocket-id", "missing-policy"}, &aktisv1alpha2.RevisionModel{
 			ConfigRef: aktisv1alpha2.ObjectReference{Name: "swe"}, Provider: aktisv1alpha2.ModelProviderAnthropic, Model: "claude-x",
 			Credential: &aktisv1alpha2.ModelCredential{IdentityProvider: "claude"},
 		})
@@ -232,7 +241,11 @@ var _ = Describe("AgentRun Controller with egress enforcement", func() {
 			Expect(env["CLAUDE_CODE_OAUTH_TOKEN"].Value).To(Equal("aktis-placeholder-idp-claude"))
 			// What the proxy does not inject stays a real secretEnv.
 			Expect(env["GITHUB_APP_ID"].ValueFrom.SecretKeyRef.Key).To(Equal("GITHUB_APP_ID"))
-			Expect(env["GLYPH_AGENT_PASSKEY"].ValueFrom.SecretKeyRef.Name).To(Equal("glyph"))
+			Expect(env["PREVIEW_PASSWORD"].ValueFrom.SecretKeyRef.Name).To(Equal("preview"))
+			// A passkey the proxy signs in with never reaches the pod, even
+			// when a secretEnv entry still references it.
+			Expect(env["GLYPH_AGENT_PASSKEY"].ValueFrom).To(BeNil())
+			Expect(env["GLYPH_AGENT_PASSKEY"].Value).To(Equal(aktisv1alpha2.PocketIDPasskeyPlaceholder("default", passkey)))
 			// Proxy env from the run's Secret; the workload can't override it.
 			for _, n := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
 				Expect(env[n].ValueFrom.SecretKeyRef.Name).To(Equal(r.Name + "-egress"))
@@ -260,7 +273,7 @@ var _ = Describe("AgentRun Controller with egress enforcement", func() {
 		// No credential Secret reference left but the ones egress leaves alone.
 		for _, e := range pod.Containers[0].Env {
 			if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
-				Expect(e.ValueFrom.SecretKeyRef.Name).To(BeElementOf("swe-secrets", "glyph", r.Name+"-egress", testCallbackSecret.Name))
+				Expect(e.ValueFrom.SecretKeyRef.Name).To(BeElementOf("swe-secrets", "preview", r.Name+"-egress", testCallbackSecret.Name))
 				if e.ValueFrom.SecretKeyRef.Name == "swe-secrets" {
 					Expect(e.Name).To(Equal("GITHUB_APP_ID"))
 				}
@@ -406,6 +419,7 @@ var _ = Describe("egress placeholders", func() {
 		static := aktisv1alpha2.EgressClaudeOAuth{SecretKeyRef: &aktisv1alpha2.SecretKeySelector{Name: "swe", Key: "CLAUDE_LOGIN_CREDENTIALS_JSON"}}
 		Expect(aktisv1alpha2.ClaudeOAuthPlaceholder("aktis", static)).To(Equal("aktis-placeholder-claudeoauth-secret-c23d6cc90b83f858"))
 		Expect(aktisv1alpha2.ServiceAccountTokenPlaceholder).To(Equal("aktis-placeholder-serviceaccount-token"))
+		Expect(aktisv1alpha2.PocketIDPasskeyPlaceholder("aktis", aktisv1alpha2.SecretKeySelector{Name: "glyph-agent-passkey", Key: "credential.json"})).To(Equal("aktis-placeholder-pocketidpasskey-703055cc3e07e8d5"))
 	})
 })
 
@@ -448,6 +462,14 @@ var _ = Describe("EgressPolicy admission", func() {
 		Expect(k8sClient.Create(ctx, p)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, p) })
 	})
+	It("accepts pocketIDPasskey without a header", func() {
+		p := policy("pocketid-ok", aktisv1alpha2.EgressDestination{
+			Origin: "https://pocket-id.example.com",
+			Auth:   &aktisv1alpha2.EgressAuth{PocketIDPasskey: &aktisv1alpha2.EgressPocketIDPasskey{SecretKeyRef: aktisv1alpha2.SecretKeySelector{Name: "s", Key: "k"}}},
+		})
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, p) })
+	})
 	DescribeTable("rejects", func(d aktisv1alpha2.EgressDestination, msg string) {
 		err := k8sClient.Create(ctx, policy("gh-bad", d))
 		Expect(err).To(HaveOccurred())
@@ -459,6 +481,9 @@ var _ = Describe("EgressPolicy admission", func() {
 		Entry("claudeOAuth with both of its sources", aktisv1alpha2.EgressDestination{Origin: "https://claude.ai", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization", ClaudeOAuth: &aktisv1alpha2.EgressClaudeOAuth{IdentityProvider: "claude-remote", SecretKeyRef: &aktisv1alpha2.SecretKeySelector{Name: "s", Key: "k"}}}}, "exactly one of secretKeyRef or identityProvider"),
 		Entry("claudeOAuth with no source", aktisv1alpha2.EgressDestination{Origin: "https://claude.ai", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization", ClaudeOAuth: &aktisv1alpha2.EgressClaudeOAuth{}}}, "exactly one of secretKeyRef or identityProvider"),
 		Entry("serviceAccountToken beside another source", aktisv1alpha2.EgressDestination{Origin: "https://10.43.0.1", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization", SecretKeyRef: &aktisv1alpha2.SecretKeySelector{Name: "s", Key: "k"}, ServiceAccountToken: &aktisv1alpha2.EgressServiceAccountToken{}}}, "exactly one of"),
+		Entry("pocketIDPasskey beside another source", aktisv1alpha2.EgressDestination{Origin: "https://pocket-id.example.com", Auth: &aktisv1alpha2.EgressAuth{SecretKeyRef: &aktisv1alpha2.SecretKeySelector{Name: "s", Key: "k"}, PocketIDPasskey: &aktisv1alpha2.EgressPocketIDPasskey{SecretKeyRef: aktisv1alpha2.SecretKeySelector{Name: "s", Key: "k"}}}}, "exactly one of"),
+		Entry("pocketIDPasskey with a header", aktisv1alpha2.EgressDestination{Origin: "https://pocket-id.example.com", Auth: &aktisv1alpha2.EgressAuth{Header: "Cookie", PocketIDPasskey: &aktisv1alpha2.EgressPocketIDPasskey{SecretKeyRef: aktisv1alpha2.SecretKeySelector{Name: "s", Key: "k"}}}}, "header is required, except with pocketIDPasskey"),
+		Entry("no header", aktisv1alpha2.EgressDestination{Origin: "https://github.com", Auth: &aktisv1alpha2.EgressAuth{IdentityProvider: "github"}}, "header is required"),
 		Entry("alternateAuth without auth", aktisv1alpha2.EgressDestination{Origin: "https://github.com", AlternateAuth: []aktisv1alpha2.EgressAuth{{Header: "Authorization", IdentityProvider: "github"}}}, "alternateAuth requires auth"),
 		Entry("prefix with scheme bearer", aktisv1alpha2.EgressDestination{Origin: "https://github.com", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization", Scheme: aktisv1alpha2.EgressAuthSchemeBearer, Prefix: "token ", IdentityProvider: "github"}}, "prefix"),
 		Entry("an unknown scheme", aktisv1alpha2.EgressDestination{Origin: "https://github.com", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization", Scheme: "digest", IdentityProvider: "github"}}, "Unsupported value"),

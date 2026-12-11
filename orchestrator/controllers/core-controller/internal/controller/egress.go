@@ -453,7 +453,8 @@ func (r *AgentRunReconciler) apiReader() client.Reader {
 // egressPlaceholders works out which env vars stand for credentials the proxy
 // injects for this run: every auth source of the revision's EgressPolicies
 // (a Secret key, an IdentityProvider's envVar, a GitHub App's private key, a
-// claude.ai login's placeholder file), and the ModelConfig credential.
+// claude.ai login's placeholder file, a Pocket ID passkey), and the
+// ModelConfig credential.
 // Anything else in secretEnv stays a real value: it is something the runtime
 // must hold in-process. It also finds the API server origin, if any (the
 // first destination whose auth is serviceAccountToken), for the pod's
@@ -487,6 +488,10 @@ func (r *AgentRunReconciler) egressPlaceholders(ctx context.Context, run *aktisv
 			pod.bySecret[a.GitHubApp.PrivateKeySecretKeyRef.Name+"/"+a.GitHubApp.PrivateKeySecretKeyRef.Key] = placeholder
 		case a.ClaudeOAuth != nil:
 			return r.claudeOAuthPlaceholder(ctx, run, rev, ns, *a.ClaudeOAuth, idpEnv, pod)
+		case a.PocketIDPasskey != nil && ns == run.Namespace:
+			// The pod needs nothing for it; this only keeps the passkey out
+			// should a secretEnv entry still reference it.
+			pod.bySecret[a.PocketIDPasskey.SecretKeyRef.Name+"/"+a.PocketIDPasskey.SecretKeyRef.Key] = placeholder
 		}
 		return nil
 	}

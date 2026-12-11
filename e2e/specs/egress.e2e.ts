@@ -1,3 +1,4 @@
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { requireLocalClusterContext } from "../support/guard.js";
 import { claimRuns, cleanupAgentRunsSince, kubectl, kubectlApplyStdin, kubectlJson, runsMark, waitFor } from "../support/k8s.js";
@@ -31,6 +32,10 @@ requireLocalClusterContext();
  *   :9443  in the policy without auth: tunnelled. The pod sees the upstream's
  *          own certificate, and its own (absent) Authorization.
  *   :10443 in no policy: the proxy refuses the CONNECT (403).
+ *   :11443 a fake Pocket ID, in the policy with auth.pocketIDPasskey (a
+ *          passkey generated here, in a Secret only the proxy reads). The
+ *          proxy signs in and sets the session cookie on GET /api/users/me;
+ *          GET /api/api-keys gets none.
  *   the cluster's API server (https://<kubernetes Service IP>), in the policy
  *          with auth.serviceAccountToken: the pod mounts no ServiceAccount
  *          token, so the proxy mints one for the pod's own ServiceAccount;
@@ -55,6 +60,8 @@ const HOST = "fake-https-echo.controller-agent.svc.cluster.local";
 const AUTH_ORIGIN = `https://${HOST}:8443`;
 const TUNNEL_ORIGIN = `https://${HOST}:9443`;
 const DENIED_ORIGIN = `https://${HOST}:10443`;
+const POCKET_ORIGIN = `https://${HOST}:11443`;
+const PASSKEY_SECRET = `e2e-egress-passkey-${ID}`;
 
 const label = { e2e: "true", "e2e.aktis.ai/event-fixture": FIXTURE };
 
@@ -87,6 +94,16 @@ describe("ADR 0065 §5: agent pod egress through the proxy", () => {
     await applyManifest("fake-https-echo.yaml");
     await kubectl(["rollout", "status", "deploy/fake-https-echo", "--timeout=180s"]);
     await upsertSecret(SECRET, "token", TOKEN, label);
+    // A passkey as Chrome's virtual authenticator exports it.
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const passkey = {
+      credentialId: randomBytes(16).toString("base64"),
+      privateKey: privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
+      rpId: HOST,
+      userHandle: Buffer.from("e2e-agent").toString("base64"),
+      signCount: 0,
+    };
+    await upsertSecret(PASSKEY_SECRET, "credential.json", JSON.stringify(passkey), label);
     const apiService = await kubectlJson<{ spec: { clusterIP: string } }>(["get", "service", "kubernetes", "-n", "default"]);
     apiOrigin = `https://${apiService.spec.clusterIP}`;
 
@@ -103,6 +120,7 @@ describe("ADR 0065 §5: agent pod egress through the proxy", () => {
             },
             { origin: TUNNEL_ORIGIN },
             { origin: apiOrigin, auth: { header: "Authorization", scheme: "bearer", serviceAccountToken: {} } },
+            { origin: POCKET_ORIGIN, auth: { pocketIDPasskey: { secretKeyRef: { name: PASSKEY_SECRET, key: "credential.json" } } } },
           ],
         },
       }),
@@ -154,6 +172,8 @@ describe("ADR 0065 §5: agent pod egress through the proxy", () => {
       // A request the run's ServiceAccount is not allowed: the 403 names who
       // the API server saw.
       `[stub-fetch ${apiOrigin}/api/v1/namespaces/default/secrets]`,
+      `[stub-fetch ${POCKET_ORIGIN}/api/users/me]`,
+      `[stub-fetch ${POCKET_ORIGIN}/api/api-keys]`,
     ].join(" ");
     const r = await invokeEventOnceMatched(() => webhookEnvelope("generic-hmac", { e2eEgress: ID, directive }));
     expect(r.status, JSON.stringify(r.body)).toBe(202);
@@ -167,6 +187,7 @@ describe("ADR 0065 §5: agent pod egress through the proxy", () => {
     await kubectl(["delete", "agent", AGENT, "--ignore-not-found", "--wait=false"]).catch(() => "");
     await kubectl(["delete", "egresspolicy", POLICY, "--ignore-not-found", "--wait=false"]).catch(() => "");
     await deleteSecret(SECRET);
+    await deleteSecret(PASSKEY_SECRET);
     await cleanupAgentRunsSince(startedAt);
   });
 
@@ -268,6 +289,15 @@ describe("ADR 0065 §5: agent pod egress through the proxy", () => {
     expect(line).toMatch(/^403 issuer=aktis egress proxy CA /);
     expect(line).toContain("system:serviceaccount:");
     expect(line).not.toContain("system:anonymous");
+  });
+
+  it("Pocket ID: the proxy signs in with the passkey and sets the session only where it belongs", () => {
+    const me = fetchLine(reply, `${POCKET_ORIGIN}/api/users/me`);
+    expect(me).toMatch(/^200 issuer=aktis egress proxy CA /);
+    expect(me).toMatch(/"cookie":"__Host-access_token=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.sig"/);
+    const keys = fetchLine(reply, `${POCKET_ORIGIN}/api/api-keys`);
+    expect(keys).toMatch(/^200 issuer=aktis egress proxy CA /);
+    expect(keys, "no session on a path that could mint an API key").toContain('"cookie":null');
   });
 
   it("an origin in no policy is refused by the proxy", () => {

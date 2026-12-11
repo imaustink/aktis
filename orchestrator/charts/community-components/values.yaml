@@ -386,19 +386,30 @@ claudeCodeSweAgent:
   githubAppIdSecretKey: ""
   githubAppPrivateKeySecretKey: ""
   githubAppInstallationIdSecretKey: ""
-  # Extra environment variables from Secret keys, for credentials the agent
-  # needs beyond GitHub and Claude (e.g. a test identity for an app's preview
-  # environments). Each Secret must be in this release's namespace (Agent
-  # secretEnv resolves same-namespace only). Only the reference lives here:
-  #   - name: GLYPH_AGENT_PASSKEY
-  #     secretName: glyph-agent-passkey
-  #     key: credential.json
+  # Extra environment variables from Secret keys, for values the agent must
+  # hold itself beyond GitHub and Claude. Each Secret must be in this
+  # release's namespace (Agent secretEnv resolves same-namespace only). Only
+  # the reference lives here:
+  #   - name: PREVIEW_API_TOKEN
+  #     secretName: preview-credentials
+  #     key: token
+  # With egress on, prefer an extraEgressDestinations auth (below): the proxy
+  # holds the credential and the pod never does.
   extraSecretEnv: []
   githubAppSlug: ""
   # Egress (egress.enabled): more EgressPolicies this runtime's pods may use
   # (names, same namespace), and more destinations for its <runtime>-github
-  # policy ({origin, auth?}, the EgressPolicy destination shape), e.g. a
-  # preview environment the agent tests against.
+  # policy ({origin, auth?}, the EgressPolicy destination shape, rendered as
+  # given), e.g. a preview environment the agent tests against. For a test
+  # identity that signs in through Pocket ID, give the proxy the user's
+  # passkey (Chrome virtual-authenticator export JSON) and list the preview
+  # origins beside it: the agent's browser arrives at Pocket ID signed in,
+  # and the pod never holds the passkey or a session (docs/security.md):
+  #   - origin: https://pocket-id.example.com
+  #     auth:
+  #       pocketIDPasskey:
+  #         secretKeyRef: {name: preview-agent-passkey, key: credential.json}
+  #   - origin: https://*.preview.example.com
   extraEgressPolicyRefs: []
   extraEgressDestinations: []
   # The SWE AgentTemplate's model when sweTemplate.model is empty (so it
