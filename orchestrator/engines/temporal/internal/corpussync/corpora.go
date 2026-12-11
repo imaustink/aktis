@@ -32,6 +32,9 @@ type Synced struct {
 	// IndexVersion is the status's indexVersion: what the last full pass
 	// indexed under, empty if none recorded one.
 	IndexVersion string
+	// UID is the Corpus's metadata.uid: a Corpus deleted and created again
+	// under the same name is a new Corpus, with a new uid.
+	UID string
 	// Token is the Corpus's own sync token: the broker scopes each to one Corpus.
 	Token string
 }
@@ -137,7 +140,7 @@ func (c *Corpora) synced(obj *unstructured.Unstructured) *Synced {
 	}
 	roles, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "allowedRoles")
 	indexVersion, _, _ := unstructured.NestedString(obj.Object, "status", "indexVersion")
-	s := &Synced{Name: name, Collection: collection, IntervalMs: intervalMs, AllowedRoles: roles, Token: token, IndexVersion: indexVersion}
+	s := &Synced{Name: name, Collection: collection, IntervalMs: intervalMs, AllowedRoles: roles, Token: token, IndexVersion: indexVersion, UID: string(obj.GetUID())}
 	if at, _, _ := unstructured.NestedString(obj.Object, "status", "lastReconcileTime"); at != "" {
 		if t, err := time.Parse(time.RFC3339Nano, at); err == nil {
 			s.LastReconcileAt = t.UnixMilli()
