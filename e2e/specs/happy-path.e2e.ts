@@ -34,6 +34,17 @@ const REPO = "e2e-repo";
 const STUB_REPLY_MARKER = "stub-agent-reply";
 
 /**
+ * Per-run secret env the core-controller keeps off an egress-mode pod: the
+ * caller's claude.ai login and the engine's grant to fetch it (the
+ * v1alpha2 ClaudeCredentialsEnv and ClaudeCredentialGrantEnvs).
+ */
+const PROXY_ONLY_ENV = new Set([
+  "CLAUDE_LOGIN_CREDENTIALS_JSON",
+  "CLAUDE_CREDENTIALS_WRITEBACK_URL",
+  "CLAUDE_CREDENTIALS_WRITEBACK_TOKEN",
+]);
+
+/**
  * The chain, end to end, with only the model turn replaced.
  *
  * This spec was skipped for one reason: a real `claude-code-swe-agent` run needs
@@ -123,9 +134,23 @@ describe("happy path: GitHub issue label -> triage -> agent run -> comment poste
     // be a stale controller image rather than a defect (controllers/
     // core-controller/.dockerignore). Asserting it here is what would catch a
     // recurrence.
+    //
+    // Egress mode (values-e2e.yaml turns it on) is the one exception: a
+    // claude.ai login and the engine's grant to fetch one are the egress
+    // proxy's alone, so the core-controller drops them from the pod
+    // (egress.go egressEnvNames) unless a claudeOAuth auth hands the pod a
+    // placeholder file -- stub-agent's policies have none. Those must be
+    // ABSENT, which is its own assertion: present would be the login leaking
+    // into the pod.
     const envNames = await jobEnvNames(run.name);
+    const egress = envNames.includes("AKTIS_EGRESS");
     for (const name of crSecretEnv) {
-      expect(envNames.filter((n) => n === name), `${name} should appear exactly once in the Job's env`).toHaveLength(1);
+      const count = envNames.filter((n) => n === name).length;
+      if (egress && PROXY_ONLY_ENV.has(name)) {
+        expect(count, `${name} is the egress proxy's alone and must not reach the pod`).toBe(0);
+      } else {
+        expect(count, `${name} should appear exactly once in the Job's env`).toBe(1);
+      }
     }
 
     await waitFor(
