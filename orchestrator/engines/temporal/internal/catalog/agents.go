@@ -102,7 +102,7 @@ func (a *agentAssembler) sync(ctx context.Context, name string) error {
 		if werr := a.withdraw(ctx, name, err.Error()); werr != nil {
 			return werr
 		}
-		return err
+		return permanent(err)
 	}
 	if err := a.sink.UpsertAgent(ctx, d); err != nil {
 		return err
@@ -145,7 +145,7 @@ func newMCPServerIndex(sink toolSink) *mcpServerIndex {
 func (m *mcpServerIndex) upsert(ctx context.Context, obj *unstructured.Unstructured) error {
 	tools, err := DecodeMCPServer(obj)
 	if err != nil {
-		return err
+		return permanent(err)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
