@@ -29,7 +29,11 @@ import (
 //   - POST <callback>/down, signed body {"after": <highest seq received>},
 //     long-polls the workflow's outbox (the agentrun.DownQuery query) and
 //     answers {"messages": [...]} as soon as there is anything after `after`,
-//     or with an empty list after downWait.
+//     or with an empty list after downWait. A 200 answer is signed like the
+//     request (x-signature over its exact body), because it carries the
+//     run's config -- its write gate among it (readOnly, identityMode) --
+//     and the agent must not take that from anything that can answer for
+//     this address on the pod network.
 //
 // Both answer 410 once the workflow is gone: the run is over, and the agent
 // should stop. Nothing here holds state, so any replica serves any agent.
@@ -133,11 +137,11 @@ func (s *CallbackServer) handleAgentDown(c *gin.Context) {
 				}
 				resp.Messages = append(resp.Messages, wire)
 			}
-			c.JSON(http.StatusOK, resp)
+			s.writeSignedDown(c, runID, resp)
 			return
 		}
 		if time.Now().Add(s.downPollInterval).After(deadline) {
-			c.JSON(http.StatusOK, downResponse{Messages: []json.RawMessage{}})
+			s.writeSignedDown(c, runID, downResponse{Messages: []json.RawMessage{}})
 			return
 		}
 		select {
@@ -146,6 +150,19 @@ func (s *CallbackServer) handleAgentDown(c *gin.Context) {
 		case <-time.After(s.downPollInterval):
 		}
 	}
+}
+
+// writeSignedDown answers a down poll 200 with resp, signed with the callback
+// secret over the exact body sent so the agent can verify it before use.
+func (s *CallbackServer) writeSignedDown(c *gin.Context, runID string, resp downResponse) {
+	body, err := json.Marshal(resp)
+	if err != nil {
+		log.Printf("[agent-channel] %s: cannot encode down response: %v", runID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "cannot encode down response"})
+		return
+	}
+	c.Header(messaging.SignatureHeader, messaging.Sign(s.secret, body))
+	c.Data(http.StatusOK, "application/json; charset=utf-8", body)
 }
 
 // queryOutbox asks the workflow for its outbox after `after`. A non-zero

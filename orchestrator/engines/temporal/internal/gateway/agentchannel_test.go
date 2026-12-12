@@ -18,6 +18,7 @@ import (
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/agentrun"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/gateway"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/messaging"
 )
 
 // fakeAgentWorkflow plays one bridged agent workflow: it records the signals
@@ -191,6 +192,23 @@ func TestAgentDownWithNothingToSendIsAnEmptyList(t *testing.T) {
 	rec := post(t, channel(wf), agentPath+"/down", []byte(`{"after":0}`), true)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Empty(t, decodeDown(t, rec.Body.Bytes()))
+}
+
+// A down answer carries the run's config (its write gate among it), so it is
+// signed over the exact body the agent receives, empty answers included.
+func TestAgentDownAnswersAreSigned(t *testing.T) {
+	wf := &fakeAgentWorkflow{outbox: []agentrun.DownMessage{
+		{AgentRunID: "agentrun-swe-1", Seq: 1, TS: "t", Type: agentrun.DownPrompt, Message: "first"},
+	}}
+	rec := post(t, channel(wf), agentPath+"/down", []byte(`{"after":0}`), true)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, messaging.Verify(testSecret, rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)))
+	require.Error(t, messaging.Verify("wrong-secret", rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)))
+
+	rec = post(t, channel(&fakeAgentWorkflow{}), agentPath+"/down", []byte(`{"after":0}`), true)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Empty(t, decodeDown(t, rec.Body.Bytes()))
+	require.NoError(t, messaging.Verify(testSecret, rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)))
 }
 
 func TestAgentDownOfAClosedOrMissingWorkflowIs410(t *testing.T) {

@@ -364,23 +364,35 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 		case agentrun.UpReady:
 			if contractV2 && !configured {
 				configured = true
-				if msg.ContractVersion < agentrun.ContractVersion {
-					// An older runtime would wait for a goal it expects in its
-					// env, which the controller no longer sets: stop it now.
-					_ = send(activities.AgentDownInput{Type: agentrun.DownCancel, Reason: "unsupported contract version"})
+				// Stops the AgentRun when the run cannot start: its pod would
+				// otherwise sit waiting until the Job deadline.
+				stopRun := func() {
 					if err := workflow.ExecuteActivity(actx, activities.StopAgentRunActivityName, runID).Get(ctx, nil); err != nil {
 						logger.Warn("could not stop the agent run", "runId", runID, "error", err)
 					}
+				}
+				if msg.ContractVersion < agentrun.ContractVersion {
+					// A runtime that reads the AKTIS_* bootstrap env but
+					// declares no (or an older) contract version. A runtime
+					// older still never gets here: it needs the legacy
+					// callback/goal env the controller no longer sets, so its
+					// pod exits at start-up and the run fails not_ready.
+					_ = send(activities.AgentDownInput{Type: agentrun.DownCancel, Reason: "unsupported contract version"})
+					stopRun()
 					return fail("contract_version", fmt.Sprintf(
 						"agent %s implements runtime contract version %d; this engine needs %d or later (docs/adr/0065): rebuild its image on a current @aktis/agent-runtime",
 						in.Agent.ID, msg.ContractVersion, agentrun.ContractVersion))
 				}
 				cfg := runConfig(in, declared, launched.ContentCapture == "content")
-				if err := send(activities.AgentDownInput{Type: agentrun.DownConfig, Config: &cfg}); err != nil {
-					return fail("config_error", err.Error())
-				}
-				if err := send(activities.AgentDownInput{Type: agentrun.DownPrompt, Message: in.Goal}); err != nil {
-					return fail("config_error", err.Error())
+				for _, d := range []activities.AgentDownInput{
+					{Type: agentrun.DownConfig, Config: &cfg},
+					{Type: agentrun.DownPrompt, Message: in.Goal},
+				} {
+					if err := send(d); err != nil {
+						// The agent would wait for a config or goal that never comes.
+						stopRun()
+						return fail("config_error", err.Error())
+					}
 				}
 			}
 			ready = true

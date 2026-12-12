@@ -291,8 +291,8 @@ message ToolSpec {
   // A JSON Schema for the tool's input, when it has one. Without one the
   // input is a single string.
   google.protobuf.Struct input_schema = 4 [json_name = "inputSchema"];
-  // A call pauses for a human's approval before it runs. Informational: the
-  // orchestrator enforces it.
+  // The tool's resolved approval policy asks for a human's approval.
+  // Informational, and NOT yet enforced on bridged tool_call (ADR 0065 phase 1).
   optional bool require_approval = 5 [json_name = "requireApproval"];
 }
 
