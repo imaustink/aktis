@@ -38,8 +38,8 @@ const PATH = "/mcp";
  * - A tool with an `inputSchema` advertises it as its MCP input schema, and
  *   its arguments are sent as `JSON.stringify(args)`.
  * - A tool without one takes a single string, `input`, which is sent as is.
- * - `requireApproval` is informational (noted in the description): the
- *   orchestrator enforces it.
+ * - `requireApproval` is not enforced yet: the orchestrator does not gate
+ *   bridged `tool_call`s on it (ADR 0065 phase 1), so it is not advertised.
  * - A failed call (`ToolCallError`, or any other error) is an MCP tool result
  *   with `isError: true`, so the model sees it and can carry on.
  *
@@ -131,8 +131,9 @@ export async function startToolServer(session: ToolServerSession, opts: ToolServ
 }
 
 function toMcpTool(tool: ToolSpec): Tool {
-  const parts = [tool.description, tool.requireApproval ? "Calls to this tool wait for a human's approval before they run." : undefined];
-  const description = parts.filter(Boolean).join("\n\n");
+  // requireApproval is not enforced on bridged tool_call yet (ADR 0065 phase 1),
+  // so the model is not told a human gate exists.
+  const description = tool.description;
   const inputSchema: Tool["inputSchema"] = tool.inputSchema
     ? ({ ...tool.inputSchema, type: "object" } as Tool["inputSchema"])
     : {

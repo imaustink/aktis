@@ -56,7 +56,9 @@ describe("startToolServer", () => {
       inputSchema: { type: "object", properties: { input: { type: "string", description: "a search query" } }, required: ["input"] },
     });
     expect(tools[1]!.inputSchema).toEqual({ type: "object", properties: { title: { type: "string" } }, required: ["title"] });
-    expect(tools[1]!.description).toMatch(/approval/);
+    // requireApproval is not enforced on bridged tool_call yet, so the model
+    // is not told that a human approves the call.
+    expect(tools[1]!.description).toBe("Open an issue");
   });
 
   it("sends a schemaless tool's input string as is", async () => {

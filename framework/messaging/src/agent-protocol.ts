@@ -121,7 +121,7 @@ export const ToolSpecSchema = z.object({
   input: z.string().optional(),
   /** A JSON Schema for the tool's input; without one the input is a single string. */
   inputSchema: z.record(z.string(), z.unknown()).optional(),
-  /** Informational: the orchestrator enforces approval. */
+  /** Informational: not yet enforced on bridged tool_call (ADR 0065 phase 1). */
   requireApproval: z.boolean().optional(),
 });
 export type ToolSpec = z.infer<typeof ToolSpecSchema>;
