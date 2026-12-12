@@ -55,13 +55,22 @@ at admission.
 | ---- | ----- |
 | **AgentRuntime** | `type`: exactly one of `builtin` (the Temporal-hosted loop, no pod), `claudeCode`, `opencode`, `byo`. `workload`: image (by digest), command, args, serviceAccountName, resources, env, secretEnv, initContainers. `identityProviders`, default `egressPolicyRefs`. Has status (image resolved, conformance version, Ready). |
 | **ModelConfig** | provider, model, endpoint, credential (`secretKeyRef` or `identityProvider`), `allowedNamespaces`. The only place a model is named. |
-| **AgentTemplate** | the shared catalog block, `systemPrompt` or `systemPromptFrom`, `modelConfigRef`, `outputSchema`, `maxIterations`, `tools[]`, `skills[]`, `subAgents[]`. Portable across runtimes. |
-| **Agent** | `runtimeRef`, `template` (exactly one of `inline`, `ref`), access (allowedRoles, allowedPrincipals, tier), identity, `egressPolicyRefs`. Nothing else. |
-| **Tool** | `kind`: `job` or `local` (absorbs LocalTool). Shares the catalog block with AgentTemplate and the workload block with AgentRuntime. |
+| **AgentTemplate** | the shared catalog block, `orchestratorPrompt`, `systemPrompt` or `systemPromptFrom`, `modelConfigRef`, `outputSchema`, `maxIterations`, `approvalDefault`, `approvalTimeoutSeconds`, `tools[]`, `skills[]`, `subAgents[]`. Portable across runtimes. |
+| **Agent** | `runtimeRef`, `template` (exactly one of `inline`, `ref`), access (allowedRoles, allowedPrincipals, tier), `defaultIdentity` and `allowedIdentities` (same modes and CEL rule as v1alpha1), `observability`, `egressPolicyRefs`. Nothing else. |
+| **Tool** | `kind`: `job`, `local` (absorbs LocalTool) or `agent` (replaces `spec.agentRef`: `agentRef` names a same-namespace Agent and each call dispatches an AgentRun). Shares the catalog block with AgentTemplate; `job` Tools share the workload block with AgentRuntime, plus `timeoutSeconds`, `identityProviders` and `defaultIdentity` as today. |
 | **MCPServer** | transport, url, auth, `allowedNamespaces`; `spec.tools[]` per-tool policy (remote name, allowedRoles, allowedPrincipals, tier, approval; unlisted tools inherit the server's); `status.discoveredTools`. MCPTool is removed. |
 | **Skill** | one concept: markdown inline or from a ConfigMap or OCI artifact, plus `toolRefs`. The ConfigMap `Agent.skills[]` variant is removed. |
 | **EgressPolicy** | `destinations[]{origin, auth{header, prefix, secretKeyRef \| identityProvider}}`. |
 | **AgentRevision** | written by the controller: the compiled, immutable config for one Agent generation. |
+
+The **catalog block** is description, input, output, allowedRoles,
+allowedPrincipals, tier and `approval` (`never | always | auto`, with the
+v1alpha1 meanings). Every v1alpha1 Agent and Tool field the engine reads has
+a home above, except these, which are removed on purpose: `Agent.spec.model`
+and `agentPrompt` (read by nothing; replaced by ModelConfig and
+`systemPrompt`), `skillRefs`/`toolRefs`/`skills[]` (replaced by the typed
+`tools[]` and `skills[]`), and the bridged/step-tool annotations (replaced by
+the runtime `type`).
 
 Typed references replace the per-kind ref lists:
 
@@ -77,7 +86,14 @@ Unions are `ExactlyOneOf` with CEL. A binding is rejected at admission when
 the runtime type can't honour it (for example a feature only `builtin`
 supports) or when it names an MCP tool outside the server's policy.
 Cross-namespace references to ModelConfig, MCPServer and Tool need the
-target's `allowedNamespaces` to list the referrer.
+target's `allowedNamespaces` to list the referrer. `runtimeRef`,
+`template.ref`, `egressPolicyRefs`, Tool `agentRef` and Skill refs are
+same-namespace only (rejected at admission otherwise), because AgentRuntime
+and EgressPolicy carry a service account and credentials. A `secretKeyRef`
+in an EgressPolicy, ModelConfig or AgentRuntime resolves only in that
+object's own namespace, and a ModelConfig's or MCPServer's credential is used
+by the proxy or engine on the referrer's behalf, never mounted into the
+referrer's pod.
 
 Unchanged in spirit, reworked for the new types: AgentRun (own phase and
 callback types), ToolRun, EventSource, EventTrigger, Connection, Corpus,
@@ -85,34 +101,64 @@ KnowledgeBase, IdentityProvider.
 
 ### 2. Revisions and status
 
-The controller compiles each Agent generation into an AgentRevision: the
-template resolved, refs resolved, tool manifest built from Tool schemas and
-MCP discovery. New runs use the latest Ready revision; a failed edit leaves
-the last good revision serving, and a running AgentRun stays on the revision
-it started with. Agent conditions: `Accepted`, `ResolvedRefs`, `Compatible`,
+The controller compiles each Agent into an AgentRevision: the template
+resolved, refs resolved, tool manifest built from Tool schemas and MCP
+discovery. A revision is keyed by a hash of its resolved inputs (the Agent's
+generation plus the generations of every referenced AgentTemplate,
+AgentRuntime, ModelConfig, Tool, Skill and EgressPolicy, and each MCPServer's
+`status.discoveredTools`), and the controller watches those objects, so a
+dependency change produces a new revision without touching the Agent. New
+runs use the latest Ready revision; a failed edit leaves the last good
+revision serving, and a running AgentRun stays on the revision it started
+with. Agent conditions: `Accepted`, `ResolvedRefs`, `Compatible`,
 `Ready`, with `observedGeneration`, `latestRevision`, `servingRevision`.
 AgentRuntime and MCPServer report their own conditions, so a broken runtime
 shows on the runtime, not only on each Agent.
 
+Retention: the controller keeps the serving revision, the latest revision,
+every revision still referenced by a non-terminal AgentRun, and the 10 most
+recent others (configurable); older revisions are garbage-collected. Revisions
+are owned by their Agent, so deleting the Agent deletes them once no running
+AgentRun references them (a finalizer holds them until then).
+
 ### 3. Runtime contract v2 (`framework/protocol`)
 
-1. **Bootstrap env only:** `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET`,
-   `AKTIS_RUN_ID`, `AKTIS_REVISION`, telemetry. The `RECIPE_*` names and
-   `AGENT_GOAL`/`AGENT_PARAMS`/`AGENT_OUTCOME`/... env are removed.
+1. **Bootstrap env only** (agent pods): `AKTIS_CALLBACK_URL`,
+   `AKTIS_CALLBACK_SECRET`, `AKTIS_RUN_ID`, `AKTIS_REVISION`, telemetry. The
+   agent pod's `RECIPE_*` names and `AGENT_GOAL`/`AGENT_PARAMS`/
+   `AGENT_OUTCOME`/... env are removed. Tool Jobs keep the ToolRun
+   `RECIPE_*` contract (`RECIPE_CALLBACK_URL`, `RECIPE_CALLBACK_SECRET`,
+   `RECIPE_TRANSPORT`, `RECIPE_JOB_ID`, ...) unchanged, so catalog tools need
+   no change.
 2. **`config` down-message**, sent once after `ready` and before the first
    `prompt`: the revision's system prompt, model (provider, model, endpoint,
    placeholder credential), tool manifest (name, description, JSON schema,
    approval), skills (name, path), output schema, limits, run params,
    read-only flag and identity mode. Its schema is versioned; a runtime
-   declares the version it implements in `ready`.
+   declares the version it implements in `ready`. The conformance suite
+   records that version on the AgentRuntime's status, and the revision
+   compiler sets `Compatible=False` (no new revision serves) when the runtime
+   implements an older schema than the revision needs. If a pod's `ready`
+   still reports a version other than the one the revision was compiled for
+   (an image changed under a tag, or a `byo` image regressed), the workflow
+   fails the run at once with reason `RuntimeContractMismatch` instead of
+   sending `config` and waiting.
 3. **Tools over MCP:** `@aktis/agent-runtime` serves the tool manifest as a
    local MCP server backed by the existing `tool_call`/`tool_result` pair. Any
    runtime that speaks MCP (Claude Code, opencode) gets every Tool, local
    tool and MCP-server tool with no per-image code. The workflow still checks
    each call against the revision and the caller's RBAC.
-4. **Approval** is enforced by the workflow, not the runtime: a call to a
-   tool marked `requireApproval` pauses as a human-in-the-loop question and
-   only runs once approved.
+4. **Approval** is enforced by the workflow, not the runtime. A tool's
+   effective approval is the strictest (`never` < `auto` < `always`) of its
+   owner's setting (Tool `approval`, or the MCPServer's per-tool or
+   server-wide `approval`), the AgentTemplate's `approvalDefault` (applied
+   only when the owner sets nothing, as in v1alpha1), and the binding's
+   `requireApproval`, which means `always`. A binding or template can tighten
+   but never relax the owner's setting. `always` pauses as a human-in-the-loop
+   question and only runs once approved; `auto` keeps its v1alpha1 meaning
+   (an evaluator, escalating to a human; `always` until one is configured).
+   The wait is bounded by `approvalTimeoutSeconds`, and a timeout is a failed
+   tool result, as today.
 5. **Skills** are materialised to a directory before the runtime starts.
 6. The unused `opencode_*`, `session_idle` and `session_ended` types are
    deleted.
@@ -136,14 +182,34 @@ shows on the runtime, not only on each Agent.
 - Every agent pod gets a default-deny egress NetworkPolicy allowing only DNS,
   the callback and the **aktis egress proxy**, and runs with `HTTPS_PROXY`
   and the proxy's CA bundle (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`).
-- The proxy allows the origins implied by the revision (model endpoint, bound
-  MCP servers, skill sources) plus those in the Agent's and runtime's
-  EgressPolicies, per run.
+- **Attribution.** At run start the workflow mints a random per-run proxy
+  credential, stores only its hash with the run's id, actor and revision,
+  and passes it to the pod in `HTTPS_PROXY` userinfo
+  (`http://<run-id>:<token>@aktis-egress-proxy...`). The proxy authenticates
+  every CONNECT and plain request with `Proxy-Authorization` against that
+  record and applies that run's allowlist and credentials. It never maps a
+  connection to a run by source IP. A missing, unknown or revoked credential
+  is denied (407) and logged. The credential is revoked when the run reaches
+  a terminal phase, and it expires at the run's deadline in any case.
+- The proxy allows the origins implied by the revision (model endpoint and
+  skill sources) plus those in the Agent's and runtime's EgressPolicies, per
+  run. MCP servers are never directly reachable from the pod: MCP tools go
+  only through the shim and the workflow (§3.3), so the `tools:` subset,
+  per-tool RBAC and approval cannot be bypassed. An EgressPolicy destination
+  whose origin matches a bound MCPServer's url is rejected at admission.
 - For a destination with `auth`, the proxy terminates TLS and sets the real
   header. The pod only ever sees placeholders: model keys, the Claude OAuth
   token, `GH_TOKEN`, git-over-HTTPS credentials. Per-user credentials
   (identity link, ADRs 0022/0030) are fetched from connection-broker for the
   run's actor. Rotation needs no restart.
+- The first release injects static header credentials only:
+  `auth{header, prefix}` covers bearer and API-key headers (Anthropic and
+  OpenAI-compatible keys, `GH_TOKEN`, git-over-HTTPS basic auth). Request
+  signing (Bedrock SigV4), short-lived provider tokens (Vertex) and
+  client-refreshed OAuth (the Claude Code subscription credential, whose
+  client may try to refresh a placeholder) are not proxy-injected yet; those
+  providers keep using `secretEnv` until a later ADR adds signing and token
+  minting to the proxy.
 - This replaces `secretEnv` for model and GitHub credentials and the
   credential-seeding initContainer. `secretEnv` remains for values a runtime
   must hold in-process.
@@ -152,13 +218,21 @@ shows on the runtime, not only on each Agent.
 ## Consequences
 
 - One runtime image serves every agent of its type; a new agent is YAML.
-- Swapping Claude Code for opencode is a one-line `runtimeRef` change.
+- Swapping Claude Code for opencode is a one-line `runtimeRef` change when
+  the ModelConfig's provider is one both runtimes support (Claude Code speaks
+  only Anthropic, Bedrock and Vertex). `Compatible` checks the
+  runtime×provider pair and reports a mismatch at admission.
 - Pods can call tools and MCP servers for the first time, under the same
   RBAC as the orchestrator.
 - A compromised agent pod can reach only allowed origins and holds no
-  reusable credential.
+  reusable credential: its only secret for egress is the per-run proxy
+  credential, which works only through the proxy, only for that run's
+  allowlist, and dies with the run. Providers still on `secretEnv` (above)
+  are the exception until the proxy supports them.
 - Every v1alpha1 object, the catalog chart and deployments' catalog values
-  are rewritten in one cutover. Running AgentRuns are drained first.
+  are rewritten in one cutover (below). There is no conversion webhook, and
+  v1alpha1 is not kept as a served version: with the `None` strategy the API
+  server would serve old objects as v1alpha2 with their fields pruned.
 - The egress proxy is new critical path for every pod agent; it needs to be
   HA and observable.
 
@@ -171,4 +245,32 @@ shows on the runtime, not only on each Agent.
 3. `framework/swe`, the generic `claudeCode` and `opencode` images, the SWE
    AgentTemplate.
 4. Egress proxy, EgressPolicy, per-run NetworkPolicy, credential injection.
-5. Rewrite `community-components` and cut deployments over.
+5. Rewrite `community-components` and cut deployments over, in this order:
+   1. Stop new work: disable EventTriggers and the facade's run endpoints.
+      Let running AgentRuns and ToolRuns finish (or cancel them after a
+      deadline), and terminate open `ConversationWorkflow` sessions (ADR
+      0064) and in-flight event and delegate workflows that refer to
+      v1alpha1 agents; their users start a new conversation after cutover.
+   2. Delete every v1alpha1 object (uninstall `community-components`, then
+      delete what remains: Agent, Tool, MCPTool, LocalTool, Skill, MCPServer,
+      AgentRun, ToolRun and the other kinds). Objects of the kinds that are
+      only reworked (EventSource, EventTrigger, Connection, Corpus,
+      KnowledgeBase, IdentityProvider) are exported first and re-applied as
+      v1alpha2 in step 5.
+   3. Delete the v1alpha1 CRDs themselves, including MCPTool and LocalTool.
+      Recreating a CRD resets its `status.storedVersions`, which is the only
+      way to drop `v1alpha1` from it: the API server refuses a CRD update that
+      removes a version still listed there, and won't remove the current
+      storage version from the list either.
+   4. Apply the v1alpha2 CRDs, with `v1alpha2` as the only served and stored
+      version, so `storedVersions` starts as `[v1alpha2]`.
+   5. Deploy the v1alpha2 controller and engine, then install the rewritten
+      catalog and re-enable triggers.
+
+   The `release.yml` `deploy` job applies `config/crd/bases/` with `kubectl
+   apply --server-side --force-conflicts` on every push, and against the
+   existing v1alpha1 CRDs that apply would be refused. The release that ships
+   v1alpha2 therefore runs steps 1-3 as a one-off migration job ahead of its
+   CRD apply step (or documents them as a manual pre-upgrade step for the two
+   deployments). The apply step itself then does step 4 and is unchanged
+   afterwards.
