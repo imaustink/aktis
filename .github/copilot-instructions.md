@@ -9,16 +9,18 @@ for the full layout and [docs/orchestrator.md](../docs/orchestrator.md) +
 - `framework/*` — what agents and tools are built with: the canonical wire
   contract (`framework/protocol`, `.proto` + generated TS/Go), the tool event
   protocol and sinks (`@aktis/messaging`), the agent SDK
-  (`@aktis/agent-runtime`) and `@aktis/github-app-auth`.
+  (`@aktis/agent-runtime`), `@aktis/github-app-auth` and `@aktis/swe` (the
+  built-in task and SWE workflows of the coding-CLI runtimes).
   Depends on nothing else in this repo. Depend on these instead of
   copy-pasting logic between tools/agents.
 - `catalog/*` — reference implementations built on the framework:
   `catalog/tools/*` (one Docker container per **on-demand, single-shot** tool
   call, e.g. `recipe-scraper`: URL in, recipe JSON out, process exits),
-  `catalog/agents/*` (**sub-agent containers** on the agent SDK, e.g.
-  `opencode-swe-agent`, an opencode-CLI coding agent that communicates
-  bidirectionally with its Temporal workflow over signed HTTP) and
-  `catalog/tools-local/*`.
+  `catalog/runtimes/*` (the **generic coding-CLI runtimes**, `claude-code`
+  and `opencode`: the agent SDK plus a CLI, configured by the run's config
+  and running a built-in `@aktis/swe` workflow; ADR 0065 §4),
+  `catalog/agents/*` (other sub-agent containers, e.g. the `stub-agent`
+  conformance fixture) and `catalog/tools-local/*`.
 - `orchestrator/*` — what runs them at scale, all Go (ADR 0063):
   `orchestrator/engines/temporal` (one module holding the Temporal engine and
   every **long-lived service**: `agent-orchestrator`, the parent agent that

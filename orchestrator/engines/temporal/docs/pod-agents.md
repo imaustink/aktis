@@ -98,6 +98,7 @@ workflow queues, once:
    | `model` | `spec.model`: provider, model, endpoint (the pod reads its own credential from env) |
    | `maxIterations` | `spec.maxIterations`, if set |
    | `outputSchema` | `spec.outputSchema`, if set |
+   | `runtimeOptions` | `spec.runtimeOptions`, if set, unchanged (the generic runtimes read `workflow` from it) |
    | `tools` | `spec.tools` after the caller's access: name, description, input, `inputSchema`, and `requireApproval` when the effective approval is `always` |
    | `skills` | `spec.skills`: each name and its path (`/etc/aktis/skills/<name>`, where the controller mounts it) |
    | `readOnly`, `params`, `outcome` | the run (its EventTrigger target) |

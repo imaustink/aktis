@@ -55,6 +55,12 @@ export interface AgentSession {
   readonly outputSchema?: Readonly<Record<string, unknown>>;
   /** Upper bound on the runtime's own loop, when set. */
   readonly maxIterations?: number;
+  /**
+   * Free-form options from the AgentTemplate's `runtimeOptions` (ADR 0065
+   * §4); `{}` when unset. The SDK does not interpret them: each runtime
+   * documents the keys it reads (e.g. `workflow`).
+   */
+  readonly runtimeOptions: Readonly<Record<string, unknown>>;
   /** Fires when the orchestrator sends `cancel` (user abandoned, timeout, etc.). */
   readonly signal: AbortSignal;
   /** Emit incremental progress narration (surfaced to the user as streaming deltas). Never rejects: a message that cannot be delivered is logged and dropped. */
@@ -421,6 +427,7 @@ export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}
     skills: Object.freeze([...(rc.skills ?? [])]),
     ...(rc.outputSchema ? { outputSchema: rc.outputSchema } : {}),
     ...(rc.maxIterations !== undefined ? { maxIterations: rc.maxIterations } : {}),
+    runtimeOptions: Object.freeze({ ...rc.runtimeOptions }),
     signal: abort.signal,
     progress: (message, o) => publishNarration({ type: "progress", message, stage: o?.stage, pct: o?.pct }),
     warn: (message) => publishNarration({ type: "warning", message }),

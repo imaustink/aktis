@@ -139,10 +139,12 @@ Kubernetes. Either half can be adopted without the other.
 ├── framework/                  # depends on nothing else in this repo
 │   ├── protocol/               # the canonical wire contract (.proto) + generated TS/Go + conformance fixtures
 │   ├── messaging/              # @aktis/messaging — tool event stream, sinks, zod schemas
-│   ├── agent-runtime/          # @aktis/agent-runtime — the agent SDK (runAgent, in-process runs)
-│   └── github-app-auth/        # @aktis/github-app-auth — GitHub App JWT/token auth
+│   ├── agent-runtime/          # @aktis/agent-runtime — the agent SDK (runAgent, in-process runs, MCP shim, skills)
+│   ├── github-app-auth/        # @aktis/github-app-auth — GitHub App JWT/token auth
+│   └── swe/                    # @aktis/swe — the coding runtimes' built-in workflows (task, swe) behind a CodingAgent interface
 ├── catalog/                    # built on the framework; deployed by the orchestrator
-│   ├── agents/                 # stub-agent, claude-code-swe-agent, opencode-swe-agent
+│   ├── runtimes/               # generic coding-CLI runtime images: claude-code, opencode (ADR 0065 §4)
+│   ├── agents/                 # stub-agent (the `byo` runtime-contract conformance fixture)
 │   ├── tools/                  # on-demand tool containers (recipe-scraper, github, web-search, …)
 │   └── tools-local/            # in-pod local Tool examples (`Tool` `kind: local`; Go, Node, Python, shell)
 ├── orchestrator/               # runs agents at scale; depends only on the framework
@@ -277,8 +279,8 @@ paths.
 | Image | Built from |
 | ----- | ---------- |
 | `ghcr.io/imaustink/agent-controller/agent-orchestrator` | [orchestrator/engines/temporal/Dockerfile.agent-orchestrator](orchestrator/engines/temporal/Dockerfile.agent-orchestrator) |
-| `ghcr.io/imaustink/agent-controller/opencode-swe-agent` | [catalog/agents/opencode-swe-agent/Dockerfile](catalog/agents/opencode-swe-agent/Dockerfile) |
-| `ghcr.io/imaustink/agent-controller/claude-code-swe-agent` | [catalog/agents/claude-code-swe-agent/Dockerfile](catalog/agents/claude-code-swe-agent/Dockerfile) |
+| `ghcr.io/imaustink/agent-controller/runtime-opencode` | [catalog/runtimes/opencode/Dockerfile](catalog/runtimes/opencode/Dockerfile) |
+| `ghcr.io/imaustink/agent-controller/runtime-claude-code` | [catalog/runtimes/claude-code/Dockerfile](catalog/runtimes/claude-code/Dockerfile) |
 | `ghcr.io/imaustink/agent-controller/integration-gateway` | [orchestrator/engines/temporal/Dockerfile.integration-gateway](orchestrator/engines/temporal/Dockerfile.integration-gateway) |
 | `ghcr.io/imaustink/agent-controller/connection-broker` | [orchestrator/engines/temporal/Dockerfile.connection-broker](orchestrator/engines/temporal/Dockerfile.connection-broker) |
 | `ghcr.io/imaustink/agent-controller/recipe-scraper` | [catalog/tools/recipe-scraper/Dockerfile](catalog/tools/recipe-scraper/Dockerfile) |

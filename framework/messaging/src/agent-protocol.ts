@@ -158,6 +158,11 @@ export const AgentRunConfigSchema = z.object({
   identityMode: z.string().optional(),
   /** Telemetry may record prompt and output text (ADR 0050 §5). */
   captureContent: z.boolean().optional(),
+  /**
+   * Free-form runtime options from the AgentTemplate (ADR 0065 §4). Not
+   * interpreted by the contract; each runtime documents the keys it reads.
+   */
+  runtimeOptions: z.record(z.string(), z.unknown()).optional(),
 });
 export type AgentRunConfig = z.infer<typeof AgentRunConfigSchema>;
 

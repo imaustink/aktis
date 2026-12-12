@@ -33,13 +33,15 @@
 apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: AgentRuntime
 metadata:
-  name: claude-code-swe-agent
+  name: claude-code
   labels:
     {{- include "tools.labels" . | nindent 4 }}
 spec:
-  # The Claude Code CLI pod (docs/adr/0065 §4). Still the agent-specific
-  # claude-code-swe-agent image until the generic claudeCode image ships
-  # (phase 3); the Agent below holds what it does.
+  # The generic Claude Code runtime (docs/adr/0065 §4): the
+  # runtime-claude-code image holds no agent prompts; what an agent does
+  # comes from its template (the SWE AgentTemplate, agenttemplate-swe.yaml,
+  # for the Agent below). The pod's credentials, ServiceAccount and env stay
+  # here, so every Agent on this runtime shares them.
   type: claudeCode
   workload:
     image: {{ .Values.claudeCodeSweAgent.image }}
@@ -50,7 +52,7 @@ spec:
     # (mounted at /tmp on both this init container and the main "run"
     # container) before the main container starts, for Remote Control
     # (Claude Code headless session takeover). SWE_HOME matches the main
-    # container's HOME (catalog/agents/claude-code-swe-agent/src/config.ts reads
+    # container's HOME (framework/swe/src/settings.ts reads
     # SWE_HOME, defaulting to /tmp/home).
       - name: seed-claude-credentials
         image: {{ .Values.claudeCodeSweAgent.image }}
@@ -143,7 +145,7 @@ spec:
       # Named AWS CLI profiles the agent declares in ~/.aws/config at startup,
       # each resolving to the pod's own ServiceAccount credentials, so a task
       # that says `aws --profile <name>` works as written
-      # (catalog/agents/claude-code-swe-agent/src/awsConfig.ts).
+      # (framework/swe/src/awsConfig.ts).
       - name: SWE_AWS_PROFILES
         value: {{ join "," . | quote }}
       {{- end }}
@@ -166,7 +168,7 @@ spec:
       # Without this, the main container always runs claude-runner.ts's
       # plain one-shot `claude -p` path regardless of the init container
       # above seeding credentials -- this is the actual switch to
-      # `runClaudeTurnRemoteControlled` (claude-runner.ts).
+      # `runClaudeTurnRemoteControlled` (catalog/runtimes/claude-code).
       - name: CLAUDE_REMOTE_CONTROL
         value: "true"
       {{- if .Values.claudeCodeSweAgent.remoteControl.idleTimeoutMs }}
@@ -187,25 +189,6 @@ spec:
       {{- end }}
       {{- end }}
     {{- end }}
-{{- with .Values.claudeCodeSweAgent.model }}
----
-{{- /*
-  The model claude-code-swe-agent runs (claudeCodeSweAgent.model), sent to
-  the pod in the run's config message (docs/adr/0065 §3). No credential:
-  the pod still gets its Claude credential from secretEnv or, with
-  identityLink "claude"/"claude-remote", per run; the egress proxy takes
-  that over in ADR 0065 phase 4.
-*/}}
-apiVersion: {{ include "communityComponents.apiVersion" $ }}
-kind: ModelConfig
-metadata:
-  name: claude-code-swe-agent
-  labels:
-    {{- include "tools.labels" $ | nindent 4 }}
-spec:
-  provider: anthropic
-  model: {{ . | quote }}
-{{- end }}
 ---
 apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: Agent
@@ -215,7 +198,7 @@ metadata:
     {{- include "tools.labels" . | nindent 4 }}
 spec:
   runtimeRef:
-    name: claude-code-swe-agent
+    name: claude-code
   access:
     allowedRoles:
       - writer
@@ -227,83 +210,8 @@ spec:
       - {{ . }}
       {{- end }}
   {{- end }}
+  # The shared SWE AgentTemplate (agenttemplate-swe.yaml).
   template:
-    inline:
-      description: >-
-        Performs software-engineering work on GitHub end-to-end. Runs the Claude
-        Code CLI headless — which has bash, file-read/write, grep, and glob
-        tools — plus the git and gh (GitHub CLI) command-line tools, so it can
-        clone, browse, and read any repository's files and history, not only
-        write to them. That means it covers both: (1) read-only questions
-        about what is actually in a repository, e.g. "how many levels does my
-        lander game have, check GitHub" or "what does this repo's config
-        say" — it clones/inspects the repo and answers directly, no code
-        change required; and (2) changes — creating or cloning repositories,
-        implementing features and fixes, writing code and tests, and opening
-        or updating pull requests. Handles multi-turn refinement across
-        separate requests in the same conversation via the saved repo/branch/PR
-        context.
-      input: >-
-        A natural-language software-engineering instruction or question about
-        a GitHub repository's contents (e.g. "create a repo called hello-svc
-        with a Node HTTP server and open a PR", or "how many levels does my
-        lander-game repo have?"), or a follow-up refinement instruction for a
-        task that is already in progress.
-      output: >-
-        A summary of the changes plus a link to the opened/updated pull
-        request when the task changed code; a direct answer when the task
-        was only a question about a repository's contents.
-      orchestratorPrompt: |
-        Delegate to this agent for any software-engineering request AND for any
-        question that requires actually looking at a GitHub repository's
-        contents to answer — it has git/gh CLIs plus file read/search tools, so
-        it can clone and inspect a repo instead of guessing. This covers both:
-        creating or cloning repositories, implementing features, fixing bugs,
-        writing tests, and opening or updating pull requests; and answering
-        read-only questions about what is in a repo (e.g. "how many levels
-        does my lander game have, check GitHub" or "what does this repo's
-        README say").
-
-        Pass the user's request verbatim as the goal. Continuing a pull request
-        across separate turns needs no special handling from you: the
-        orchestrator itself carries the repo/branch/PR forward server-side
-        (docs/adr/0017) and prepends it to the goal automatically whenever this
-        agent already has one in progress for the conversation.
-      systemPrompt: |
-        You are a software-engineering sub-agent. Using the Claude Code CLI
-        (running headless, with its bash/file-read/edit/grep/glob tools) and
-        the gh/git CLIs, satisfy the request: implement the requested coding
-        task and return a summary and PR link, or, if it's a read-only question
-        about a repository's contents, clone or inspect it with git/gh and
-        answer directly — no commit or PR is needed unless the task actually
-        calls for a change. Never perform irreversible operations (force-push,
-        delete branches/repos).
-
-        If the request depends on reading specific source material you were
-        given (a repo, a PR, a file, an issue) and you cannot actually access
-        it — clone/read fails, or the API returns 403/404 — you CANNOT proceed
-        without the user's answer: stop immediately and report exactly what you
-        couldn't access and why (e.g. "I can't read imaustink/ai-experiments#1
-        — my GitHub access doesn't include that repo"). Do not substitute a
-        different repo, a different task, or invented content for material you
-        couldn't read, and do not report success on work that doesn't actually
-        satisfy the original request.
-      {{- with .Values.claudeCodeSweAgent.model }}
-      modelConfigRef:
-        name: claude-code-swe-agent
-      {{- end }}
-      {{- if or .Values.claudeCodeSweAgent.skills .Values.claudeCodeSweAgent.extraSkills }}
-      # Claude Code skills (docs/adr/0051): Skills from skill-claude-code.yaml,
-      # mounted at /etc/aktis/skills/<name> and copied into ~/.claude/skills
-      # at startup (catalog/agents/claude-code-swe-agent/src/skills.ts).
-      skills:
-        {{- range .Values.claudeCodeSweAgent.skills }}
-        - skillRef:
-            name: {{ . }}
-        {{- end }}
-        {{- range .Values.claudeCodeSweAgent.extraSkills }}
-        - skillRef:
-            name: {{ .name }}
-        {{- end }}
-      {{- end }}
+    ref:
+      name: {{ .Values.sweTemplate.name }}
 {{- end }}

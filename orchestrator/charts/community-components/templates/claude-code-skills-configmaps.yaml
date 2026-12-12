@@ -1,9 +1,9 @@
 {{- /*
   One ConfigMap per vendored Claude Code skill in claudeCodeSweAgent.skills
   (docs/adr/0051): the content of the Skill of the same name
-  (skill-claude-code.yaml), which claude-code-swe-agent binds.
+  (skill-claude-code.yaml), which the SWE AgentTemplate binds.
 */ -}}
-{{- if .Values.claudeCodeSweAgent.enabled }}
+{{- if include "communityComponents.sweEnabled" . }}
 {{- range $name := .Values.claudeCodeSweAgent.skills }}
 ---
 apiVersion: v1

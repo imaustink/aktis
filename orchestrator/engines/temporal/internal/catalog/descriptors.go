@@ -327,6 +327,10 @@ type AgentDescriptor struct {
 	MaxIterations      int32           `json:"maxIterations,omitempty"`
 	IdentityProviders  []string        `json:"identityProviders,omitempty"`
 
+	// RuntimeOptions is the revision's free-form runtimeOptions object
+	// (docs/adr/0065 §4), passed through to the pod's run config untouched.
+	RuntimeOptions json.RawMessage `json:"runtimeOptions,omitempty"`
+
 	// DefaultIdentity / AllowedIdentities are the Agent's identity mode
 	// declarations (docs/adr/0049): which identity its runs act as on their
 	// resource providers, and which modes an EventTrigger may override to.

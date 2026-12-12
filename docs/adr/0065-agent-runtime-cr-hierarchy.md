@@ -129,13 +129,33 @@ shows on the runtime, not only on each Agent.
 
 - `builtin`: today's declarative `AgentWorkflow`, now taking the model from
   ModelConfig.
-- `claudeCode` and `opencode`: two **generic** images, the SDK plus the CLI,
-  with no prompts and no GitHub logic. Both ship in the first release.
-- The SWE workflow moves out of the images: prompt and phases into an
-  AgentTemplate in the catalog chart, GitHub and PR steps into skills and
-  tools, and the code that must stay code (outcome, phases, review settle,
-  closing ref, continuation, git, redaction) into one `framework/swe`
-  package. The same SWE AgentTemplate runs on both runtimes.
+- `claudeCode` and `opencode`: two **generic** images
+  (`catalog/runtimes/claude-code`, `catalog/runtimes/opencode`), the SDK plus
+  the CLI, with no agent prompts. Each starts the MCP shim and points its
+  CLI at it, and hands the CLI the `config`'s system prompt (added to the
+  CLI's own), model, skills (copied into the CLI's skills directory) and
+  `maxIterations` (Claude Code `--max-turns`, opencode agent `steps`).
+- **`runtimeOptions`** (amended in phase 3): a free-form object on the
+  AgentTemplate (`spec.runtimeOptions`, schemaless) that the revision copies
+  and the `config` carries as `runtimeOptions` (`google.protobuf.Struct`,
+  field 13). The generic runtimes read `runtimeOptions.workflow` to pick a
+  **built-in workflow** from `framework/swe` (`@aktis/swe`):
+  - `task` (the default): one CLI turn on the goal, progress streamed, an
+    `ask_user` MCP tool for human-in-the-loop questions, and the reply as the
+    result; with an `outputSchema`, the result is parsed and validated
+    against it (`invalid_result` otherwise).
+  - `swe`: the SWE workflow. The code that must stay code (identity modes,
+    read/write tokens, the gh shim, git, outcome, phases, review settle,
+    closing ref, continuation, redaction, the deny-listed commands) lives in
+    `framework/swe` behind a `CodingAgent { runTurn }` interface that each
+    image implements, with code-owned turn scaffolding (the task as data,
+    the repository being continued, what the pod is set up with). The
+    agent's persona and rules are the template's system prompt. Its other
+    keys are the workflow's settings (e.g. `github.appSlug`, `aws.profiles`),
+    never credentials.
+  An unknown workflow fails the run (`config_error`). Other runtimes ignore
+  `runtimeOptions` or define their own keys. The catalog chart's one SWE
+  AgentTemplate (`runtimeOptions: {workflow: swe}`) runs on both runtimes.
 
 ### 5. Egress and credentials
 

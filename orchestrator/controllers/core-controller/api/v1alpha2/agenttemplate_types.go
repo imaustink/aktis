@@ -144,6 +144,18 @@ type AgentTemplateSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	MaxIterations int32 `json:"maxIterations,omitempty"`
 
+	// runtimeOptions is a free-form object passed through to the runtime as
+	// the run config's `runtimeOptions` (docs/adr/0065 §4). aktis does not
+	// interpret it; each runtime documents the keys it reads. The generic
+	// claudeCode and opencode runtimes read `workflow`, which selects a
+	// built-in workflow: absent or "task" (a generic task loop) or "swe"
+	// (clone, implement, open a pull request; see framework/swe).
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:validation:Type=object
+	RuntimeOptions *runtime.RawExtension `json:"runtimeOptions,omitempty"`
+
 	// approvalDefault is the approval for bound tools that set none of
 	// their own (most specific wins). Empty means "never".
 	// +optional

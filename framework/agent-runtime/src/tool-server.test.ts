@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ToolCallError, startToolServer, type ToolServer, type ToolServerSession } from "./index.js";
+import { ASK_TOOL_NAME, ToolCallError, startToolServer, type ToolServer, type ToolServerOptions, type ToolServerSession } from "./index.js";
 
 const calls: Array<{ name: string; input: string }> = [];
 
@@ -27,8 +27,8 @@ const session: ToolServerSession = {
 let server: ToolServer | undefined;
 let client: Client | undefined;
 
-async function connect(): Promise<Client> {
-  server = await startToolServer(session);
+async function connect(s: ToolServerSession = session, opts: ToolServerOptions = {}): Promise<Client> {
+  server = await startToolServer(s, opts);
   client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(new StreamableHTTPClientTransport(new URL(server.url)));
   return client;
@@ -99,5 +99,27 @@ describe("startToolServer", () => {
       req.end("{}");
     });
     expect(status).toBe(403);
+  });
+
+  it("serves ask_user only when asked, answering through session.ask", async () => {
+    const plain = await (await connect()).listTools();
+    expect(plain.tools.map((t) => t.name)).not.toContain(ASK_TOOL_NAME);
+    await client!.close();
+    await server!.close();
+
+    const questions: string[] = [];
+    const c = await connect({ ...session, ask: async (q) => (questions.push(q), "main") }, { ask: true });
+    const { tools } = await c.listTools();
+    expect(tools.map((t) => t.name)).toContain(ASK_TOOL_NAME);
+    const res = await c.callTool({ name: ASK_TOOL_NAME, arguments: { question: "Which branch?" } });
+    expect(questions).toEqual(["Which branch?"]);
+    expect(res).toMatchObject({ content: [{ type: "text", text: "main" }] });
+    expect(calls).toEqual([]);
+    const bad = await c.callTool({ name: ASK_TOOL_NAME, arguments: {} });
+    expect(bad.isError).toBe(true);
+  });
+
+  it("refuses the ask option without session.ask", async () => {
+    await expect(startToolServer(session, { ask: true })).rejects.toThrow(/session.ask/);
   });
 });

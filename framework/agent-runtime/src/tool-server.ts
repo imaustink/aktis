@@ -13,7 +13,29 @@ export interface ToolServerOptions {
   port?: number;
   /** Server name reported to MCP clients (default `aktis-tools`). */
   name?: string;
+  /**
+   * Also serve {@link ASK_TOOL_NAME}, which asks the user a question through
+   * `session.ask()` (a non-final reply; the answer is the next prompt) and
+   * returns the answer as the tool result. How a runtime whose CLI has no
+   * question mechanism of its own supports human-in-the-loop. Needs
+   * `session.ask`. Default false.
+   */
+  ask?: boolean;
 }
+
+/** The name of the built-in question tool served when `ask` is set. */
+export const ASK_TOOL_NAME = "ask_user";
+
+const ASK_TOOL: Tool = {
+  name: ASK_TOOL_NAME,
+  description:
+    "Ask the user a question and wait for their answer. Use it when you cannot continue without a decision or information only the user has; the answer is returned as this tool's result.",
+  inputSchema: {
+    type: "object",
+    properties: { question: { type: "string", description: "The question, complete and self-contained." } },
+    required: ["question"],
+  },
+};
 
 export interface ToolServer {
   /** The MCP Streamable HTTP endpoint, e.g. `http://127.0.0.1:43123/mcp`. */
@@ -22,8 +44,8 @@ export interface ToolServer {
   close(): Promise<void>;
 }
 
-/** The session surface the tool server needs. */
-export type ToolServerSession = Pick<AgentSession, "tools" | "callTool">;
+/** The session surface the tool server needs (`ask` only with the `ask` option). */
+export type ToolServerSession = Pick<AgentSession, "tools" | "callTool"> & Partial<Pick<AgentSession, "ask">>;
 
 const LOOPBACK = "127.0.0.1";
 const PATH = "/mcp";
@@ -50,12 +72,24 @@ const PATH = "/mcp";
 export async function startToolServer(session: ToolServerSession, opts: ToolServerOptions = {}): Promise<ToolServer> {
   const name = opts.name ?? "aktis-tools";
   const byName = new Map(session.tools.map((t) => [t.name, t]));
-  const listed: Tool[] = session.tools.map(toMcpTool);
+  const ask = opts.ask ? session.ask : undefined;
+  if (opts.ask && !ask) throw new Error("startToolServer: the ask option needs session.ask");
+  if (ask && byName.has(ASK_TOOL_NAME)) throw new Error(`startToolServer: a run tool is already named "${ASK_TOOL_NAME}"`);
+  const listed: Tool[] = [...session.tools.map(toMcpTool), ...(ask ? [ASK_TOOL] : [])];
 
   const newMcpServer = (): Server => {
     const server = new Server({ name, version: "1.0.0" }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: listed }));
     server.setRequestHandler(CallToolRequestSchema, async (req): Promise<CallToolResult> => {
+      if (ask && req.params.name === ASK_TOOL_NAME) {
+        const question = req.params.arguments?.question;
+        if (typeof question !== "string" || !question.trim()) return errorResult(`${ASK_TOOL_NAME} takes a string argument "question"`);
+        try {
+          return { content: [{ type: "text", text: await ask(question) }] };
+        } catch (err) {
+          return errorResult(err instanceof Error ? err.message : String(err));
+        }
+      }
       const tool = byName.get(req.params.name);
       if (!tool) return errorResult(`unknown tool "${req.params.name}"`);
       const args = req.params.arguments ?? {};

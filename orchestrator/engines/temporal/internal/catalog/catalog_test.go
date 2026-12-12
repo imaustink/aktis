@@ -284,10 +284,11 @@ func TestDecodeAgentRevision(t *testing.T) {
 			map[string]any{"name": "signoz__query", "kind": "MCPServer", "target": map[string]any{"name": "signoz"}, "remoteName": "query",
 				"inputSchema": map[string]any{"type": "object"}, "approval": "always", "access": map[string]any{"allowedRoles": []any{"sre"}}, "grantedBy": "skill:aktis/obs"},
 		},
-		"skills":        []any{map[string]any{"name": "obs", "markdown": "# Obs", "path": "/etc/aktis/skills/obs"}},
-		"subAgents":     []any{map[string]any{"name": "swe", "description": "writes fixes"}},
-		"maxIterations": int64(12),
-		"access":        map[string]any{"allowedRoles": []any{"sre"}, "allowedPrincipals": []any{"openwebui:alice"}},
+		"skills":         []any{map[string]any{"name": "obs", "markdown": "# Obs", "path": "/etc/aktis/skills/obs"}},
+		"subAgents":      []any{map[string]any{"name": "swe", "description": "writes fixes"}},
+		"maxIterations":  int64(12),
+		"runtimeOptions": map[string]any{"workflow": "task", "nested": map[string]any{"k": "v"}},
+		"access":         map[string]any{"allowedRoles": []any{"sre"}, "allowedPrincipals": []any{"openwebui:alice"}},
 	})
 	d, err := catalog.DecodeAgentRevision(agent, rev)
 	require.NoError(t, err)
@@ -304,6 +305,7 @@ func TestDecodeAgentRevision(t *testing.T) {
 	require.Equal(t, []catalog.AgentSkill{{Name: "obs", Markdown: "# Obs", Path: "/etc/aktis/skills/obs"}}, d.Skills)
 	require.Equal(t, []catalog.AgentSubAgent{{Name: "swe", Description: "writes fixes"}}, d.SubAgents)
 	require.EqualValues(t, 12, d.MaxIterations)
+	require.JSONEq(t, `{"workflow":"task","nested":{"k":"v"}}`, string(d.RuntimeOptions))
 	require.Equal(t, []string{"openwebui:alice"}, d.AllowedPrincipals)
 }
 
