@@ -1,10 +1,14 @@
 /**
- * Runtime configuration for a sub-agent process, read from the environment the
- * `AgentRun` controller injects (see the core-controller's agentrun job build).
+ * Bootstrap configuration for a sub-agent process, read from the environment
+ * the orchestrator sets on the pod. Runtime contract v2 (docs/adr/0065 §3)
+ * keeps the env to bootstrap values only: where the channel is, how to sign
+ * on it, which run this is, and telemetry. Everything else the run needs
+ * (goal, params, read-only flag, model, tools, skills, ...) arrives over the
+ * channel as the `config` down-message and the first `prompt`.
  */
 export interface AgentRuntimeConfig {
   /**
-   * The run's callback URL (RECIPE_CALLBACK_URL,
+   * The run's callback URL (AKTIS_CALLBACK_URL,
    * `<base>/callback/<workflowId>/<runId>`), which is also its channel to the
    * engine gateway (docs/adr/0064 §3). Only `HttpChannel` uses it:
    * `loadConfig` requires it, since a launched agent always talks to the
@@ -12,30 +16,10 @@ export interface AgentRuntimeConfig {
    * none.
    */
   callbackUrl?: string;
-  /** HMAC secret signing every channel request (RECIPE_CALLBACK_SECRET). Required with `callbackUrl`. */
+  /** HMAC secret signing every channel request (AKTIS_CALLBACK_SECRET). Required with `callbackUrl`. */
   callbackSecret?: string;
-  /** This run's id = the AgentRun name (AGENT_RUN_ID). */
+  /** This run's id = the AgentRun name (AKTIS_RUN_ID). */
   runId: string;
-  /** The initial goal for this run (AGENT_GOAL, or argv[2] as a fallback). */
-  goal: string;
-  /**
-   * Whether this run is read-only (AGENT_READ_ONLY, set from
-   * `AgentRun.spec.readOnly`; ADR 0048). Only the exact string `"true"` turns
-   * it on. The agent is responsible for enforcing it (e.g. the SWE agents deny
-   * push/PR commands and mint a `contents:read` token).
-   */
-  readOnly: boolean;
-  /**
-   * Structured run parameters (AGENT_PARAMS, a JSON object of strings set from
-   * `AgentRun.spec.params`; ADR 0048). `{}` when unset.
-   */
-  params: Record<string, string>;
-  /**
-   * The structured outcome a read-only run reports (AGENT_OUTCOME, set from
-   * `AgentRun.spec.outcome`; docs/adr/0055), e.g. "verdict" or
-   * "coordination". Absent when unset; the agent decides its default.
-   */
-  outcome?: string;
   /**
    * How long to keep re-offering a concluding message that has not been acked
    * (AGENT_REPLY_ACK_TIMEOUT_MS), and how often (AGENT_REPLY_ACK_RETRY_MS) —
@@ -52,46 +36,47 @@ export interface AgentRuntimeConfig {
   replyAckRetryMs?: number;
   /**
    * Where this run's telemetry goes (docs/adr/0050 §3c), from the
-   * OTEL_EXPORTER_OTLP_ENDPOINT / TRACEPARENT / AGENT_TRACE_CONTENT env the
-   * controller sets. Absent when the run exports nothing.
+   * OTEL_EXPORTER_OTLP_ENDPOINT / TRACEPARENT env. Absent when the run exports
+   * nothing. Whether content may be recorded comes from the run's `config`.
    */
-  telemetry?: AgentTelemetry;
+  telemetry?: AgentTelemetryTarget;
 }
 
-/**
- * A run's OpenTelemetry target. Deliberately just configuration: the runtime
- * pulls in no OpenTelemetry SDK (agent pods are memory-tight, and the CLIs
- * the SWE agents drive export on their own). An agent hands these to
- * whatever it runs.
- */
-export interface AgentTelemetry {
+/** The env half of a run's telemetry: where to export, and the parent trace. */
+export interface AgentTelemetryTarget {
   /** The in-cluster collector's OTLP/HTTP base URL. */
   otlpEndpoint: string;
   /** The launching turn's W3C trace context, to parent the run's spans. */
   traceparent?: string;
-  /** Whether the run may record prompt/output TEXT (AGENT_TRACE_CONTENT, ADR 0050 §5). */
+}
+
+/**
+ * A run's OpenTelemetry target, as the session exposes it. Deliberately just
+ * configuration: the runtime pulls in no OpenTelemetry SDK (agent pods are
+ * memory-tight, and the CLIs the SWE agents drive export on their own). An
+ * agent hands these to whatever it runs.
+ */
+export interface AgentTelemetry extends AgentTelemetryTarget {
+  /** Whether the run may record prompt/output TEXT (`config.captureContent`, ADR 0050 §5). */
   captureContent: boolean;
 }
 
 export class AgentConfigError extends Error {}
 
 /**
- * Loads config from env (+ argv fallback for the goal). Throws
- * {@link AgentConfigError} if a required value is missing so the pod fails
- * fast with a clear message rather than connecting to a bogus server or
- * running with an empty goal.
+ * Loads the bootstrap config from env. Throws {@link AgentConfigError} if a
+ * required value is missing so the pod fails fast with a clear message rather
+ * than connecting to a bogus server.
  */
-export function loadConfig(env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv): AgentRuntimeConfig {
-  const callbackUrl = env.RECIPE_CALLBACK_URL;
-  const callbackSecret = env.RECIPE_CALLBACK_SECRET;
-  const runId = env.AGENT_RUN_ID;
-  const goal = env.AGENT_GOAL ?? argv[2];
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentRuntimeConfig {
+  const callbackUrl = env.AKTIS_CALLBACK_URL;
+  const callbackSecret = env.AKTIS_CALLBACK_SECRET;
+  const runId = env.AKTIS_RUN_ID;
 
   const missing: string[] = [];
-  if (!callbackUrl) missing.push("RECIPE_CALLBACK_URL");
-  if (!callbackSecret) missing.push("RECIPE_CALLBACK_SECRET");
-  if (!runId) missing.push("AGENT_RUN_ID");
-  if (!goal) missing.push("AGENT_GOAL (or argv[2])");
+  if (!callbackUrl) missing.push("AKTIS_CALLBACK_URL");
+  if (!callbackSecret) missing.push("AKTIS_CALLBACK_SECRET");
+  if (!runId) missing.push("AKTIS_RUN_ID");
   if (missing.length > 0) {
     throw new AgentConfigError(`missing required agent runtime config: ${missing.join(", ")}`);
   }
@@ -100,25 +85,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, argv: string[] 
     callbackUrl: callbackUrl!,
     callbackSecret: callbackSecret!,
     runId: runId!,
-    goal: goal!,
-    readOnly: env.AGENT_READ_ONLY === "true",
-    params: parseParams(env.AGENT_PARAMS),
-    ...(env.AGENT_OUTCOME ? { outcome: env.AGENT_OUTCOME } : {}),
     ...numeric("replyAckTimeoutMs", env.AGENT_REPLY_ACK_TIMEOUT_MS),
     ...numeric("replyAckRetryMs", env.AGENT_REPLY_ACK_RETRY_MS),
     ...telemetryFrom(env),
   };
 }
 
-function telemetryFrom(env: NodeJS.ProcessEnv): { telemetry?: AgentTelemetry } {
+function telemetryFrom(env: NodeJS.ProcessEnv): { telemetry?: AgentTelemetryTarget } {
   const otlpEndpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
   if (!otlpEndpoint) return {};
   return {
     telemetry: {
       otlpEndpoint: otlpEndpoint.replace(/\/+$/, ""),
       ...(env.TRACEPARENT ? { traceparent: env.TRACEPARENT } : {}),
-      // Only the exact opt-in: anything else records metadata.
-      captureContent: env.AGENT_TRACE_CONTENT === "true",
     },
   };
 }
@@ -137,31 +116,4 @@ function numeric(key: string, raw: string | undefined): Record<string, number> {
     throw new AgentConfigError(`invalid ${key} (${raw}): expected a non-negative number of milliseconds`);
   }
   return { [key]: value };
-}
-
-/**
- * Parses AGENT_PARAMS. Absent/empty means no params. Anything that is not a
- * JSON object of string values fails the pod rather than running with params
- * silently dropped: an agent that cannot see the parameters it was launched
- * with would do the wrong task, not no task.
- */
-function parseParams(raw: string | undefined): Record<string, string> {
-  if (raw === undefined || raw === "") return {};
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    throw new AgentConfigError(`invalid AGENT_PARAMS: not valid JSON (${err instanceof Error ? err.message : String(err)})`);
-  }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new AgentConfigError("invalid AGENT_PARAMS: expected a JSON object of string values");
-  }
-  const params: Record<string, string> = {};
-  for (const [key, value] of Object.entries(parsed)) {
-    if (typeof value !== "string") {
-      throw new AgentConfigError(`invalid AGENT_PARAMS: value for "${key}" must be a string, got ${value === null ? "null" : typeof value}`);
-    }
-    params[key] = value;
-  }
-  return params;
 }

@@ -44,6 +44,9 @@ type agentSpec struct {
 	Observability          *struct {
 		Capture string `json:"capture,omitempty"`
 	} `json:"observability,omitempty"`
+	Skills []struct {
+		Name string `json:"name"`
+	} `json:"skills,omitempty"`
 }
 
 type envVarSpec struct {
@@ -251,6 +254,13 @@ func DecodeAgent(obj *unstructured.Unstructured) (AgentDescriptor, error) {
 			return spec.Observability.Capture
 		}(),
 		ToolRefs: spec.ToolRefs,
+		FileSkills: func() []string {
+			var names []string
+			for _, s := range spec.Skills {
+				names = append(names, s.Name)
+			}
+			return names
+		}(),
 	}, nil
 }
 

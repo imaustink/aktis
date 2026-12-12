@@ -108,15 +108,27 @@ same execution architecture.
 ### `AgentRun` — one invocation of an Agent
 
 Like `ToolRun` but the payload is a natural-language `goal` rather than
-positional args.
+positional args. The goal and the run's settings (`readOnly`, `params`,
+`outcome`, `identityMode`, `contentCapture`) are a record on the CR: the
+agent receives them from its workflow, in the `config` and first `prompt`
+that follow its `ready` (runtime contract v2,
+[ADR 0065](../../../docs/adr/0065-agent-runtime-cr-hierarchy.md) §3). The
+controller does not put them in the pod.
 
 ## Result reporting
 
 Tools and agents report results over the
 [@aktis/messaging](../../../framework/messaging/) HMAC callback protocol
-(ADR 0006): the controller injects `RECIPE_CALLBACK_URL` and
-`RECIPE_CALLBACK_SECRET` into every Job, and the container POSTs signed
-event payloads back to the orchestrator's callback receiver on port 8080.
+(ADR 0006), POSTing signed payloads back to the orchestrator's callback
+receiver on port 8080. The controller wires the callback in by env:
+
+| Job | Env |
+| --- | --- |
+| `ToolRun` | `RECIPE_TRANSPORT=callback`, `RECIPE_CALLBACK_URL`, `RECIPE_CALLBACK_SECRET` (secretKeyRef), `TOOL_READ_ONLY` when read-only, plus the Tool's `env`/`secretEnv` |
+| `AgentRun` | `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET` (secretKeyRef), `AKTIS_RUN_ID`, the telemetry variables (`OTEL_*`, `TRACEPARENT`) when the engine set an endpoint, plus the Agent's `env`/`secretEnv` and the run's `secretEnv`. Nothing else: the agent's channel to its workflow (ADR 0064) carries the rest. |
+
+An Agent's file `skills` are still mounted at `/etc/aktis/skills/<name>`;
+their paths reach the agent in its `config`, not as an env var.
 The `ToolRun`/`AgentRun` status phase (derived from the owned Job) is the
 authoritative lifecycle signal; callback payloads carry the actual result
 content.

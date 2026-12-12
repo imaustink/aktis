@@ -25,6 +25,11 @@ var GVR = schema.GroupVersionResource{
 }
 
 // LaunchSpec is one pod-agent episode.
+//
+// Goal, ReadOnly, Params, Outcome, Launch.IdentityMode and ContentCapture are
+// stamped on the AgentRun as a record of the run (kubectl, audit). They no
+// longer reach the pod's env: the agent gets them in the `config` and first
+// `prompt` its workflow sends after `ready` (docs/adr/0065 §3).
 type LaunchSpec struct {
 	// Name becomes the AgentRun CR name and the protocol's agent_run_id, and
 	// ends the run's callback URL, which is also its agent channel
@@ -32,28 +37,24 @@ type LaunchSpec struct {
 	Name string
 	// AgentRef names the Agent CR describing the image and its environment.
 	AgentRef string
-	// Goal is the initial prompt.
+	// Goal is the initial prompt, sets spec.goal.
 	Goal string
-	// CallbackURL is where the Job posts HMAC-signed events. Required by the
-	// CRD even for a NATS-driven agent, which reports over its own channel.
+	// CallbackURL is the run's agent channel (AKTIS_CALLBACK_URL in the pod).
 	CallbackURL    string
 	TimeoutSeconds int32
 	// SecretEnv carries caller-scoped credentials by REFERENCE. Values live in
 	// the Secret the authorization pre-flight wrote; nothing here is plaintext.
 	SecretEnv []toolrun.SecretEnvVar
-	// ReadOnly sets spec.readOnly (AGENT_READ_ONLY=true in the pod; ADR
-	// 0048): the SWE agents deny pushes/PR mutations and mint a read-only
-	// token from this alone — never from the goal text.
+	// ReadOnly sets spec.readOnly (ADR 0048).
 	ReadOnly bool
-	// Params sets spec.params (AGENT_PARAMS=<json>): the matched
-	// EventTrigger's params in their string form.
+	// Params sets spec.params: the matched EventTrigger's params in their
+	// string form.
 	Params map[string]string
-	// Outcome sets spec.outcome (AGENT_OUTCOME in the pod; docs/adr/0055):
-	// which structured outcome a read-only run reports. Like ReadOnly, the
-	// runner reads it from here alone, never from the goal text.
+	// Outcome sets spec.outcome (docs/adr/0055): which structured outcome a
+	// read-only run reports.
 	Outcome string
-	// Launch sets spec.identityMode (AGENT_IDENTITY_MODE) and the immutable
-	// spec.launch audit record (docs/adr/0049). Zero sets neither.
+	// Launch sets spec.identityMode and the immutable spec.launch audit
+	// record (docs/adr/0049). Zero sets neither.
 	Launch audit.Launch
 	// ContentCapture sets spec.contentCapture (docs/adr/0050 §5): "content"
 	// lets the run's own telemetry record text. Empty writes nothing.

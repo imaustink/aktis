@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type { AgentDownMessage, AgentUpMessage } from "@aktis/messaging";
+import type { AgentDownMessage, AgentRunConfig, AgentUpMessage, ModelSpec, SkillSpec, ToolSpec } from "@aktis/messaging";
 import { AgentConfigError, loadConfig, type AgentRuntimeConfig, type AgentTelemetry } from "./config.js";
 import { HttpChannel, type AgentChannel } from "./channel.js";
+
+/**
+ * The runtime contract version this SDK implements (docs/adr/0065 §3),
+ * declared in `ready`. The orchestrator answers it with one `config` and then
+ * the goal as the first `prompt`.
+ */
+export const CONTRACT_VERSION = 2;
 
 /**
  * The live session handed to an agent implementation. One session spans one
@@ -10,26 +17,44 @@ import { HttpChannel, type AgentChannel } from "./channel.js";
  * (human-in-the-loop), and returns its concluding reply when done. Cross-episode
  * continuity (a later, separate user turn) is a NEW AgentRun with context
  * carried by the orchestrator — not this session.
+ *
+ * Everything but `runId`, the telemetry target and the methods comes from the
+ * run's `config` down-message and first `prompt` (contract v2), which the
+ * runtime waits for before calling the handler.
  */
 export interface AgentSession {
   /** The AgentRun id. */
   readonly runId: string;
-  /** The initial goal for this run. */
+  /** The initial goal for this run: the first `prompt`. */
   readonly goal: string;
   /**
-   * Whether this run must not write (AgentRun.spec.readOnly, ADR 0048). The
+   * Whether this run must not write (`config.readOnly`, ADR 0048). The
    * runtime only carries it; enforcing it is the agent's job.
    */
   readonly readOnly: boolean;
-  /** Structured run parameters (AgentRun.spec.params, ADR 0048); `{}` when unset. */
+  /** Structured run parameters (`config.params`, ADR 0048); `{}` when unset. */
   readonly params: Readonly<Record<string, string>>;
   /**
-   * The structured outcome this run reports (AgentRun.spec.outcome, docs/adr/
+   * The structured outcome this run reports (`config.outcome`, docs/adr/
    * 0055). A structured field, never read from the goal; absent when unset.
    */
   readonly outcome?: string;
+  /** Whose identity writes act as (`config.identityMode`, ADR 0049), e.g. "user" or "app"; absent when unset. */
+  readonly identityMode?: string;
   /** Where this run's telemetry goes (ADR 0050 §3c), or undefined when it exports nothing. */
   readonly telemetry?: Readonly<AgentTelemetry>;
+  /** The agent's system prompt, to append to the runtime's own, if any. */
+  readonly systemPrompt?: string;
+  /** The model to use; absent means the runtime's default. */
+  readonly model?: Readonly<ModelSpec>;
+  /** The tools this run may call with {@link callTool}; `[]` when none. See `startToolServer`. */
+  readonly tools: readonly ToolSpec[];
+  /** Skills materialised into the pod's filesystem; `[]` when none. */
+  readonly skills: readonly SkillSpec[];
+  /** A JSON Schema the final reply's `result` must satisfy, when set. */
+  readonly outputSchema?: Readonly<Record<string, unknown>>;
+  /** Upper bound on the runtime's own loop, when set. */
+  readonly maxIterations?: number;
   /** Fires when the orchestrator sends `cancel` (user abandoned, timeout, etc.). */
   readonly signal: AbortSignal;
   /** Emit incremental progress narration (surfaced to the user as streaming deltas). Never rejects: a message that cannot be delivered is logged and dropped. */
@@ -140,8 +165,10 @@ const REPLY_ACK_RETRY_MS = 10_000;
 const REPLY_ACK_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
- * Boots a sub-agent: connects the channel, announces `ready`, runs `handler`
- * against a {@link AgentSession}, and publishes the terminal `reply`/`failed`.
+ * Boots a sub-agent: connects the channel, announces `ready` (with
+ * {@link CONTRACT_VERSION}), waits for the run's `config` and first `prompt`,
+ * runs `handler` against a {@link AgentSession}, and publishes the terminal
+ * `reply`/`failed`.
  * Resolves once the channel is drained — the caller should then exit the
  * process. Never throws for normal agent failures (those become a `failed`
  * up-message); only re-throws config/connection errors that mean the pod can't
@@ -279,9 +306,44 @@ export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}
 
   const pendingToolCalls = new Map<string, { resolve: (result: unknown) => void; reject: (err: Error) => void }>();
 
+  // Contract v2 start-up: the handler runs once both the run's `config` and
+  // its goal (the first `prompt` after the config) have arrived. A cancel first ends the run.
+  let runConfig: AgentRunConfig | undefined;
+  let goal: string | undefined;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve, reject) => {
+    markStarted = resolve;
+    abort.signal.addEventListener("abort", () => reject(abort.signal.reason), { once: true });
+  });
+  // Nothing may be awaiting `started` yet when a cancel lands; that is fine.
+  started.catch(() => {});
+  const checkStarted = (): void => {
+    if (runConfig && goal !== undefined) markStarted();
+  };
+
   channel.onDown((msg: AgentDownMessage) => {
     switch (msg.type) {
+      case "config":
+        if (runConfig) {
+          console.error("[agent-runtime] ignoring a repeated config message: a run's config is fixed once it starts");
+          break;
+        }
+        runConfig = msg.config;
+        checkStarted();
+        break;
       case "prompt":
+        // The first prompt after the config is the run's goal. A prompt queued
+        // before it (a follow-up turn forwarded while the pod was starting)
+        // is not the goal; it is dropped, as it was when the goal came by env.
+        if (goal === undefined) {
+          if (runConfig) {
+            goal = msg.message;
+            checkStarted();
+          } else {
+            console.error("[agent-runtime] dropping a prompt that arrived before the run's config: it is not the goal");
+          }
+          break;
+        }
         // The only prompt an active agent expects is the answer to a pending
         // ask(). Anything else (agent isn't waiting) is dropped — a fresh user
         // turn is a new AgentRun, not this one.
@@ -334,13 +396,37 @@ export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}
     }
   });
 
+  await publishUp({ type: "ready", contractVersion: CONTRACT_VERSION });
+
+  try {
+    await started;
+  } catch {
+    // Cancelled (or the workflow went away) before the run began: nothing to
+    // report, the orchestrator already knows.
+    await channel.close();
+    return;
+  }
+  const rc = runConfig!;
+  if (rc.version !== CONTRACT_VERSION) {
+    console.error(`[agent-runtime] config is contract version ${rc.version}, this runtime implements ${CONTRACT_VERSION}; using what it understands`);
+  }
+
   const session: AgentSession = {
     runId: config.runId,
-    goal: config.goal,
-    readOnly: config.readOnly,
-    params: Object.freeze({ ...config.params }),
-    ...(config.outcome ? { outcome: config.outcome } : {}),
-    ...(config.telemetry ? { telemetry: Object.freeze({ ...config.telemetry }) } : {}),
+    goal: goal!,
+    readOnly: rc.readOnly ?? false,
+    params: Object.freeze({ ...rc.params }),
+    ...(rc.outcome ? { outcome: rc.outcome } : {}),
+    ...(rc.identityMode ? { identityMode: rc.identityMode } : {}),
+    ...(config.telemetry
+      ? { telemetry: Object.freeze({ ...config.telemetry, captureContent: rc.captureContent ?? false }) }
+      : {}),
+    ...(rc.systemPrompt ? { systemPrompt: rc.systemPrompt } : {}),
+    ...(rc.model ? { model: Object.freeze({ ...rc.model }) } : {}),
+    tools: Object.freeze([...(rc.tools ?? [])]),
+    skills: Object.freeze([...(rc.skills ?? [])]),
+    ...(rc.outputSchema ? { outputSchema: rc.outputSchema } : {}),
+    ...(rc.maxIterations !== undefined ? { maxIterations: rc.maxIterations } : {}),
     signal: abort.signal,
     progress: (message, o) => publishNarration({ type: "progress", message, stage: o?.stage, pct: o?.pct }),
     warn: (message) => publishNarration({ type: "warning", message }),
@@ -374,8 +460,6 @@ export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}
         });
       }),
   };
-
-  await publishUp({ type: "ready" });
 
   try {
     const res = await handler(session);

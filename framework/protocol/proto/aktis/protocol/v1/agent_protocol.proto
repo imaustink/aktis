@@ -20,9 +20,12 @@ option go_package = "github.com/imaustink/aktis/framework/protocol/go/aktis/prot
 // long-polled with `POST <callbackUrl>/down`, and every body is HMAC-signed
 // (`x-signature: sha256=<hmac>`) like a tool event.
 //
-// The types opencode_event, opencode_response, opencode_request,
-// session_idle and session_ended are unused since ADR 0064 and kept only for
-// wire compatibility.
+// Contract v2 (ADR 0065): after the agent's `ready`, the orchestrator sends
+// one `config` (everything the run needs: prompt, model, tools, skills,
+// params) and then the goal as the first `prompt`. The pod's env carries only
+// bootstrap values (callback URL and secret, run id, telemetry). The retired
+// live-tunnel types of ADR 0026 are deleted; their field numbers and names
+// are reserved.
 //
 // Human-in-the-loop has no dedicated ask/answer pair: an agent asks a question
 // by sending a `reply` with `final: false`, and the answer arrives as the next
@@ -58,21 +61,6 @@ message AgentUpMessage {
     expression: "this.type != 'failed' || (has(this.code) && has(this.message))"
   };
   option (buf.validate.message).cel = {
-    id: "agent_up.opencode_response_requires_request_id_and_status"
-    message: "an opencode_response requires requestId and status"
-    expression: "this.type != 'opencode_response' || (has(this.request_id) && has(this.status))"
-  };
-  option (buf.validate.message).cel = {
-    id: "agent_up.session_idle_requires_live_until"
-    message: "a session_idle message requires liveUntil"
-    expression: "this.type != 'session_idle' || has(this.live_until)"
-  };
-  option (buf.validate.message).cel = {
-    id: "agent_up.session_ended_requires_reason"
-    message: "a session_ended message requires reason"
-    expression: "this.type != 'session_ended' || has(this.reason)"
-  };
-  option (buf.validate.message).cel = {
     id: "agent_up.tool_call_requires_call_id_tool_and_input"
     message: "a tool_call requires callId, tool and input"
     expression: "this.type != 'tool_call' || (has(this.call_id) && has(this.tool) && has(this.input))"
@@ -103,10 +91,6 @@ message AgentUpMessage {
         "warning",
         "reply",
         "failed",
-        "opencode_event",
-        "opencode_response",
-        "session_idle",
-        "session_ended",
         "tool_call"
       ]
     }
@@ -133,25 +117,9 @@ message AgentUpMessage {
   // failed.
   optional string code = 10 [json_name = "code"];
 
-  // opencode_event: one raw event from the agent's local session server,
-  // forwarded verbatim for a live viewer. Best-effort. Unused; kept for wire
-  // compatibility (ADR 0064).
-  google.protobuf.Value event = 11 [json_name = "event"];
-
-  // opencode_response: the reply to a down `opencode_request`, correlated by
-  // requestId. Unused; kept for wire compatibility (ADR 0064).
-  optional string request_id = 12 [json_name = "requestId"];
-  optional int32 status = 13 [json_name = "status"];
-  google.protobuf.Value body = 14 [json_name = "body"];
-
-  // session_idle: the agent has replied but stays resident (and tunnelable)
-  // until this ISO 8601 time unless it sees more activity first. Unused; kept
-  // for wire compatibility (ADR 0064).
-  optional string live_until = 15 [json_name = "liveUntil"];
-
-  // session_ended: the agent is about to exit. Unused; kept for wire
-  // compatibility (ADR 0064).
-  optional string reason = 16 [json_name = "reason"];
+  // 11-16 were the retired live tunnel's fields (ADR 0026, deleted by 0065).
+  reserved 11, 12, 13, 14, 15, 16;
+  reserved "event", "request_id", "status", "body", "live_until", "reason";
 
   // tool_call: the agent's own loop calling a tool it was granted. Answered
   // by a down `tool_result` with the same callId; several may be outstanding.
@@ -165,6 +133,10 @@ message AgentUpMessage {
   // in the run-completion event (docs/adr/0052 §2). Distinct from `result`,
   // which agents use as an opaque continuation token.
   google.protobuf.Struct outcome = 20 [json_name = "outcome"];
+
+  // ready: the contract version this runtime implements (ADR 0065). The
+  // orchestrator refuses a runtime older than it supports.
+  optional uint32 contract_version = 21 [json_name = "contractVersion"];
 }
 
 // orchestrator -> agent.
@@ -180,14 +152,14 @@ message AgentDownMessage {
     expression: "this.type != 'signal' || has(this.name)"
   };
   option (buf.validate.message).cel = {
-    id: "agent_down.opencode_request_requires_request_id_method_and_path"
-    message: "an opencode_request requires requestId, method and path"
-    expression: "this.type != 'opencode_request' || (has(this.request_id) && has(this.method) && has(this.path))"
-  };
-  option (buf.validate.message).cel = {
     id: "agent_down.reply_ack_requires_ack_seq"
     message: "a reply_ack requires ackSeq"
     expression: "this.type != 'reply_ack' || has(this.ack_seq)"
+  };
+  option (buf.validate.message).cel = {
+    id: "agent_down.config_requires_config"
+    message: "a config message requires config"
+    expression: "this.type != 'config' || has(this.config)"
   };
   option (buf.validate.message).cel = {
     id: "agent_down.tool_result_requires_call_id_and_ok"
@@ -215,9 +187,9 @@ message AgentDownMessage {
         "prompt",
         "cancel",
         "signal",
-        "opencode_request",
         "reply_ack",
-        "tool_result"
+        "tool_result",
+        "config"
       ]
     }
   ];
@@ -232,13 +204,9 @@ message AgentDownMessage {
   optional string name = 7 [json_name = "name"];
   google.protobuf.Value data = 8 [json_name = "data"];
 
-  // opencode_request: an HTTP call to forward into the agent's local session
-  // server; answered by an up `opencode_response` with the same requestId.
-  // Unused; kept for wire compatibility (ADR 0064).
-  optional string request_id = 9 [json_name = "requestId"];
-  optional string method = 10 [json_name = "method"];
-  optional string path = 11 [json_name = "path"];
-  google.protobuf.Value body = 12 [json_name = "body"];
+  // 9-12 were the retired live tunnel's fields (ADR 0026, deleted by 0065).
+  reserved 9, 10, 11, 12;
+  reserved "request_id", "method", "path", "body";
 
   // reply_ack: confirms the up `reply`/`failed` with this seq was received.
   // The agent holds its concluding message, re-offering it, until acked, so a
@@ -254,4 +222,89 @@ message AgentDownMessage {
   optional bool ok = 15 [json_name = "ok"];
   google.protobuf.Value result = 16 [json_name = "result"];
   optional string error = 17 [json_name = "error"];
+
+  // config: everything this run needs, sent once after `ready` and before
+  // the first `prompt` (ADR 0065 §3).
+  AgentRunConfig config = 18 [json_name = "config"];
+}
+
+// The compiled configuration of one agent run (ADR 0065 §3). Built by the
+// orchestrator from the Agent (and, from v1alpha2, its AgentRevision) plus
+// the run's own settings. A runtime uses what it can and ignores the rest.
+message AgentRunConfig {
+  // The contract version this config follows. 2 is the first.
+  optional uint32 version = 1 [
+    json_name = "version",
+    (buf.validate.field).required = true
+  ];
+  // The agent's system prompt (appended to the runtime's own, if it has one).
+  optional string system_prompt = 2 [json_name = "systemPrompt"];
+  // The model to use. Absent: the runtime's default.
+  ModelSpec model = 3 [json_name = "model"];
+  // The tools this run may call through `tool_call`, as granted to the agent
+  // (the orchestrator re-checks every call).
+  repeated ToolSpec tools = 4 [json_name = "tools"];
+  // Skills materialised into the pod's filesystem.
+  repeated SkillSpec skills = 5 [json_name = "skills"];
+  // A JSON Schema the final reply's `result` must satisfy, when set.
+  google.protobuf.Struct output_schema = 6 [json_name = "outputSchema"];
+  // Upper bound on the runtime's own loop, when set.
+  optional uint32 max_iterations = 7 [json_name = "maxIterations"];
+
+  // The run's own settings (formerly AGENT_* env).
+  // Whether the run must not write (ADR 0048). Enforcing it is the agent's job.
+  optional bool read_only = 8 [json_name = "readOnly"];
+  // Structured run parameters (ADR 0048).
+  map<string, string> params = 9 [json_name = "params"];
+  // The structured outcome the run reports (ADR 0055), e.g. "verdict".
+  optional string outcome = 10 [json_name = "outcome"];
+  // Whose identity writes act as (ADR 0049), e.g. "user", "app".
+  optional string identity_mode = 11 [json_name = "identityMode"];
+  // Whether telemetry may record prompt and output text (ADR 0050 §5).
+  optional bool capture_content = 12 [json_name = "captureContent"];
+}
+
+// The model a run uses. Credentials are not here: they reach the runtime as
+// env (and, from ADR 0065 §5, only as placeholders the egress proxy replaces).
+message ModelSpec {
+  // "anthropic", "openai", ...
+  optional string provider = 1 [json_name = "provider"];
+  // The provider's model id.
+  optional string model = 2 [
+    json_name = "model",
+    (buf.validate.field).required = true
+  ];
+  // Base URL, when not the provider's default.
+  optional string endpoint = 3 [json_name = "endpoint"];
+}
+
+// One tool a run may call.
+message ToolSpec {
+  // The name to send as `tool_call.tool`.
+  optional string name = 1 [
+    json_name = "name",
+    (buf.validate.field).required = true
+  ];
+  optional string description = 2 [json_name = "description"];
+  // What the tool takes, in words (Tool.spec.input), when it has no schema.
+  optional string input = 3 [json_name = "input"];
+  // A JSON Schema for the tool's input, when it has one. Without one the
+  // input is a single string.
+  google.protobuf.Struct input_schema = 4 [json_name = "inputSchema"];
+  // The tool's resolved approval policy asks for a human's approval.
+  // Informational, and NOT yet enforced on bridged tool_call (ADR 0065 phase 1).
+  optional bool require_approval = 5 [json_name = "requireApproval"];
+}
+
+// One skill available to the run.
+message SkillSpec {
+  optional string name = 1 [
+    json_name = "name",
+    (buf.validate.field).required = true
+  ];
+  // Absolute path of the skill's directory in the pod.
+  optional string path = 2 [
+    json_name = "path",
+    (buf.validate.field).required = true
+  ];
 }

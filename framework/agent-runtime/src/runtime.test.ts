@@ -1,14 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { AgentDownMessage, AgentUpMessage } from "@aktis/messaging";
+import type { AgentDownMessage, AgentRunConfig, AgentUpMessage } from "@aktis/messaging";
 import type { AgentChannel } from "./channel.js";
 import { AgentFailure, runAgent, ToolCallError, type AgentRuntimeConfig } from "./index.js";
 
-const config: AgentRuntimeConfig = {
-  runId: "run-1",
-  goal: "do the thing",
-  readOnly: false,
-  params: {},
-};
+const config: AgentRuntimeConfig = { runId: "run-1" };
 
 /**
  * In-memory channel: records up-messages, lets the test push down-messages.
@@ -23,10 +18,23 @@ class FakeChannel implements AgentChannel {
   private handler: ((msg: AgentDownMessage) => void) | undefined;
   closed = false;
 
-  constructor(private readonly opts: { autoAck?: boolean } = {}) {}
+  /**
+   * `start` is what the orchestrator answers `ready` with (contract v2): a
+   * `config` and the goal as the first `prompt`. `false` leaves it to the test.
+   */
+  constructor(
+    private readonly opts: { autoAck?: boolean; start?: { goal?: string; config?: Partial<AgentRunConfig> } | false } = {},
+  ) {}
 
   publishUp(msg: AgentUpMessage): Promise<void> {
     this.up.push(msg);
+    const start = this.opts.start ?? {};
+    if (msg.type === "ready" && start) {
+      queueMicrotask(() => {
+        this.send({ type: "config", config: { version: 2, ...start.config } });
+        this.send({ type: "prompt", message: start.goal ?? "do the thing" });
+      });
+    }
     if ((this.opts.autoAck ?? true) && (msg.type === "reply" || msg.type === "failed")) {
       // Asynchronously, like a real round trip -- an ack delivered
       // synchronously inside publishUp would hide ordering bugs.
@@ -50,6 +58,137 @@ class FakeChannel implements AgentChannel {
   }
 }
 
+describe("runAgent start-up (contract v2)", () => {
+  it("announces ready with its contract version", async () => {
+    const ch = new FakeChannel();
+    await runAgent(async () => "ok", { channel: ch, config });
+    expect(ch.up[0]).toMatchObject({ type: "ready", contractVersion: 2 });
+  });
+
+  it("waits for both the config and the first prompt before calling the handler", async () => {
+    const ch = new FakeChannel({ start: false });
+    let calls = 0;
+    const done = runAgent(
+      async (s) => {
+        calls++;
+        return `goal: ${s.goal}`;
+      },
+      { channel: ch, config },
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toBe(0);
+    ch.send({ type: "config", config: { version: 2 } });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toBe(0);
+    ch.send({ type: "prompt", message: "first" });
+    await done;
+    expect(calls).toBe(1);
+    expect(ch.up.at(-1)).toMatchObject({ type: "reply", final: true, message: "goal: first" });
+  });
+
+  it("does not take a prompt that arrives before the config as the goal", async () => {
+    // A follow-up turn forwarded while the pod was starting is queued ahead
+    // of the config; the goal is the prompt the workflow sends after it.
+    const ch = new FakeChannel({ start: false });
+    let calls = 0;
+    const done = runAgent(
+      async (s) => {
+        calls++;
+        return `goal: ${s.goal}`;
+      },
+      { channel: ch, config },
+    );
+    ch.send({ type: "prompt", message: "a follow-up" });
+    ch.send({ type: "config", config: { version: 2 } });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toBe(0);
+    ch.send({ type: "prompt", message: "the goal" });
+    await done;
+    expect(calls).toBe(1);
+    expect(ch.up.at(-1)).toMatchObject({ type: "reply", final: true, message: "goal: the goal" });
+  });
+
+  it("exposes every config field on the session", async () => {
+    let seen: unknown;
+    const runConfig: Partial<AgentRunConfig> = {
+      systemPrompt: "be brief",
+      model: { provider: "anthropic", model: "m1" },
+      tools: [{ name: "web-search", input: "a query" }],
+      skills: [{ name: "git", path: "/skills/git" }],
+      outputSchema: { type: "object" },
+      maxIterations: 7,
+      readOnly: true,
+      params: { a: "b" },
+      outcome: "verdict",
+      identityMode: "app",
+      captureContent: true,
+    };
+    await runAgent(
+      async (s) => {
+        seen = { ...s };
+        return "ok";
+      },
+      {
+        channel: new FakeChannel({ start: { goal: "g", config: runConfig } }),
+        config: { ...config, telemetry: { otlpEndpoint: "http://c:4318" } },
+      },
+    );
+    const { captureContent: _, ...sessionFields } = runConfig;
+    expect(seen).toMatchObject({
+      goal: "g",
+      ...sessionFields,
+      telemetry: { otlpEndpoint: "http://c:4318", captureContent: true },
+    });
+  });
+
+  it("defaults the optional fields", async () => {
+    let seen: Record<string, unknown> = {};
+    await runAgent(
+      async (s) => {
+        seen = { ...s };
+        return "ok";
+      },
+      { channel: new FakeChannel(), config: { ...config, telemetry: { otlpEndpoint: "http://c:4318" } } },
+    );
+    expect(seen).toMatchObject({ readOnly: false, params: {}, tools: [], skills: [], telemetry: { captureContent: false } });
+    for (const key of ["outcome", "identityMode", "model", "systemPrompt", "outputSchema", "maxIterations"]) {
+      expect(seen, key).not.toHaveProperty(key);
+    }
+  });
+
+  it("ignores a config that arrives after the run started", async () => {
+    const ch = new FakeChannel({ start: { config: { params: { v: "1" } } } });
+    const done = runAgent(
+      async (s) => {
+        ch.send({ type: "config", config: { version: 2, params: { v: "2" } } });
+        await new Promise((r) => setTimeout(r, 0));
+        return s.params.v ?? "";
+      },
+      { channel: ch, config },
+    );
+    await done;
+    expect(ch.up.at(-1)).toMatchObject({ type: "reply", message: "1" });
+  });
+
+  it("exits quietly without calling the handler when cancelled before the start", async () => {
+    const ch = new FakeChannel({ start: false });
+    let called = false;
+    const done = runAgent(
+      async () => {
+        called = true;
+        return "ok";
+      },
+      { channel: ch, config },
+    );
+    ch.send({ type: "config", config: { version: 2 } });
+    ch.send({ type: "cancel", reason: "gone" });
+    await done;
+    expect(called).toBe(false);
+    expect(ch.types()).toEqual(["ready"]);
+    expect(ch.closed).toBe(true);
+  });
+});
+
 describe("runAgent", () => {
   it("announces ready then publishes a final reply from a string return", async () => {
     const ch = new FakeChannel();
@@ -67,7 +206,7 @@ describe("runAgent", () => {
       seen.push({ readOnly: s.readOnly, params: s.params });
       return "ok";
     };
-    await runAgent(handler, { channel: new FakeChannel(), config: { ...config, readOnly: true, params: { repo: "acme/widgets" } } });
+    await runAgent(handler, { channel: new FakeChannel({ start: { config: { readOnly: true, params: { repo: "acme/widgets" } } } }), config });
     await runAgent(handler, { channel: new FakeChannel(), config });
     expect(seen).toEqual([
       { readOnly: true, params: { repo: "acme/widgets" } },

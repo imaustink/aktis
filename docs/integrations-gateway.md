@@ -360,7 +360,7 @@ hardcoded in the gateway any more.
   `skillRef`, an `agentRef`, or a one-off `toolRef` — the FAAS/direct-invoke
   path of §4, now built. **No match is a clean no-op** (`200 ignored`), never a
   RAG fallback over free text. `target.readOnly: true` is the deterministic
-  write gate, carried onto every `AgentRun`/`ToolRun` (`AGENT_READ_ONLY`), not a
+  write gate, carried onto every `AgentRun`/`ToolRun` (`config.readOnly` / `TOOL_READ_ONLY`), not a
   prompt sentinel.
 - **Replies are declarative.** The orchestrator returns the trigger's rendered
   `reply`, and the gateway runs it: `reply.github` posts an `ack` comment

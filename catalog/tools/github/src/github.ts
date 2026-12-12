@@ -33,7 +33,7 @@ export class GhExecError extends Error {
  * exclusivity is enforced there, in one place, rather than by inverting the
  * precedence here. If App-as-fallback-for-an-unlinked-caller is ever wanted,
  * it needs an explicit signal the way the SWE agents use
- * `AGENT_IDENTITY_MODE` (docs/adr/0049; see their `identityModeOf`), not an implicit
+ * their run config's `identityMode` (docs/adr/0049; see their `identityModeOf`), not an implicit
  * ordering that can't tell a per-user token from a static PAT.
  */
 export async function resolveToolToken(cfg: AppConfig, now?: number): Promise<string> {

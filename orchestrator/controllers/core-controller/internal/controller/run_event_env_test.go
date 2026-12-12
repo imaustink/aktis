@@ -30,9 +30,10 @@ import (
 	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
 )
 
-// The event-trigger fields of a run reach its container as env
-// (docs/event-triggers.md §6), through the real reconcilers rather than the
-// helpers alone, so a run controller that stops passing them fails here.
+// A ToolRun's event-trigger fields reach its container as env
+// (docs/event-triggers.md §6); an AgentRun's stay out of it, since its agent
+// gets them in the run's `config` (docs/adr/0065 §3). Through the real
+// reconcilers rather than the helpers alone.
 var _ = Describe("Run event env", func() {
 	ctx := context.Background()
 
@@ -77,81 +78,32 @@ var _ = Describe("Run event env", func() {
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, agent) })
 		})
 
-		launch := func(name string, readOnly bool, params map[string]string) map[string]string {
-			run := &toolv1alpha1.AgentRun{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-				Spec: toolv1alpha1.AgentRunSpec{
-					AgentRef: agentName,
-					Goal:     "review the pull request",
-					Callback: callback,
-					ReadOnly: readOnly,
-					Params:   params,
-				},
-			}
+		reconcileRun := func(run *toolv1alpha1.AgentRun) map[string]string {
 			Expect(k8sClient.Create(ctx, run)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, run) })
 
 			r := &AgentRunReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: "default"}})
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: run.Name, Namespace: "default"}})
 			Expect(err).NotTo(HaveOccurred())
 			// An AgentRun's Job is named after the run itself.
-			return envOf(jobFor(name))
+			return envOf(jobFor(run.Name))
 		}
 
-		It("carries readOnly and params as AGENT_READ_ONLY and a compact AGENT_PARAMS object", func() {
-			env := launch("agentrun-event-env", true, map[string]string{"repo": "o/r", "number": "7"})
-			Expect(env).To(HaveKeyWithValue("AGENT_READ_ONLY", "true"))
-			Expect(env).To(HaveKeyWithValue("AGENT_PARAMS", `{"number":"7","repo":"o/r"}`))
-		})
-
-		It("carries spec.outcome as AGENT_OUTCOME (docs/adr/0055)", func() {
-			run := &toolv1alpha1.AgentRun{
-				ObjectMeta: metav1.ObjectMeta{Name: "agentrun-outcome", Namespace: "default"},
+		// docs/adr/0065 §3: the pod's env is bootstrap only. The run's
+		// settings reach the agent in its workflow's `config`, and the goal as
+		// the first `prompt`; they stay on the AgentRun as a record.
+		It("keeps the run's settings out of the env", func() {
+			env := reconcileRun(&toolv1alpha1.AgentRun{
+				ObjectMeta: metav1.ObjectMeta{Name: "agentrun-event-env", Namespace: "default"},
 				Spec: toolv1alpha1.AgentRunSpec{
-					AgentRef: agentName,
-					Goal:     "coordinate the issue",
-					Callback: callback,
-					ReadOnly: true,
-					Outcome:  toolv1alpha1.RunOutcomeCoordination,
-				},
-			}
-			Expect(k8sClient.Create(ctx, run)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, run) })
-
-			r := &AgentRunReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: run.Name, Namespace: "default"}})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(envOf(jobFor(run.Name))).To(HaveKeyWithValue("AGENT_OUTCOME", "coordination"))
-		})
-
-		It("admits spec.outcome plan and carries it as AGENT_OUTCOME", func() {
-			run := &toolv1alpha1.AgentRun{
-				ObjectMeta: metav1.ObjectMeta{Name: "agentrun-outcome-plan", Namespace: "default"},
-				Spec: toolv1alpha1.AgentRunSpec{
-					AgentRef: agentName,
-					Goal:     "plan the issue",
-					Callback: callback,
-					ReadOnly: true,
-					Outcome:  toolv1alpha1.RunOutcomePlan,
-				},
-			}
-			Expect(k8sClient.Create(ctx, run)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, run) })
-
-			r := &AgentRunReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: run.Name, Namespace: "default"}})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(envOf(jobFor(run.Name))).To(HaveKeyWithValue("AGENT_OUTCOME", "plan"))
-		})
-
-		It("carries spec.identityMode as AGENT_IDENTITY_MODE (docs/adr/0049)", func() {
-			run := &toolv1alpha1.AgentRun{
-				ObjectMeta: metav1.ObjectMeta{Name: "agentrun-identity-mode", Namespace: "default"},
-				Spec: toolv1alpha1.AgentRunSpec{
-					AgentRef:     agentName,
-					Goal:         "review the pull request",
-					Callback:     callback,
-					IdentityMode: toolv1alpha1.IdentityModeHybrid,
+					AgentRef:       agentName,
+					Goal:           "review the pull request",
+					Callback:       callback,
+					ReadOnly:       true,
+					Params:         map[string]string{"repo": "o/r", "number": "7"},
+					Outcome:        toolv1alpha1.RunOutcomeCoordination,
+					IdentityMode:   toolv1alpha1.IdentityModeHybrid,
+					ContentCapture: "content",
 					Launch: &toolv1alpha1.AgentRunLaunch{
 						EntryPoint: "chat",
 						LaunchedBy: "openwebui:abc",
@@ -160,30 +112,31 @@ var _ = Describe("Run event env", func() {
 						},
 					},
 				},
+			})
+			for _, name := range []string{
+				"AGENT_GOAL", "AGENT_RUN_ID", "AGENT_READ_ONLY", "AGENT_PARAMS", "AGENT_OUTCOME",
+				"AGENT_IDENTITY_MODE", "AGENT_TRACE_CONTENT", "AKTIS_SKILLS_DIR",
+				"RECIPE_TRANSPORT", "RECIPE_CALLBACK_URL", "RECIPE_CALLBACK_SECRET",
+			} {
+				Expect(env).NotTo(HaveKey(name))
 			}
-			Expect(k8sClient.Create(ctx, run)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, run) })
-
-			r := &AgentRunReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: run.Name, Namespace: "default"}})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(envOf(jobFor(run.Name))).To(HaveKeyWithValue("AGENT_IDENTITY_MODE", "hybrid"))
-			Expect(envOf(jobFor(run.Name))).NotTo(HaveKey("AGENT_TRACE_CONTENT"), "metadata unless the engine decided content")
+			Expect(env).To(HaveKeyWithValue("AKTIS_CALLBACK_URL", callback.URL))
+			Expect(env).To(HaveKey("AKTIS_CALLBACK_SECRET"))
+			Expect(env).To(HaveKeyWithValue("AKTIS_RUN_ID", "agentrun-event-env"))
+			Expect(env).NotTo(HaveKey("OTEL_EXPORTER_OTLP_ENDPOINT"), "no telemetry unless the engine set it")
 		})
 
-		It("carries spec.contentCapture=content as AGENT_TRACE_CONTENT (docs/adr/0050 §5)", func() {
-			run := &toolv1alpha1.AgentRun{
-				ObjectMeta: metav1.ObjectMeta{Name: "agentrun-content-capture", Namespace: "default"},
+		It("admits spec.outcome plan (docs/adr/0055)", func() {
+			reconcileRun(&toolv1alpha1.AgentRun{
+				ObjectMeta: metav1.ObjectMeta{Name: "agentrun-outcome-plan", Namespace: "default"},
 				Spec: toolv1alpha1.AgentRunSpec{
-					AgentRef: agentName, Goal: "g", Callback: callback, ContentCapture: "content",
+					AgentRef: agentName,
+					Goal:     "plan the issue",
+					Callback: callback,
+					ReadOnly: true,
+					Outcome:  toolv1alpha1.RunOutcomePlan,
 				},
-			}
-			Expect(k8sClient.Create(ctx, run)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, run) })
-			r := &AgentRunReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: run.Name, Namespace: "default"}})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(envOf(jobFor(run.Name))).To(HaveKeyWithValue("AGENT_TRACE_CONTENT", "true"))
+			})
 		})
 
 		It("exports the run's telemetry into the launching turn's trace (docs/adr/0050 §3c)", func() {
@@ -227,17 +180,6 @@ var _ = Describe("Run event env", func() {
 			err := k8sClient.Update(ctx, run)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("launch is immutable"))
-		})
-
-		It("sets neither when the run has no readOnly or params", func() {
-			env := launch("agentrun-no-event-env", false, nil)
-			Expect(env).NotTo(HaveKey("AGENT_READ_ONLY"))
-			Expect(env).NotTo(HaveKey("AGENT_PARAMS"))
-			Expect(env).NotTo(HaveKey("AGENT_IDENTITY_MODE"))
-			Expect(env).NotTo(HaveKey("AGENT_OUTCOME"))
-			Expect(env).NotTo(HaveKey("OTEL_EXPORTER_OTLP_ENDPOINT"), "no telemetry unless the engine set it")
-			// The run still launched normally.
-			Expect(env).To(HaveKeyWithValue("AGENT_GOAL", "review the pull request"))
 		})
 	})
 

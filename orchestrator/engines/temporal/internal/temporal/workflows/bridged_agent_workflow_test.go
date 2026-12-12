@@ -79,7 +79,7 @@ func runBridgedTurnWithOutcome(t *testing.T, forced bool, outcome string) workfl
 	}
 	var result workflows.TurnResult
 	le.sendTurnInput(t, "turn-1", in, &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	reply := agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Final: true, Message: "Reviewed.", Result: []byte(`"tok"`)}
 	if outcome != "" {
 		reply.Outcome = []byte(outcome)
@@ -137,7 +137,7 @@ func TestBridgedAgentRunsToAFinalReply(t *testing.T) {
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "add retry logic to the fetcher", &result, time.Millisecond)
 
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpProgress, Stage: "clone", Message: "cloning the repo"}, 2*time.Second)
 	le.deliverUp(agentrun.UpMessage{
 		Seq: 3, Type: agentrun.UpReply, Final: true, Message: "Opened PR #42 with exponential backoff.",
@@ -187,7 +187,7 @@ func TestBridgedAgentLaunchCarriesOwnedSecrets(t *testing.T) {
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "add retry logic to the fetcher", &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Final: true, Message: "done"}, 2*time.Second)
 
 	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
@@ -211,7 +211,7 @@ func TestBridgedAgentQuestionSpansTurns(t *testing.T) {
 	var first, second workflows.TurnResult
 	le.sendTurn(t, "turn-1", "fix the flaky test", &first, time.Millisecond)
 
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{
 		Seq: 2, Type: agentrun.UpReply, Final: false, Message: "Should I skip it or fix the race?",
 	}, 2*time.Second)
@@ -233,12 +233,14 @@ func TestBridgedAgentQuestionSpansTurns(t *testing.T) {
 
 	// One AgentRun for the whole episode — the answer went down as a prompt
 	// rather than starting a second run.
+	// The outbox starts with the config and the goal (docs/adr/0065 §3).
 	require.Len(t, le.agentRunLaunches, 1)
-	require.Len(t, le.agentOutbox, 1)
-	require.Equal(t, agentrun.DownPrompt, le.agentOutbox[0].Type)
-	require.Equal(t, "fix the race", le.agentOutbox[0].Message)
-	require.Equal(t, 1, le.agentOutbox[0].Seq)
-	require.Equal(t, le.agentRunLaunches[0].RunID, le.agentOutbox[0].AgentRunID)
+	require.Len(t, le.agentOutbox, 3)
+	answer := le.agentOutbox[2]
+	require.Equal(t, agentrun.DownPrompt, answer.Type)
+	require.Equal(t, "fix the race", answer.Message)
+	require.Equal(t, 3, answer.Seq)
+	require.Equal(t, le.agentRunLaunches[0].RunID, answer.AgentRunID)
 	require.Empty(t, le.agentDownMessages, "no NATS activity")
 }
 
@@ -260,7 +262,7 @@ func TestConcurrentReattachDoesNotLoseTheReplyToAStaleListener(t *testing.T) {
 
 	var first, second workflows.TurnResult
 	le.sendTurn(t, "turn-1", "start the task", &first, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	// Nothing else is ever delivered for turn 1's OWN handleAgentUp call —
 	// it stays parked, exactly as if its caller (an old orchestrator pod)
 	// were gone and nobody were reading its result anymore.
@@ -306,7 +308,7 @@ func TestBridgedAgentToolCall(t *testing.T) {
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "why is the deploy stuck?", &result, time.Millisecond)
 
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{
 		Seq: 2, Type: agentrun.UpToolCall, CallID: "call_1",
 		Tool: "kubectl-readonly", Input: "get pods -n prod",
@@ -349,7 +351,7 @@ func TestBridgedAgentToolCallRefusesAnUndeclaredTool(t *testing.T) {
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "do the thing", &result, time.Millisecond)
 
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{
 		Seq: 2, Type: agentrun.UpToolCall, CallID: "call_1",
 		Tool: "kubectl-readonly", Input: "delete everything",
@@ -389,7 +391,7 @@ func TestBridgedAgentSurfacesRemoteControlUrl(t *testing.T) {
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "add retry logic to the fetcher", &result, time.Millisecond)
 
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{
 		Seq: 2, Type: agentrun.UpProgress, Stage: "remote-control-url",
 		Message: "https://claude.ai/code/session_01YB",
@@ -417,7 +419,7 @@ func TestBridgedAgentCarriesRemoteControlUrlAcrossTurns(t *testing.T) {
 	var first, second workflows.TurnResult
 	le.sendTurn(t, "turn-1", "fix the flaky test", &first, time.Millisecond)
 
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{
 		Seq: 2, Type: agentrun.UpProgress, Stage: "remote-control-url",
 		Message: "https://claude.ai/code/session_01YB",
@@ -489,7 +491,7 @@ func TestBridgedAgentReadyWaitExcludesPodStartup(t *testing.T) {
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, 14*time.Minute)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, 14*time.Minute)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Final: true, Message: "Done."}, 14*time.Minute+time.Second)
 
 	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
@@ -555,7 +557,7 @@ func TestBridgedAgentIdleTimeoutIsConfigurableAndReportsMilliseconds(t *testing.
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	// Ready, then nothing — silence past the configured window, never a
 	// terminal reply.
 
@@ -584,7 +586,7 @@ func TestBridgedAgentReattachesWhenQuiet(t *testing.T) {
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	// Lost to the rollout: nothing for over two minutes, then the agent is
 	// heard again and finishes.
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Message: "pushed the fix", Final: true}, 150*time.Second)
@@ -608,7 +610,7 @@ func TestBridgedAgentThatHeartbeatsIsNotReattached(t *testing.T) {
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	for i := 1; i <= 10; i++ {
 		le.deliverUp(agentrun.UpMessage{Seq: 1 + i, Type: agentrun.UpProgress, Message: "still working"}, time.Duration(i)*20*time.Second)
 	}
@@ -632,7 +634,7 @@ func TestBridgedAgentStillTimesOutAfterReattaching(t *testing.T) {
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 
 	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
 	require.True(t, le.env.IsWorkflowCompleted())
@@ -651,7 +653,7 @@ func TestBridgedAgentReattachBackoffResetsWhenHeard(t *testing.T) {
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpProgress, Message: "back"}, 200*time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Message: "done", Final: true}, 300*time.Second)
 
@@ -677,7 +679,7 @@ func TestBridgedAgentReattachBacksOffUnderALongIdleTimeout(t *testing.T) {
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 
 	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
 	require.True(t, le.env.IsWorkflowCompleted())
@@ -739,7 +741,7 @@ func TestForcedBridgedAgentFailureFailsTheTurn(t *testing.T) {
 	}
 	var failure error
 	le.sendTurnExpectingFailure(t, "turn-1", in, &failure, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpFailed, Code: "boom", Message: "it broke"}, 2*time.Second)
 
 	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
@@ -766,7 +768,7 @@ func TestForcedBridgedAgentFailureBeforeTheChangeIsAReply(t *testing.T) {
 	}
 	var result workflows.TurnResult
 	le.sendTurnInput(t, "turn-1", in, &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpFailed, Code: "boom", Message: "it broke"}, 2*time.Second)
 
 	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
@@ -785,7 +787,7 @@ func TestBridgedAgentOverHTTPNeverReattaches(t *testing.T) {
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "do some work", &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Message: "pushed the fix", Final: true}, 150*time.Second)
 
 	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
@@ -808,7 +810,7 @@ func TestBridgedAgentActsOnARepeatedMessageOnce(t *testing.T) {
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "why is the deploy stuck?", &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	call := agentrun.UpMessage{Seq: 2, Type: agentrun.UpToolCall, CallID: "call_1", Tool: "kubectl-readonly", Input: "get pods"}
 	le.deliverUp(call, 2*time.Second)
 	le.deliverUp(call, 2500*time.Millisecond)
@@ -821,7 +823,8 @@ func TestBridgedAgentActsOnARepeatedMessageOnce(t *testing.T) {
 	require.NoError(t, le.env.GetWorkflowError())
 	require.Equal(t, "Fine.", result.Reply)
 	require.Len(t, le.launches, 1, "the tool ran once")
-	require.Len(t, le.agentOutbox, 1, "one tool_result")
+	require.Len(t, le.agentOutbox, 3, "config, goal, one tool_result")
+	require.Equal(t, agentrun.DownToolResult, le.agentOutbox[2].Type)
 }
 
 // The outbox numbers its messages from 1 and keeps them all, so a poll that
@@ -834,7 +837,7 @@ func TestBridgedAgentOutboxIsOrderedAndComplete(t *testing.T) {
 
 	var first, second, third workflows.TurnResult
 	le.sendTurn(t, "turn-1", "start", &first, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Message: "Which repo?"}, 2*time.Second)
 	le.sendTurn(t, "turn-2", "acme/widgets", &second, 3*time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Message: "Which branch?"}, 4*time.Second)
@@ -846,10 +849,128 @@ func TestBridgedAgentOutboxIsOrderedAndComplete(t *testing.T) {
 	require.True(t, le.env.IsWorkflowCompleted())
 	require.NoError(t, le.env.GetWorkflowError())
 	require.Equal(t, "Done.", third.Reply)
+	require.Len(t, le.agentOutbox, 4)
+	var seqs []int
+	for _, m := range le.agentOutbox {
+		seqs = append(seqs, m.Seq)
+	}
+	require.Equal(t, []int{1, 2, 3, 4}, seqs)
+	require.Equal(t, agentrun.DownConfig, le.agentOutbox[0].Type)
+	require.Equal(t, "start", le.agentOutbox[1].Message)
+	require.Equal(t, "acme/widgets", le.agentOutbox[2].Message)
+	require.Equal(t, "main", le.agentOutbox[3].Message)
+}
+
+// docs/adr/0065 §3: on the first ready the run gets its config, built from
+// the Agent and the run, and then the goal as the first prompt. A second
+// ready sends neither again.
+func TestBridgedAgentSendsConfigThenGoalOnReady(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	agent.AgentPrompt = "You fix flaky tests."
+	agent.Model = "claude-sonnet-4-5"
+	agent.MaxIterations = 30
+	agent.FileSkills = []string{"triage"}
+	agent.ToolRefs = []string{"kubectl-readonly"}
+	agent.ApprovalDefault = "always"
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+	le.agentTools = []catalog.ToolDescriptor{kubectlTool()}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "fix the flaky test", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, 1500*time.Millisecond)
+	le.readOutbox(t, 2*time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Final: true, Message: "Fixed."}, 3*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Equal(t, "Fixed.", result.Reply)
+
 	require.Len(t, le.agentOutbox, 2)
-	require.Equal(t, []int{1, 2}, []int{le.agentOutbox[0].Seq, le.agentOutbox[1].Seq})
+	require.Equal(t, agentrun.DownConfig, le.agentOutbox[0].Type)
+	cfg := le.agentOutbox[0].Config
+	require.NotNil(t, cfg)
+	require.Equal(t, uint32(agentrun.ContractVersion), cfg.Version)
+	require.Equal(t, "You fix flaky tests.", cfg.SystemPrompt)
+	require.Equal(t, &agentrun.ModelConfig{Model: "claude-sonnet-4-5"}, cfg.Model)
+	require.Equal(t, uint32(30), cfg.MaxIterations)
+	require.Equal(t, []agentrun.SkillConfig{{Name: "triage", Path: "/etc/aktis/skills/triage"}}, cfg.Skills)
+	require.Len(t, cfg.Tools, 1)
+	require.Equal(t, "kubectl-readonly", cfg.Tools[0].Name)
+	require.True(t, cfg.Tools[0].RequireApproval, "the agent's approvalDefault applies to a tool without its own")
+	require.False(t, cfg.CaptureContent)
+
+	require.Equal(t, agentrun.DownPrompt, le.agentOutbox[1].Type)
+	require.Equal(t, "fix the flaky test", le.agentOutbox[1].Message)
+}
+
+// docs/adr/0065 §3: a runtime that declares no contract version (or an old
+// one) fails the run instead of waiting for a goal it would expect in env.
+func TestBridgedAgentRefusesAnOldRuntime(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "fix the flaky test", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Contains(t, result.Reply, "runtime contract version 0")
+	require.Len(t, le.agentRunStops, 1, "the run is stopped")
+}
+
+// A config the contract refuses fails the run with config_error and stops
+// its AgentRun: the agent would otherwise wait for a config that never comes,
+// until the Job deadline.
+func TestBridgedAgentConfigErrorStopsTheRun(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	agent.FileSkills = []string{""} // a skill with no name violates the contract
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "fix the flaky test", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Contains(t, result.Reply, "config_error")
+	require.Empty(t, le.agentOutbox, "neither the config nor the goal went down")
+	require.Len(t, le.agentRunStops, 1, "the run is stopped")
+}
+
+// A run started before docs/adr/0065 replays without the config: its goal
+// was in the pod's env, and nothing followed ready.
+func TestBridgedAgentStartedBeforeContractV2SendsNoConfig(t *testing.T) {
+	le := newLoopEnv(t)
+	le.env.OnGetVersion("agent-runtime-contract-v2", workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
+	agent := bridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var first, second workflows.TurnResult
+	le.sendTurn(t, "turn-1", "start", &first, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Message: "Which repo?"}, 2*time.Second)
+	le.sendTurn(t, "turn-2", "acme/widgets", &second, 3*time.Second)
+	le.readOutbox(t, 4*time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Final: true, Message: "Done."}, 5*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Equal(t, "Done.", second.Reply)
+	require.Len(t, le.agentOutbox, 1)
 	require.Equal(t, "acme/widgets", le.agentOutbox[0].Message)
-	require.Equal(t, "main", le.agentOutbox[1].Message)
 }
 
 // docs/adr/0050 §3b: once the run is over its trace record goes to the
@@ -863,7 +984,7 @@ func TestBridgedAgentRecordsItsTraceWhenTheRunEnds(t *testing.T) {
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "do it", &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpProgress, Stage: "clone", Message: "cloning"}, 2*time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Final: true, Message: "done"}, 3*time.Second)
 
@@ -889,7 +1010,7 @@ func TestBridgedAgentWithoutATraceRecordsNothing(t *testing.T) {
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "do it", &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Final: true, Message: "done"}, 2*time.Second)
 
 	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
@@ -908,7 +1029,7 @@ func TestBridgedAgentStartedBeforeTheChangeKeepsTheNATSPath(t *testing.T) {
 
 	var first, second workflows.TurnResult
 	le.sendTurn(t, "turn-1", "fix the flaky test", &first, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Message: "Skip or fix?"}, 2*time.Second)
 	le.sendTurn(t, "turn-2", "fix", &second, 4*time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Final: true, Message: "Fixed."}, 6*time.Second)

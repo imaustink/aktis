@@ -13,7 +13,7 @@ import type { JsonObject, Message } from "@bufbuild/protobuf";
  * Describes the file aktis/protocol/v1/agent_protocol.proto.
  */
 export const file_aktis_protocol_v1_agent_protocol: GenFile = /*@__PURE__*/
-  fileDesc("CiZha3Rpcy9wcm90b2NvbC92MS9hZ2VudF9wcm90b2NvbC5wcm90bxIRYWt0aXMucHJvdG9jb2wudjEimRAKDkFnZW50VXBNZXNzYWdlEi8KDGFnZW50X3J1bl9pZBgBIAEoCUIGukgDyAEBSABSDGFnZW50X3J1bl9pZIgBARIYCgNzZXEYAiABKA1CBrpIA8gBAUgBiAEBEhcKAnRzGAMgASgJQga6SAPIAQFIAogBARKPAQoEdHlwZRgEIAEoCUJ8ukh5yAEBcnRSBXJlYWR5Ughwcm9ncmVzc1IHd2FybmluZ1IFcmVwbHlSBmZhaWxlZFIOb3BlbmNvZGVfZXZlbnRSEW9wZW5jb2RlX3Jlc3BvbnNlUgxzZXNzaW9uX2lkbGVSDXNlc3Npb25fZW5kZWRSCXRvb2xfY2FsbEgDiAEBEhIKBXN0YWdlGAUgASgJSASIAQESFAoHbWVzc2FnZRgGIAEoCUgFiAEBEikKA3BjdBgHIAEoAUIXukgUEhIZAAAAAAAAWUApAAAAAAAAAABIBogBARISCgVmaW5hbBgIIAEoCEgHiAEBEiYKBnJlc3VsdBgJIAEoCzIWLmdvb2dsZS5wcm90b2J1Zi5WYWx1ZRIRCgRjb2RlGAogASgJSAiIAQESJQoFZXZlbnQYCyABKAsyFi5nb29nbGUucHJvdG9idWYuVmFsdWUSFwoKcmVxdWVzdF9pZBgMIAEoCUgJiAEBEhMKBnN0YXR1cxgNIAEoBUgKiAEBEiQKBGJvZHkYDiABKAsyFi5nb29nbGUucHJvdG9idWYuVmFsdWUSFwoKbGl2ZV91bnRpbBgPIAEoCUgLiAEBEhMKBnJlYXNvbhgQIAEoCUgMiAEBEhQKB2NhbGxfaWQYESABKAlIDYgBARIRCgR0b29sGBIgASgJSA6IAQESEgoFaW5wdXQYEyABKAlID4gBARIoCgdvdXRjb21lGBQgASgLMhcuZ29vZ2xlLnByb3RvYnVmLlN0cnVjdDqvCbpIqwkadwoiYWdlbnRfdXAucHJvZ3Jlc3NfcmVxdWlyZXNfbWVzc2FnZRIjYSBwcm9ncmVzcyBtZXNzYWdlIHJlcXVpcmVzIG1lc3NhZ2UaLHRoaXMudHlwZSAhPSAncHJvZ3Jlc3MnIHx8IGhhcyh0aGlzLm1lc3NhZ2UpGnQKIWFnZW50X3VwLndhcm5pbmdfcmVxdWlyZXNfbWVzc2FnZRIiYSB3YXJuaW5nIG1lc3NhZ2UgcmVxdWlyZXMgbWVzc2FnZRordGhpcy50eXBlICE9ICd3YXJuaW5nJyB8fCBoYXModGhpcy5tZXNzYWdlKRqPAQopYWdlbnRfdXAucmVwbHlfcmVxdWlyZXNfbWVzc2FnZV9hbmRfZmluYWwSImEgcmVwbHkgcmVxdWlyZXMgbWVzc2FnZSBhbmQgZmluYWwaPnRoaXMudHlwZSAhPSAncmVwbHknIHx8IChoYXModGhpcy5tZXNzYWdlKSAmJiBoYXModGhpcy5maW5hbCkpGpcBCilhZ2VudF91cC5mYWlsZWRfcmVxdWlyZXNfY29kZV9hbmRfbWVzc2FnZRIqYSBmYWlsZWQgbWVzc2FnZSByZXF1aXJlcyBjb2RlIGFuZCBtZXNzYWdlGj50aGlzLnR5cGUgIT0gJ2ZhaWxlZCcgfHwgKGhhcyh0aGlzLmNvZGUpICYmIGhhcyh0aGlzLm1lc3NhZ2UpKRq/AQo5YWdlbnRfdXAub3BlbmNvZGVfcmVzcG9uc2VfcmVxdWlyZXNfcmVxdWVzdF9pZF9hbmRfc3RhdHVzEjJhbiBvcGVuY29kZV9yZXNwb25zZSByZXF1aXJlcyByZXF1ZXN0SWQgYW5kIHN0YXR1cxpOdGhpcy50eXBlICE9ICdvcGVuY29kZV9yZXNwb25zZScgfHwgKGhhcyh0aGlzLnJlcXVlc3RfaWQpICYmIGhhcyh0aGlzLnN0YXR1cykpGosBCilhZ2VudF91cC5zZXNzaW9uX2lkbGVfcmVxdWlyZXNfbGl2ZV91bnRpbBIpYSBzZXNzaW9uX2lkbGUgbWVzc2FnZSByZXF1aXJlcyBsaXZlVW50aWwaM3RoaXMudHlwZSAhPSAnc2Vzc2lvbl9pZGxlJyB8fCBoYXModGhpcy5saXZlX3VudGlsKRqDAQomYWdlbnRfdXAuc2Vzc2lvbl9lbmRlZF9yZXF1aXJlc19yZWFzb24SJ2Egc2Vzc2lvbl9lbmRlZCBtZXNzYWdlIHJlcXVpcmVzIHJlYXNvbhowdGhpcy50eXBlICE9ICdzZXNzaW9uX2VuZGVkJyB8fCBoYXModGhpcy5yZWFzb24pGrcBCjJhZ2VudF91cC50b29sX2NhbGxfcmVxdWlyZXNfY2FsbF9pZF90b29sX2FuZF9pbnB1dBIrYSB0b29sX2NhbGwgcmVxdWlyZXMgY2FsbElkLCB0b29sIGFuZCBpbnB1dBpUdGhpcy50eXBlICE9ICd0b29sX2NhbGwnIHx8IChoYXModGhpcy5jYWxsX2lkKSAmJiBoYXModGhpcy50b29sKSAmJiBoYXModGhpcy5pbnB1dCkpQg8KDV9hZ2VudF9ydW5faWRCBgoEX3NlcUIFCgNfdHNCBwoFX3R5cGVCCAoGX3N0YWdlQgoKCF9tZXNzYWdlQgYKBF9wY3RCCAoGX2ZpbmFsQgcKBV9jb2RlQg0KC19yZXF1ZXN0X2lkQgkKB19zdGF0dXNCDQoLX2xpdmVfdW50aWxCCQoHX3JlYXNvbkIKCghfY2FsbF9pZEIHCgVfdG9vbEIICgZfaW5wdXQi9QoKEEFnZW50RG93bk1lc3NhZ2USLwoMYWdlbnRfcnVuX2lkGAEgASgJQga6SAPIAQFIAFIMYWdlbnRfcnVuX2lkiAEBEhgKA3NlcRgCIAEoDUIGukgDyAEBSAGIAQESFwoCdHMYAyABKAlCBrpIA8gBAUgCiAEBEl0KBHR5cGUYBCABKAlCSrpIR8gBAXJCUgZwcm9tcHRSBmNhbmNlbFIGc2lnbmFsUhBvcGVuY29kZV9yZXF1ZXN0UglyZXBseV9hY2tSC3Rvb2xfcmVzdWx0SAOIAQESFAoHbWVzc2FnZRgFIAEoCUgEiAEBEhMKBnJlYXNvbhgGIAEoCUgFiAEBEhEKBG5hbWUYByABKAlIBogBARIkCgRkYXRhGAggASgLMhYuZ29vZ2xlLnByb3RvYnVmLlZhbHVlEhcKCnJlcXVlc3RfaWQYCSABKAlIB4gBARITCgZtZXRob2QYCiABKAlICIgBARIRCgRwYXRoGAsgASgJSAmIAQESJAoEYm9keRgMIAEoCzIWLmdvb2dsZS5wcm90b2J1Zi5WYWx1ZRIUCgdhY2tfc2VxGA0gASgNSAqIAQESFAoHY2FsbF9pZBgOIAEoCUgLiAEBEg8KAm9rGA8gASgISAyIAQESJgoGcmVzdWx0GBAgASgLMhYuZ29vZ2xlLnByb3RvYnVmLlZhbHVlEhIKBWVycm9yGBEgASgJSA2IAQE6xAW6SMAFGmsKImFnZW50X2Rvd24ucHJvbXB0X3JlcXVpcmVzX21lc3NhZ2USGWEgcHJvbXB0IHJlcXVpcmVzIG1lc3NhZ2UaKnRoaXMudHlwZSAhPSAncHJvbXB0JyB8fCBoYXModGhpcy5tZXNzYWdlKRpiCh9hZ2VudF9kb3duLnNpZ25hbF9yZXF1aXJlc19uYW1lEhZhIHNpZ25hbCByZXF1aXJlcyBuYW1lGid0aGlzLnR5cGUgIT0gJ3NpZ25hbCcgfHwgaGFzKHRoaXMubmFtZSka2wEKP2FnZW50X2Rvd24ub3BlbmNvZGVfcmVxdWVzdF9yZXF1aXJlc19yZXF1ZXN0X2lkX21ldGhvZF9hbmRfcGF0aBI3YW4gb3BlbmNvZGVfcmVxdWVzdCByZXF1aXJlcyByZXF1ZXN0SWQsIG1ldGhvZCBhbmQgcGF0aBpfdGhpcy50eXBlICE9ICdvcGVuY29kZV9yZXF1ZXN0JyB8fCAoaGFzKHRoaXMucmVxdWVzdF9pZCkgJiYgaGFzKHRoaXMubWV0aG9kKSAmJiBoYXModGhpcy5wYXRoKSkacwolYWdlbnRfZG93bi5yZXBseV9hY2tfcmVxdWlyZXNfYWNrX3NlcRIbYSByZXBseV9hY2sgcmVxdWlyZXMgYWNrU2VxGi10aGlzLnR5cGUgIT0gJ3JlcGx5X2FjaycgfHwgaGFzKHRoaXMuYWNrX3NlcSkamQEKLmFnZW50X2Rvd24udG9vbF9yZXN1bHRfcmVxdWlyZXNfY2FsbF9pZF9hbmRfb2sSJGEgdG9vbF9yZXN1bHQgcmVxdWlyZXMgY2FsbElkIGFuZCBvaxpBdGhpcy50eXBlICE9ICd0b29sX3Jlc3VsdCcgfHwgKGhhcyh0aGlzLmNhbGxfaWQpICYmIGhhcyh0aGlzLm9rKSlCDwoNX2FnZW50X3J1bl9pZEIGCgRfc2VxQgUKA190c0IHCgVfdHlwZUIKCghfbWVzc2FnZUIJCgdfcmVhc29uQgcKBV9uYW1lQg0KC19yZXF1ZXN0X2lkQgkKB19tZXRob2RCBwoFX3BhdGhCCgoIX2Fja19zZXFCCgoIX2NhbGxfaWRCBQoDX29rQggKBl9lcnJvckJPWk1naXRodWIuY29tL2ltYXVzdGluay9ha3Rpcy9mcmFtZXdvcmsvcHJvdG9jb2wvZ28vYWt0aXMvcHJvdG9jb2wvdjE7cHJvdG9jb2x2MWIGcHJvdG8z", [file_buf_validate_validate, file_google_protobuf_struct]);
+  fileDesc("CiZha3Rpcy9wcm90b2NvbC92MS9hZ2VudF9wcm90b2NvbC5wcm90bxIRYWt0aXMucHJvdG9jb2wudjEisgsKDkFnZW50VXBNZXNzYWdlEi8KDGFnZW50X3J1bl9pZBgBIAEoCUIGukgDyAEBSABSDGFnZW50X3J1bl9pZIgBARIYCgNzZXEYAiABKA1CBrpIA8gBAUgBiAEBEhcKAnRzGAMgASgJQga6SAPIAQFIAogBARJPCgR0eXBlGAQgASgJQjy6SDnIAQFyNFIFcmVhZHlSCHByb2dyZXNzUgd3YXJuaW5nUgVyZXBseVIGZmFpbGVkUgl0b29sX2NhbGxIA4gBARISCgVzdGFnZRgFIAEoCUgEiAEBEhQKB21lc3NhZ2UYBiABKAlIBYgBARIpCgNwY3QYByABKAFCF7pIFBISGQAAAAAAAFlAKQAAAAAAAAAASAaIAQESEgoFZmluYWwYCCABKAhIB4gBARImCgZyZXN1bHQYCSABKAsyFi5nb29nbGUucHJvdG9idWYuVmFsdWUSEQoEY29kZRgKIAEoCUgIiAEBEhQKB2NhbGxfaWQYESABKAlICYgBARIRCgR0b29sGBIgASgJSAqIAQESEgoFaW5wdXQYEyABKAlIC4gBARIoCgdvdXRjb21lGBQgASgLMhcuZ29vZ2xlLnByb3RvYnVmLlN0cnVjdBIdChBjb250cmFjdF92ZXJzaW9uGBUgASgNSAyIAQE62QW6SNUFGncKImFnZW50X3VwLnByb2dyZXNzX3JlcXVpcmVzX21lc3NhZ2USI2EgcHJvZ3Jlc3MgbWVzc2FnZSByZXF1aXJlcyBtZXNzYWdlGix0aGlzLnR5cGUgIT0gJ3Byb2dyZXNzJyB8fCBoYXModGhpcy5tZXNzYWdlKRp0CiFhZ2VudF91cC53YXJuaW5nX3JlcXVpcmVzX21lc3NhZ2USImEgd2FybmluZyBtZXNzYWdlIHJlcXVpcmVzIG1lc3NhZ2UaK3RoaXMudHlwZSAhPSAnd2FybmluZycgfHwgaGFzKHRoaXMubWVzc2FnZSkajwEKKWFnZW50X3VwLnJlcGx5X3JlcXVpcmVzX21lc3NhZ2VfYW5kX2ZpbmFsEiJhIHJlcGx5IHJlcXVpcmVzIG1lc3NhZ2UgYW5kIGZpbmFsGj50aGlzLnR5cGUgIT0gJ3JlcGx5JyB8fCAoaGFzKHRoaXMubWVzc2FnZSkgJiYgaGFzKHRoaXMuZmluYWwpKRqXAQopYWdlbnRfdXAuZmFpbGVkX3JlcXVpcmVzX2NvZGVfYW5kX21lc3NhZ2USKmEgZmFpbGVkIG1lc3NhZ2UgcmVxdWlyZXMgY29kZSBhbmQgbWVzc2FnZRo+dGhpcy50eXBlICE9ICdmYWlsZWQnIHx8IChoYXModGhpcy5jb2RlKSAmJiBoYXModGhpcy5tZXNzYWdlKSkatwEKMmFnZW50X3VwLnRvb2xfY2FsbF9yZXF1aXJlc19jYWxsX2lkX3Rvb2xfYW5kX2lucHV0EithIHRvb2xfY2FsbCByZXF1aXJlcyBjYWxsSWQsIHRvb2wgYW5kIGlucHV0GlR0aGlzLnR5cGUgIT0gJ3Rvb2xfY2FsbCcgfHwgKGhhcyh0aGlzLmNhbGxfaWQpICYmIGhhcyh0aGlzLnRvb2wpICYmIGhhcyh0aGlzLmlucHV0KSlCDwoNX2FnZW50X3J1bl9pZEIGCgRfc2VxQgUKA190c0IHCgVfdHlwZUIICgZfc3RhZ2VCCgoIX21lc3NhZ2VCBgoEX3BjdEIICgZfZmluYWxCBwoFX2NvZGVCCgoIX2NhbGxfaWRCBwoFX3Rvb2xCCAoGX2lucHV0QhMKEV9jb250cmFjdF92ZXJzaW9uSgQICxAMSgQIDBANSgQIDRAOSgQIDhAPSgQIDxAQSgQIEBARUgVldmVudFIKcmVxdWVzdF9pZFIGc3RhdHVzUgRib2R5UgpsaXZlX3VudGlsUgZyZWFzb24i4AkKEEFnZW50RG93bk1lc3NhZ2USLwoMYWdlbnRfcnVuX2lkGAEgASgJQga6SAPIAQFIAFIMYWdlbnRfcnVuX2lkiAEBEhgKA3NlcRgCIAEoDUIGukgDyAEBSAGIAQESFwoCdHMYAyABKAlCBrpIA8gBAUgCiAEBElMKBHR5cGUYBCABKAlCQLpIPcgBAXI4UgZwcm9tcHRSBmNhbmNlbFIGc2lnbmFsUglyZXBseV9hY2tSC3Rvb2xfcmVzdWx0UgZjb25maWdIA4gBARIUCgdtZXNzYWdlGAUgASgJSASIAQESEwoGcmVhc29uGAYgASgJSAWIAQESEQoEbmFtZRgHIAEoCUgGiAEBEiQKBGRhdGEYCCABKAsyFi5nb29nbGUucHJvdG9idWYuVmFsdWUSFAoHYWNrX3NlcRgNIAEoDUgHiAEBEhQKB2NhbGxfaWQYDiABKAlICIgBARIPCgJvaxgPIAEoCEgJiAEBEiYKBnJlc3VsdBgQIAEoCzIWLmdvb2dsZS5wcm90b2J1Zi5WYWx1ZRISCgVlcnJvchgRIAEoCUgKiAEBEjEKBmNvbmZpZxgSIAEoCzIhLmFrdGlzLnByb3RvY29sLnYxLkFnZW50UnVuQ29uZmlnOtgEukjUBBprCiJhZ2VudF9kb3duLnByb21wdF9yZXF1aXJlc19tZXNzYWdlEhlhIHByb21wdCByZXF1aXJlcyBtZXNzYWdlGip0aGlzLnR5cGUgIT0gJ3Byb21wdCcgfHwgaGFzKHRoaXMubWVzc2FnZSkaYgofYWdlbnRfZG93bi5zaWduYWxfcmVxdWlyZXNfbmFtZRIWYSBzaWduYWwgcmVxdWlyZXMgbmFtZRondGhpcy50eXBlICE9ICdzaWduYWwnIHx8IGhhcyh0aGlzLm5hbWUpGnMKJWFnZW50X2Rvd24ucmVwbHlfYWNrX3JlcXVpcmVzX2Fja19zZXESG2EgcmVwbHlfYWNrIHJlcXVpcmVzIGFja1NlcRotdGhpcy50eXBlICE9ICdyZXBseV9hY2snIHx8IGhhcyh0aGlzLmFja19zZXEpGnAKIWFnZW50X2Rvd24uY29uZmlnX3JlcXVpcmVzX2NvbmZpZxIgYSBjb25maWcgbWVzc2FnZSByZXF1aXJlcyBjb25maWcaKXRoaXMudHlwZSAhPSAnY29uZmlnJyB8fCBoYXModGhpcy5jb25maWcpGpkBCi5hZ2VudF9kb3duLnRvb2xfcmVzdWx0X3JlcXVpcmVzX2NhbGxfaWRfYW5kX29rEiRhIHRvb2xfcmVzdWx0IHJlcXVpcmVzIGNhbGxJZCBhbmQgb2saQXRoaXMudHlwZSAhPSAndG9vbF9yZXN1bHQnIHx8IChoYXModGhpcy5jYWxsX2lkKSAmJiBoYXModGhpcy5vaykpQg8KDV9hZ2VudF9ydW5faWRCBgoEX3NlcUIFCgNfdHNCBwoFX3R5cGVCCgoIX21lc3NhZ2VCCQoHX3JlYXNvbkIHCgVfbmFtZUIKCghfYWNrX3NlcUIKCghfY2FsbF9pZEIFCgNfb2tCCAoGX2Vycm9ySgQICRAKSgQIChALSgQICxAMSgQIDBANUgpyZXF1ZXN0X2lkUgZtZXRob2RSBHBhdGhSBGJvZHki5QQKDkFnZW50UnVuQ29uZmlnEhwKB3ZlcnNpb24YASABKA1CBrpIA8gBAUgAiAEBEhoKDXN5c3RlbV9wcm9tcHQYAiABKAlIAYgBARIrCgVtb2RlbBgDIAEoCzIcLmFrdGlzLnByb3RvY29sLnYxLk1vZGVsU3BlYxIqCgV0b29scxgEIAMoCzIbLmFrdGlzLnByb3RvY29sLnYxLlRvb2xTcGVjEiwKBnNraWxscxgFIAMoCzIcLmFrdGlzLnByb3RvY29sLnYxLlNraWxsU3BlYxIuCg1vdXRwdXRfc2NoZW1hGAYgASgLMhcuZ29vZ2xlLnByb3RvYnVmLlN0cnVjdBIbCg5tYXhfaXRlcmF0aW9ucxgHIAEoDUgCiAEBEhYKCXJlYWRfb25seRgIIAEoCEgDiAEBEj0KBnBhcmFtcxgJIAMoCzItLmFrdGlzLnByb3RvY29sLnYxLkFnZW50UnVuQ29uZmlnLlBhcmFtc0VudHJ5EhQKB291dGNvbWUYCiABKAlIBIgBARIaCg1pZGVudGl0eV9tb2RlGAsgASgJSAWIAQESHAoPY2FwdHVyZV9jb250ZW50GAwgASgISAaIAQEaLQoLUGFyYW1zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUIKCghfdmVyc2lvbkIQCg5fc3lzdGVtX3Byb21wdEIRCg9fbWF4X2l0ZXJhdGlvbnNCDAoKX3JlYWRfb25seUIKCghfb3V0Y29tZUIQCg5faWRlbnRpdHlfbW9kZUISChBfY2FwdHVyZV9jb250ZW50InkKCU1vZGVsU3BlYxIVCghwcm92aWRlchgBIAEoCUgAiAEBEhoKBW1vZGVsGAIgASgJQga6SAPIAQFIAYgBARIVCghlbmRwb2ludBgDIAEoCUgCiAEBQgsKCV9wcm92aWRlckIICgZfbW9kZWxCCwoJX2VuZHBvaW50ItkBCghUb29sU3BlYxIZCgRuYW1lGAEgASgJQga6SAPIAQFIAIgBARIYCgtkZXNjcmlwdGlvbhgCIAEoCUgBiAEBEhIKBWlucHV0GAMgASgJSAKIAQESLQoMaW5wdXRfc2NoZW1hGAQgASgLMhcuZ29vZ2xlLnByb3RvYnVmLlN0cnVjdBIdChByZXF1aXJlX2FwcHJvdmFsGAUgASgISAOIAQFCBwoFX25hbWVCDgoMX2Rlc2NyaXB0aW9uQggKBl9pbnB1dEITChFfcmVxdWlyZV9hcHByb3ZhbCJTCglTa2lsbFNwZWMSGQoEbmFtZRgBIAEoCUIGukgDyAEBSACIAQESGQoEcGF0aBgCIAEoCUIGukgDyAEBSAGIAQFCBwoFX25hbWVCBwoFX3BhdGhCT1pNZ2l0aHViLmNvbS9pbWF1c3RpbmsvYWt0aXMvZnJhbWV3b3JrL3Byb3RvY29sL2dvL2FrdGlzL3Byb3RvY29sL3YxO3Byb3RvY29sdjFiBnByb3RvMw", [file_buf_validate_validate, file_google_protobuf_struct]);
 
 /**
  * agent -> orchestrator.
@@ -87,50 +87,6 @@ export type AgentUpMessage = Message<"aktis.protocol.v1.AgentUpMessage"> & {
   code?: string | undefined;
 
   /**
-   * opencode_event: one raw event from the agent's local session server,
-   * forwarded verbatim for a live viewer. Best-effort. Unused; kept for wire
-   * compatibility (ADR 0064).
-   *
-   * @generated from field: google.protobuf.Value event = 11;
-   */
-  event?: Value | undefined;
-
-  /**
-   * opencode_response: the reply to a down `opencode_request`, correlated by
-   * requestId. Unused; kept for wire compatibility (ADR 0064).
-   *
-   * @generated from field: optional string request_id = 12;
-   */
-  requestId?: string | undefined;
-
-  /**
-   * @generated from field: optional int32 status = 13;
-   */
-  status?: number | undefined;
-
-  /**
-   * @generated from field: google.protobuf.Value body = 14;
-   */
-  body?: Value | undefined;
-
-  /**
-   * session_idle: the agent has replied but stays resident (and tunnelable)
-   * until this ISO 8601 time unless it sees more activity first. Unused; kept
-   * for wire compatibility (ADR 0064).
-   *
-   * @generated from field: optional string live_until = 15;
-   */
-  liveUntil?: string | undefined;
-
-  /**
-   * session_ended: the agent is about to exit. Unused; kept for wire
-   * compatibility (ADR 0064).
-   *
-   * @generated from field: optional string reason = 16;
-   */
-  reason?: string | undefined;
-
-  /**
    * tool_call: the agent's own loop calling a tool it was granted. Answered
    * by a down `tool_result` with the same callId; several may be outstanding.
    *
@@ -158,6 +114,14 @@ export type AgentUpMessage = Message<"aktis.protocol.v1.AgentUpMessage"> & {
    * @generated from field: google.protobuf.Struct outcome = 20;
    */
   outcome?: JsonObject | undefined;
+
+  /**
+   * ready: the contract version this runtime implements (ADR 0065). The
+   * orchestrator refuses a runtime older than it supports.
+   *
+   * @generated from field: optional uint32 contract_version = 21;
+   */
+  contractVersion?: number | undefined;
 };
 
 /**
@@ -220,30 +184,6 @@ export type AgentDownMessage = Message<"aktis.protocol.v1.AgentDownMessage"> & {
   data?: Value | undefined;
 
   /**
-   * opencode_request: an HTTP call to forward into the agent's local session
-   * server; answered by an up `opencode_response` with the same requestId.
-   * Unused; kept for wire compatibility (ADR 0064).
-   *
-   * @generated from field: optional string request_id = 9;
-   */
-  requestId?: string | undefined;
-
-  /**
-   * @generated from field: optional string method = 10;
-   */
-  method?: string | undefined;
-
-  /**
-   * @generated from field: optional string path = 11;
-   */
-  path?: string | undefined;
-
-  /**
-   * @generated from field: google.protobuf.Value body = 12;
-   */
-  body?: Value | undefined;
-
-  /**
    * reply_ack: confirms the up `reply`/`failed` with this seq was received.
    * The agent holds its concluding message, re-offering it, until acked, so a
    * lost delivery does not lose the turn's outcome. Over HTTP the
@@ -277,6 +217,14 @@ export type AgentDownMessage = Message<"aktis.protocol.v1.AgentDownMessage"> & {
    * @generated from field: optional string error = 17;
    */
   error?: string | undefined;
+
+  /**
+   * config: everything this run needs, sent once after `ready` and before
+   * the first `prompt` (ADR 0065 §3).
+   *
+   * @generated from field: aktis.protocol.v1.AgentRunConfig config = 18;
+   */
+  config?: AgentRunConfig | undefined;
 };
 
 /**
@@ -285,4 +233,217 @@ export type AgentDownMessage = Message<"aktis.protocol.v1.AgentDownMessage"> & {
  */
 export const AgentDownMessageSchema: GenMessage<AgentDownMessage> = /*@__PURE__*/
   messageDesc(file_aktis_protocol_v1_agent_protocol, 1);
+
+/**
+ * The compiled configuration of one agent run (ADR 0065 §3). Built by the
+ * orchestrator from the Agent (and, from v1alpha2, its AgentRevision) plus
+ * the run's own settings. A runtime uses what it can and ignores the rest.
+ *
+ * @generated from message aktis.protocol.v1.AgentRunConfig
+ */
+export type AgentRunConfig = Message<"aktis.protocol.v1.AgentRunConfig"> & {
+  /**
+   * The contract version this config follows. 2 is the first.
+   *
+   * @generated from field: optional uint32 version = 1;
+   */
+  version?: number | undefined;
+
+  /**
+   * The agent's system prompt (appended to the runtime's own, if it has one).
+   *
+   * @generated from field: optional string system_prompt = 2;
+   */
+  systemPrompt?: string | undefined;
+
+  /**
+   * The model to use. Absent: the runtime's default.
+   *
+   * @generated from field: aktis.protocol.v1.ModelSpec model = 3;
+   */
+  model?: ModelSpec | undefined;
+
+  /**
+   * The tools this run may call through `tool_call`, as granted to the agent
+   * (the orchestrator re-checks every call).
+   *
+   * @generated from field: repeated aktis.protocol.v1.ToolSpec tools = 4;
+   */
+  tools: ToolSpec[];
+
+  /**
+   * Skills materialised into the pod's filesystem.
+   *
+   * @generated from field: repeated aktis.protocol.v1.SkillSpec skills = 5;
+   */
+  skills: SkillSpec[];
+
+  /**
+   * A JSON Schema the final reply's `result` must satisfy, when set.
+   *
+   * @generated from field: google.protobuf.Struct output_schema = 6;
+   */
+  outputSchema?: JsonObject | undefined;
+
+  /**
+   * Upper bound on the runtime's own loop, when set.
+   *
+   * @generated from field: optional uint32 max_iterations = 7;
+   */
+  maxIterations?: number | undefined;
+
+  /**
+   * The run's own settings (formerly AGENT_* env).
+   * Whether the run must not write (ADR 0048). Enforcing it is the agent's job.
+   *
+   * @generated from field: optional bool read_only = 8;
+   */
+  readOnly?: boolean | undefined;
+
+  /**
+   * Structured run parameters (ADR 0048).
+   *
+   * @generated from field: map<string, string> params = 9;
+   */
+  params: { [key: string]: string };
+
+  /**
+   * The structured outcome the run reports (ADR 0055), e.g. "verdict".
+   *
+   * @generated from field: optional string outcome = 10;
+   */
+  outcome?: string | undefined;
+
+  /**
+   * Whose identity writes act as (ADR 0049), e.g. "user", "app".
+   *
+   * @generated from field: optional string identity_mode = 11;
+   */
+  identityMode?: string | undefined;
+
+  /**
+   * Whether telemetry may record prompt and output text (ADR 0050 §5).
+   *
+   * @generated from field: optional bool capture_content = 12;
+   */
+  captureContent?: boolean | undefined;
+};
+
+/**
+ * Describes the message aktis.protocol.v1.AgentRunConfig.
+ * Use `create(AgentRunConfigSchema)` to create a new message.
+ */
+export const AgentRunConfigSchema: GenMessage<AgentRunConfig> = /*@__PURE__*/
+  messageDesc(file_aktis_protocol_v1_agent_protocol, 2);
+
+/**
+ * The model a run uses. Credentials are not here: they reach the runtime as
+ * env (and, from ADR 0065 §5, only as placeholders the egress proxy replaces).
+ *
+ * @generated from message aktis.protocol.v1.ModelSpec
+ */
+export type ModelSpec = Message<"aktis.protocol.v1.ModelSpec"> & {
+  /**
+   * "anthropic", "openai", ...
+   *
+   * @generated from field: optional string provider = 1;
+   */
+  provider?: string | undefined;
+
+  /**
+   * The provider's model id.
+   *
+   * @generated from field: optional string model = 2;
+   */
+  model?: string | undefined;
+
+  /**
+   * Base URL, when not the provider's default.
+   *
+   * @generated from field: optional string endpoint = 3;
+   */
+  endpoint?: string | undefined;
+};
+
+/**
+ * Describes the message aktis.protocol.v1.ModelSpec.
+ * Use `create(ModelSpecSchema)` to create a new message.
+ */
+export const ModelSpecSchema: GenMessage<ModelSpec> = /*@__PURE__*/
+  messageDesc(file_aktis_protocol_v1_agent_protocol, 3);
+
+/**
+ * One tool a run may call.
+ *
+ * @generated from message aktis.protocol.v1.ToolSpec
+ */
+export type ToolSpec = Message<"aktis.protocol.v1.ToolSpec"> & {
+  /**
+   * The name to send as `tool_call.tool`.
+   *
+   * @generated from field: optional string name = 1;
+   */
+  name?: string | undefined;
+
+  /**
+   * @generated from field: optional string description = 2;
+   */
+  description?: string | undefined;
+
+  /**
+   * What the tool takes, in words (Tool.spec.input), when it has no schema.
+   *
+   * @generated from field: optional string input = 3;
+   */
+  input?: string | undefined;
+
+  /**
+   * A JSON Schema for the tool's input, when it has one. Without one the
+   * input is a single string.
+   *
+   * @generated from field: google.protobuf.Struct input_schema = 4;
+   */
+  inputSchema?: JsonObject | undefined;
+
+  /**
+   * The tool's resolved approval policy asks for a human's approval.
+   * Informational, and NOT yet enforced on bridged tool_call (ADR 0065 phase 1).
+   *
+   * @generated from field: optional bool require_approval = 5;
+   */
+  requireApproval?: boolean | undefined;
+};
+
+/**
+ * Describes the message aktis.protocol.v1.ToolSpec.
+ * Use `create(ToolSpecSchema)` to create a new message.
+ */
+export const ToolSpecSchema: GenMessage<ToolSpec> = /*@__PURE__*/
+  messageDesc(file_aktis_protocol_v1_agent_protocol, 4);
+
+/**
+ * One skill available to the run.
+ *
+ * @generated from message aktis.protocol.v1.SkillSpec
+ */
+export type SkillSpec = Message<"aktis.protocol.v1.SkillSpec"> & {
+  /**
+   * @generated from field: optional string name = 1;
+   */
+  name?: string | undefined;
+
+  /**
+   * Absolute path of the skill's directory in the pod.
+   *
+   * @generated from field: optional string path = 2;
+   */
+  path?: string | undefined;
+};
+
+/**
+ * Describes the message aktis.protocol.v1.SkillSpec.
+ * Use `create(SkillSpecSchema)` to create a new message.
+ */
+export const SkillSpecSchema: GenMessage<SkillSpec> = /*@__PURE__*/
+  messageDesc(file_aktis_protocol_v1_agent_protocol, 5);
 

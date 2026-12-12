@@ -25,6 +25,8 @@ class FakeGateway {
     await new Promise((r) => setTimeout(r, 20));
     return { status: 200, messages: [] };
   };
+  /** Secret the gateway signs a 200 /down answer with; `null` leaves it unsigned. */
+  downSecret: string | null = SECRET;
   private server: Server | undefined;
   url = "";
 
@@ -56,10 +58,13 @@ class FakeGateway {
     const signatureOk = req.headers["x-signature"] === expected;
     const path = req.url ?? "";
     this.received.push({ path, body, signatureOk });
-    const send = (status: number, payload: unknown): void => {
+    const send = (status: number, payload: unknown, signWith?: string | null): void => {
       if (res.destroyed) return;
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(payload));
+      const text = JSON.stringify(payload);
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (signWith) headers["x-signature"] = `sha256=${createHmac("sha256", signWith).update(text).digest("hex")}`;
+      res.writeHead(status, headers);
+      res.end(text);
     };
     if (!signatureOk) return send(401, { error: "signature verification failed" });
     if (req.method === "POST" && path === `/callback/wf-1/${RUN}/up`) {
@@ -67,7 +72,7 @@ class FakeGateway {
     }
     if (req.method === "POST" && path === `/callback/wf-1/${RUN}/down`) {
       const { status, messages } = await this.down((JSON.parse(body) as { after: number }).after);
-      return send(status, status === 200 ? { messages: messages ?? [] } : { error: "x" });
+      return status === 200 ? send(status, { messages: messages ?? [] }, this.downSecret) : send(status, { error: "x" });
     }
     send(404, {});
   }
@@ -225,6 +230,48 @@ describe("HttpChannel", () => {
     expect(gw.received.every((r) => r.signatureOk)).toBe(true);
   });
 
+  it("never delivers a /down answer that is unsigned or signed with another secret, and keeps polling", async () => {
+    for (const downSecret of [null, "wrong-secret"]) {
+      const ch = await open();
+      gw.downSecret = downSecret;
+      gw.down = async () => ({
+        status: 200,
+        messages: [down(1, { type: "config", config: { version: 2, readOnly: false } }), down(2, { type: "prompt", message: "x" })],
+      });
+      const got: AgentDownMessage[] = [];
+      ch.onDown((m) => got.push(m));
+      await until(() => gw.downAfters().length >= 3);
+      expect(got).toEqual([]);
+      expect(gw.downAfters().every((a) => a === 0)).toBe(true);
+      await ch.close();
+      channel = undefined;
+      await gw.stop();
+    }
+  });
+
+  it("drops a signed down-message addressed to another run", async () => {
+    const ch = await open();
+    let sent = false;
+    gw.down = async () => {
+      if (!sent) {
+        sent = true;
+        return {
+          status: 200,
+          messages: [
+            { ...down(1, { type: "config", config: { version: 2 } }), agent_run_id: "another-run" },
+            down(2, { type: "prompt", message: "mine" }),
+          ],
+        };
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      return { status: 200, messages: [] };
+    };
+    const got: AgentDownMessage[] = [];
+    ch.onDown((m) => got.push(m));
+    await until(() => got.length === 1);
+    expect(got[0]).toMatchObject({ seq: 2, type: "prompt", message: "mine" });
+  });
+
   it("backs off and retries after a 5xx", async () => {
     const ch = await open();
     let calls = 0;
@@ -252,19 +299,28 @@ describe("HttpChannel", () => {
 
   it("carries a whole runAgent run: ready, ask answered over /down, final reply acked by the 2xx", async () => {
     const ch = await open();
+    let started = false;
     let answered = false;
     gw.down = async () => {
+      // Answer ready with the run's config and goal (contract v2).
+      if (!started && gw.ups().some((m) => m.type === "ready")) {
+        started = true;
+        return {
+          status: 200,
+          messages: [down(1, { type: "config", config: { version: 2 } }), down(2, { type: "prompt", message: "g" })],
+        };
+      }
       // Answer once the question has been posted.
       if (!answered && gw.ups().some((m) => m.type === "reply" && !m.final)) {
         answered = true;
-        return { status: 200, messages: [down(1, { type: "prompt", message: "blue" })] };
+        return { status: 200, messages: [down(3, { type: "prompt", message: "blue" })] };
       }
       await new Promise((r) => setTimeout(r, 10));
       return { status: 200, messages: [] };
     };
     await runAgent(async (s) => `you said ${await s.ask("colour?")}`, {
       channel: ch,
-      config: { runId: RUN, goal: "g", readOnly: false, params: {} },
+      config: { runId: RUN },
       replyAckRetryMs: 5,
       replyAckTimeoutMs: 5_000,
     });
@@ -277,6 +333,6 @@ describe("HttpChannel", () => {
   it("refuses to build without a secret or with a non-http URL", () => {
     expect(() => new HttpChannel("http://x/callback/a/b", "", RUN)).toThrow();
     expect(() => new HttpChannel("nats://x", SECRET, RUN)).toThrow();
-    expect(() => HttpChannel.fromConfig({ runId: RUN, goal: "g", readOnly: false, params: {} })).toThrow();
+    expect(() => HttpChannel.fromConfig({ runId: RUN })).toThrow();
   });
 });

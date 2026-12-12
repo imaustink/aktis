@@ -417,22 +417,38 @@ export async function waitForAgentRunTerminal(name: string, timeoutMs = 300_000)
 }
 
 /**
- * Env vars on a run's Job whose VALUES are safe to read: the event-trigger
- * flags, never a credential. An allowlist, not a filter, so a future secret
- * env var can never be returned by accident.
+ * The agent env runtime contract v2 retired (docs/adr/0065 §3): the run's
+ * settings now reach the agent as the `config` down-message and its goal as
+ * the first `prompt`, and the pod's env carries only bootstrap values
+ * (AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET, AKTIS_RUN_ID, telemetry).
  */
-const NON_SECRET_RUN_ENV = new Set(["AGENT_READ_ONLY", "AGENT_PARAMS", "TOOL_READ_ONLY"]);
+export const RETIRED_AGENT_ENV = [
+  "RECIPE_CALLBACK_URL",
+  "RECIPE_CALLBACK_SECRET",
+  "AGENT_RUN_ID",
+  "AGENT_GOAL",
+  "AGENT_PARAMS",
+  "AGENT_READ_ONLY",
+  "AGENT_OUTCOME",
+  "AGENT_IDENTITY_MODE",
+  "AGENT_TRACE_CONTENT",
+  "AKTIS_SKILLS_DIR",
+] as const;
 
-/** `{name: value}` for the allowlisted env on a Job; absent names are absent keys. Jobs carry a TTL, so read early. */
-export async function runJobFlags(jobName: string): Promise<Record<string, string>> {
+/**
+ * The env var NAMES on a Job's first container, never their values (some are
+ * credentials). Jobs carry a TTL, so read early.
+ */
+export async function runJobEnvNames(jobName: string): Promise<string[]> {
   const job = await kubectlJson<{
-    spec: { template: { spec: { containers: { env?: { name: string; value?: string }[] }[] } } };
+    spec: { template: { spec: { containers: { env?: { name: string }[] }[] } } };
   }>(["get", "job", jobName]);
-  const out: Record<string, string> = {};
-  for (const e of job.spec.template.spec.containers[0]?.env ?? []) {
-    if (NON_SECRET_RUN_ENV.has(e.name) && e.value !== undefined) out[e.name] = e.value;
-  }
-  return out;
+  return (job.spec.template.spec.containers[0]?.env ?? []).map((e) => e.name);
+}
+
+/** The retired agent env names present in `names`; `[]` on a contract-v2 agent Job. */
+export function retiredAgentEnvIn(names: readonly string[]): string[] {
+  return RETIRED_AGENT_ENV.filter((n) => names.includes(n));
 }
 
 export interface ToolRunDetail {

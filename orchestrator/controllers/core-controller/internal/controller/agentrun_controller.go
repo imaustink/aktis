@@ -160,18 +160,21 @@ func (r *AgentRunReconciler) createJob(ctx context.Context, run *toolv1alpha1.Ag
 		},
 		image:              agent.Spec.Image,
 		serviceAccountName: agent.Spec.ServiceAccountName,
-		// The agent-runtime SDK reads the goal from AGENT_GOAL env (not argv),
-		// to avoid shell escaping issues with arbitrary natural-language goals.
-		args: nil,
-		// The run's own read-only gate and params go last, so they win over
-		// anything the Agent template sets under the same names.
-		staticEnv:      slices.Concat(agent.Spec.Env, agentRuntimeEnv(run.Name, run.Spec.Goal), agentEventEnv(run.Name, run.Spec)),
+		// The env is bootstrap only (docs/adr/0065 §3): the callback and run
+		// id (buildRunJob, from agentRunID), telemetry, and the Agent's own
+		// env. The goal, read-only gate, params, outcome, identity mode and
+		// content capture reach the agent in its workflow's `config` and
+		// first `prompt`; spec.goal and friends stay on the AgentRun as a
+		// record of the run.
+		args:           nil,
+		staticEnv:      slices.Concat(agent.Spec.Env, agentTelemetryEnv(run.Name, run.Spec)),
 		secretEnv:      mergeSecretEnv(agent.Spec.SecretEnv, run.Spec.SecretEnv),
 		resources:      agent.Spec.Resources,
 		initContainers: agent.Spec.InitContainers,
 		skills:         agent.Spec.Skills,
 		callback:       run.Spec.Callback,
 		timeoutSeconds: run.Spec.TimeoutSeconds,
+		agentRunID:     run.Name,
 	})
 	if err != nil {
 		return r.markFailed(ctx, run, invalidRunReason(err, "InvalidAgentRun"), err.Error())
@@ -275,16 +278,4 @@ func (r *AgentRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&batchv1.Job{}).
 		Named("agentrun").
 		Complete(r)
-}
-
-// agentRuntimeEnv returns the env vars the @aktis/agent-runtime SDK
-// needs to boot beyond the callback: the run's own identity (AGENT_RUN_ID,
-// AGENT_GOAL). The agent talks to its workflow over HTTP through
-// RECIPE_CALLBACK_URL and RECIPE_CALLBACK_SECRET (docs/adr/0064), which
-// buildRunJob injects from the run's callback exactly as it does for a ToolRun.
-func agentRuntimeEnv(runName, goal string) []toolv1alpha1.EnvVar {
-	return []toolv1alpha1.EnvVar{
-		{Name: "AGENT_RUN_ID", Value: runName},
-		{Name: "AGENT_GOAL", Value: goal},
-	}
 }

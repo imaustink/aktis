@@ -14,7 +14,7 @@
  *
  * The factory coordinator (docs/adr/0055) records its decision the same way:
  * a read-only run whose structured `AgentRun.spec.outcome` is `coordination`
- * (AGENT_OUTCOME, from the trigger's `target.outcome`) is told to record it
+ * (the run config's `outcome`, from the trigger's `target.outcome`) is told to record it
  * with `aktis-coordinate` instead of a verdict, and reports `coordination` --
  * `proceed`, `wait <N>` or `stack <N>`, validated against a strict pattern, or
  * `none` when nothing valid was recorded (triggers treat that like proceed).

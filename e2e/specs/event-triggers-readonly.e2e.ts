@@ -11,7 +11,8 @@ import {
   githubWebhookSecret,
   issueActivity,
   parseRunFlagsLine,
-  runJobFlags,
+  retiredAgentEnvIn,
+  runJobEnvNames,
   waitForAgentRunWithParam,
   withGateway,
   type AgentRunDetail,
@@ -22,15 +23,15 @@ requireLocalClusterContext();
 
 /**
  * `target.readOnly` is a STRUCTURED, DETERMINISTIC write gate (ADR 0048): the
- * review triggers carry it onto `AgentRun.spec.readOnly`, the controller turns
- * that into `AGENT_READ_ONLY=true` in the container, and the SWE agents enforce
- * read-only from that alone. It replaced the `SWE-ENFORCED-MODE: review-only`
+ * review triggers carry it onto `AgentRun.spec.readOnly`, the orchestrator
+ * sends it in the run's `config` (runtime contract v2, docs/adr/0065 §3), and
+ * the SWE agents enforce read-only from that alone. It replaced the `SWE-ENFORCED-MODE: review-only`
  * prompt sentinel this suite used to grep chart templates for -- a write gate
  * riding on a string surviving an attacker-influenced body.
  *
  * Each hop is asserted where it is observable:
  *   CR        AgentRun.spec.readOnly          (the engine's output)
- *   Job       AGENT_READ_ONLY=true            (core-controller's rendering)
+ *   Job       bootstrap env only, no AGENT_*  (contract v2: config, not env)
  *   process   stub reply `readOnly=true ...`  (agent-runtime's session.readOnly)
  *
  * and against two controls that must read `false`: a triage run on a PR (here)
@@ -92,11 +93,11 @@ async function stubReplyOn(number: number, afterIndex = -1) {
 async function assertReadOnlyAllTheWayDown(run: AgentRunDetail, expected: Record<string, string>, replyText: string) {
   expect(run.readOnly, `AgentRun ${run.name} spec.readOnly`).toBe(true);
   expect(run.params).toEqual(expected);
-  const flags = await waitFor("the run's Job", async () => runJobFlags(run.jobName ?? run.name).catch(() => undefined), {
+  const envNames = await waitFor("the run's Job", async () => runJobEnvNames(run.jobName ?? run.name).catch(() => undefined), {
     timeoutMs: 120_000,
   });
-  expect(flags.AGENT_READ_ONLY).toBe("true");
-  expect(JSON.parse(flags.AGENT_PARAMS ?? "null")).toEqual(expected);
+  expect(retiredAgentEnvIn(envNames), "contract v2 carries readOnly/params in config, not env").toEqual([]);
+  expect(envNames).toContain("AKTIS_RUN_ID");
   expect(parseRunFlagsLine(replyText)).toEqual({ readOnly: true, params: expected });
 }
 
@@ -242,10 +243,6 @@ describe("EventTrigger target.readOnly reaches the run", () => {
       expect(run.params.number).toBe(String(issue));
       expect(run.agentRef).toBe("stub-agent");
       expect(run.readOnly, `AgentRun ${run.name} spec.readOnly`).toBe(false);
-      const flags = await waitFor("the run's Job", async () => runJobFlags(run.jobName ?? run.name).catch(() => undefined), {
-        timeoutMs: 120_000,
-      });
-      expect(flags.AGENT_READ_ONLY ?? "false").not.toBe("true");
       const reply = await stubReplyOn(issue, afterIndex);
       // github-issue-triage also renders closesIssue (the PR the agent opens
       // closes this issue, docs/event-triggers.md §6); the review triggers don't.

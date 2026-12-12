@@ -7,7 +7,8 @@ import {
   applyEventSource,
   deleteEventFixtures,
   readyCondition,
-  runJobFlags,
+  retiredAgentEnvIn,
+  runJobEnvNames,
   runSuffix,
   waitForAgentRunWithParam,
   waitForReady,
@@ -163,10 +164,12 @@ describe("cron EventSources", () => {
     expect(run.params).toEqual(SWEEP_PAYLOAD);
     expect(run.readOnly).toBe(true);
     expect(run.goal).toContain(`Sweep ${SWEEP_PAYLOAD.repo} for stale work`);
-    const flags = await waitFor("the sweep run's Job", async () => runJobFlags(run.jobName ?? run.name).catch(() => undefined), {
+    // Contract v2 (docs/adr/0065 §3): readOnly reaches the agent in its
+    // config, so the Job carries only bootstrap env.
+    const envNames = await waitFor("the sweep run's Job", async () => runJobEnvNames(run.jobName ?? run.name).catch(() => undefined), {
       timeoutMs: 120_000,
     });
-    expect(flags.AGENT_READ_ONLY).toBe("true");
+    expect(retiredAgentEnvIn(envNames)).toEqual([]);
   });
 
   it("a per-test every-minute source fires on schedule, and suspend / schedule / delete all propagate", async () => {

@@ -32,8 +32,9 @@ type AgentRunSpec struct {
 	// +required
 	AgentRef string `json:"agentRef"`
 
-	// goal is the scoped natural-language objective handed to the agent loop
-	// (passed as the Job container's argument).
+	// goal is the scoped natural-language objective of the run. A record:
+	// the launching workflow sends it to the agent as its first prompt
+	// (docs/adr/0065 §3); it is not put in the pod.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	Goal string `json:"goal"`
@@ -58,38 +59,37 @@ type AgentRunSpec struct {
 	// +optional
 	SecretEnv []SecretEnvVar `json:"secretEnv,omitempty"`
 
-	// readOnly runs the agent read-only (AGENT_READ_ONLY=true): it may not
-	// push, open/merge/edit pull requests, or hold a write credential. Set
-	// from an EventTrigger's target.readOnly (docs/event-triggers.md §6) —
-	// a structured field, never a marker in the goal.
+	// readOnly runs the agent read-only: it may not push, open/merge/edit
+	// pull requests, or hold a write credential. Set from an EventTrigger's
+	// target.readOnly (docs/event-triggers.md §6) — a structured field, never
+	// a marker in the goal. A record, like params, outcome, identityMode and
+	// contentCapture: the agent receives all of them in the `config` its
+	// workflow sends (docs/adr/0065 §3), not as env.
 	// +optional
 	ReadOnly bool `json:"readOnly,omitempty"`
 
-	// params are an EventTrigger's rendered params, handed to the agent as
-	// AGENT_PARAMS (a JSON object of strings).
+	// params are an EventTrigger's rendered params (strings).
 	// +optional
 	Params map[string]string `json:"params,omitempty"`
 
-	// outcome names the structured outcome a read-only run reports, handed
-	// to the agent as AGENT_OUTCOME (docs/adr/0055). Set from an
-	// EventTrigger's target.outcome. Unset: a read-only run reports a
-	// verdict.
+	// outcome names the structured outcome a read-only run reports
+	// (docs/adr/0055). Set from an EventTrigger's target.outcome. Unset: a
+	// read-only run reports a verdict.
 	// +optional
 	Outcome RunOutcome `json:"outcome,omitempty"`
 
 	// identityMode is the identity this run acts as, decided once by the
-	// launching engine's authorization pre-flight (docs/adr/0049) and handed
-	// to the agent as AGENT_IDENTITY_MODE. It describes the credentials this
-	// run was actually given, so a read-only run of a hybrid agent (whose
-	// caller token was withheld) is "agent". Unset: the agent infers its
-	// mode the pre-0049 way.
+	// launching engine's authorization pre-flight (docs/adr/0049). It
+	// describes the credentials this run was actually given, so a read-only
+	// run of a hybrid agent (whose caller token was withheld) is "agent".
+	// Unset: the agent infers its mode the pre-0049 way.
 	// +optional
 	IdentityMode IdentityMode `json:"identityMode,omitempty"`
 
 	// contentCapture is what this run's own telemetry may record (docs/adr/
 	// 0050 §5), decided by the launching engine from the deployment ceiling,
-	// the Agent's opt-in and what the run can reach. "content" maps to
-	// AGENT_TRACE_CONTENT=true; anything else records metadata only.
+	// the Agent's opt-in and what the run can reach. "content" lets it
+	// record text; anything else records metadata only.
 	// +optional
 	// +kubebuilder:validation:Enum=metadata;content
 	ContentCapture string `json:"contentCapture,omitempty"`

@@ -1,14 +1,42 @@
 import { describe, expect, it } from "vitest";
-import { AgentFailure, ToolCallError, createInProcessChannel, runAgent, startLocalAgent } from "./index.js";
+import { AgentFailure, ToolCallError, createInProcessChannel, runAgent, startLocalAgent, type AgentSession } from "./index.js";
 
 describe("startLocalAgent", () => {
+  it("answers ready with a config and then the goal as the first prompt", async () => {
+    const { peer, outcome } = startLocalAgent(async () => "ok", { goal: "g", config: { readOnly: true } });
+    await outcome;
+    expect(peer.up[0]).toMatchObject({ type: "ready", contractVersion: 2 });
+  });
+
+  it("hands the config's fields to the session, declaring a tool per local tool", async () => {
+    let seen: AgentSession | undefined;
+    await startLocalAgent(
+      async (session) => {
+        seen = session;
+        return "ok";
+      },
+      {
+        goal: "g",
+        config: { outcome: "verdict", identityMode: "app", model: { model: "m1" }, skills: [{ name: "git", path: "/skills/git" }] },
+        tools: { "web-search": () => "x" },
+      },
+    ).outcome;
+    expect(seen).toMatchObject({
+      outcome: "verdict",
+      identityMode: "app",
+      model: { model: "m1" },
+      skills: [{ name: "git", path: "/skills/git" }],
+      tools: [{ name: "web-search" }],
+    });
+  });
+
   it("hands readOnly and params to the session, defaulting to a writable run with none", async () => {
     const seen: Array<{ readOnly: boolean; params: Readonly<Record<string, string>> }> = [];
     const handler = async (session: { readOnly: boolean; params: Readonly<Record<string, string>> }) => {
       seen.push({ readOnly: session.readOnly, params: session.params });
       return { message: "ok" };
     };
-    await startLocalAgent(handler, { goal: "review", readOnly: true, params: { number: "7" } }).outcome;
+    await startLocalAgent(handler, { goal: "review", config: { readOnly: true, params: { number: "7" } } }).outcome;
     await startLocalAgent(handler, { goal: "triage" }).outcome;
     expect(seen).toEqual([
       { readOnly: true, params: { number: "7" } },
@@ -135,15 +163,25 @@ describe("createInProcessChannel", () => {
   });
 
   it("lets a test drive runAgent directly and await specific messages", async () => {
-    const { channel, peer } = createInProcessChannel();
+    const { channel, peer } = createInProcessChannel({ start: { goal: "g" } });
     const done = runAgent(async (session) => session.ask("Proceed?"), {
       channel,
-      config: { runId: "local", goal: "g" },
+      config: { runId: "local" },
     });
     const question = await peer.next((m) => m.type === "reply" && !m.final);
     expect(question).toMatchObject({ message: "Proceed?" });
     peer.send({ type: "prompt", message: "yes" });
     await done;
     expect(peer.up.at(-1)).toMatchObject({ type: "reply", final: true, message: "yes" });
+  });
+
+  it("leaves the start to the test when no start is given", async () => {
+    const { channel, peer } = createInProcessChannel();
+    const done = runAgent(async (session) => `${session.goal} / ${session.params.repo}`, { channel, config: { runId: "local" } });
+    expect(peer.up[0]).toMatchObject({ type: "ready", contractVersion: 2 });
+    peer.send({ type: "config", config: { version: 2, params: { repo: "o/r" } } });
+    peer.send({ type: "prompt", message: "go" });
+    await done;
+    expect(peer.up.at(-1)).toMatchObject({ type: "reply", final: true, message: "go / o/r" });
   });
 });

@@ -111,7 +111,7 @@ var _ = Describe("AgentRun Controller", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 
-			By("creating an owned Job with the goal injected as AGENT_GOAL env and the HTTP callback wired in")
+			By("creating an owned Job whose env is only the runtime contract's bootstrap values")
 			var updated toolv1alpha1.AgentRun
 			Expect(k8sClient.Get(ctx, typeNamespacedName, &updated)).To(Succeed())
 			Expect(updated.Status.Phase).To(Equal(toolv1alpha1.ToolRunPhasePending))
@@ -124,7 +124,9 @@ var _ = Describe("AgentRun Controller", func() {
 			Expect(job.OwnerReferences[0].Name).To(Equal(resourceName))
 
 			container := job.Spec.Template.Spec.Containers[0]
-			// The goal is delivered via AGENT_GOAL env, not container args.
+			// The goal is not in the env or args: the workflow sends it as the
+			// first prompt after the agent's ready (docs/adr/0065 §3).
+			Expect(container.Args).To(BeEmpty())
 			expectEnv := func(name, value string) {
 				for _, e := range container.Env {
 					if e.Name == name {
@@ -134,17 +136,17 @@ var _ = Describe("AgentRun Controller", func() {
 				}
 				Fail("env var not found: " + name)
 			}
-			expectEnv("AGENT_GOAL", "extract and refine the recipe at https://example.com/recipe")
-			expectEnv("AGENT_RUN_ID", resourceName)
+			expectEnv("AKTIS_RUN_ID", resourceName)
 			// The agent's channel to its workflow is the run's HTTP callback
-			// (docs/adr/0064): RECIPE_CALLBACK_URL plus the HMAC secret by ref.
-			expectEnv("RECIPE_TRANSPORT", "callback")
-			expectEnv("RECIPE_CALLBACK_URL", "http://agent-orchestrator-callback.default.svc.cluster.local:8080")
+			// (docs/adr/0064): AKTIS_CALLBACK_URL plus the HMAC secret by ref.
+			expectEnv("AKTIS_CALLBACK_URL", "http://agent-orchestrator-callback.default.svc.cluster.local:8080")
 			var secretEnv *corev1.EnvVar
 			for i := range container.Env {
 				switch container.Env[i].Name {
-				case "RECIPE_CALLBACK_SECRET":
+				case "AKTIS_CALLBACK_SECRET":
 					secretEnv = &container.Env[i]
+				case "AGENT_GOAL", "AGENT_RUN_ID", "RECIPE_TRANSPORT", "RECIPE_CALLBACK_URL", "RECIPE_CALLBACK_SECRET":
+					Fail("pre-0065 env var still injected: " + container.Env[i].Name)
 				case "AGENT_NATS_URL", "AGENT_NATS_SUBJECT_PREFIX", "RECIPE_NATS_URL", "RECIPE_NATS_SUBJECT":
 					Fail("NATS env var still injected: " + container.Env[i].Name)
 				}
@@ -369,7 +371,10 @@ var _ = Describe("AgentRun Controller", func() {
 			Expect(pod.Containers[0].VolumeMounts).To(ContainElement(corev1.VolumeMount{
 				Name: skillVol.Name, MountPath: "/etc/aktis/skills/tdd", ReadOnly: true,
 			}))
-			Expect(pod.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: "AKTIS_SKILLS_DIR", Value: "/etc/aktis/skills"}))
+			// The agent learns the paths from its `config` (docs/adr/0065 §3).
+			for _, e := range pod.Containers[0].Env {
+				Expect(e.Name).NotTo(Equal("AKTIS_SKILLS_DIR"))
+			}
 		})
 	})
 })

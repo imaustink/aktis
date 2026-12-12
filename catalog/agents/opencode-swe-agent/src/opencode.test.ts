@@ -81,7 +81,7 @@ describe("isReadOnly", () => {
   it("index.ts derives read-only from the runtime config, never the goal", () => {
     const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
     expect(src).toContain("const readOnly = isReadOnly(session);");
-    expect(src).toMatch(/buildOpencodeConfig\(\{\s*model: toolConfig\.model,\s*readOnly,/);
+    expect(src).toMatch(/buildOpencodeConfig\(\{\s*model,\s*readOnly,/);
     expect(src).toContain("resolveUndelegatedToken(toolConfig, readOnly)");
     expect(src).toMatch(/resolveDelegatedToken\(toolConfig, [^,]+, readOnly,/);
     expect(src).not.toContain(LEGACY_SENTINEL);

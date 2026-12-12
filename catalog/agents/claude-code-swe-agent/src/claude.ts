@@ -30,7 +30,7 @@ export const DENY_BASH_PATTERNS: string[] = [
 
 /**
  * True when this run is code-enforced read-only. Comes ONLY from the
- * structured `AgentRun.spec.readOnly` field (AGENT_READ_ONLY, surfaced as
+ * structured `AgentRun.spec.readOnly` field (the run config's `readOnly`, surfaced as
  * `session.readOnly`; ADR 0048) -- never from the goal text, which carries
  * attacker-influenced event content. Strict `=== true` so anything but a real
  * boolean true is a normal run, matching the runtime's own parsing.

@@ -28,7 +28,8 @@ describe("installMountedSkills", () => {
     await mountConfigMapSkill(src, "tdd", { "SKILL.md": "# tdd", "agents/openai.yaml": "x: 1" });
     await mountConfigMapSkill(src, "implement", { "SKILL.md": "# implement" });
 
-    expect((await installMountedSkills(src, homeDir)).sort()).toEqual(["implement", "tdd"]);
+    const skills = ["tdd", "implement"].map((name) => ({ name, path: join(src, name) }));
+    expect((await installMountedSkills(skills, homeDir)).sort()).toEqual(["implement", "tdd"]);
 
     const tdd = join(homeDir, ".claude/skills/tdd");
     expect((await readdir(tdd)).sort()).toEqual(["SKILL.md", "agents"]);
@@ -37,10 +38,11 @@ describe("installMountedSkills", () => {
     expect((await listInstalledSkills(homeDir)).sort()).toEqual(["implement", "tdd"]);
   });
 
-  it("does nothing when no skills dir was configured or mounted", async () => {
+  it("does nothing when no skills were configured, and skips missing or badly named ones", async () => {
     const homeDir = await mkdtemp(join(tmpdir(), "skills-home-"));
-    expect(await installMountedSkills("", homeDir)).toEqual([]);
-    expect(await installMountedSkills(join(homeDir, "missing"), homeDir)).toEqual([]);
+    expect(await installMountedSkills([], homeDir)).toEqual([]);
+    expect(await installMountedSkills([{ name: "gone", path: join(homeDir, "missing") }], homeDir)).toEqual([]);
+    expect(await installMountedSkills([{ name: "../escape", path: homeDir }], homeDir)).toEqual([]);
     expect(await listInstalledSkills(homeDir)).toEqual([]);
   });
 });

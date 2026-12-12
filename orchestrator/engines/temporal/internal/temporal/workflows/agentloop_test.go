@@ -1788,7 +1788,7 @@ func TestReadOnlyAndParamsReachTheAgentRun(t *testing.T) {
 		Message: "Review acme/widgets#42", Caller: activities.Caller{Subject: "svc:gw", Roles: []string{"agent"}},
 		ForcedAgentID: agent.ID, ReadOnly: true, Params: params,
 	}, &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Final: true, Message: "Looks good."}, 2*time.Second)
 
 	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
@@ -1816,7 +1816,7 @@ func TestForcedAgentOutcomeReachesTheAgentRun(t *testing.T) {
 		Message: "Coordinate acme/widgets#5", Caller: activities.Caller{Subject: "svc:gw", Roles: []string{"agent"}},
 		ForcedAgentID: agent.ID, ReadOnly: true, Outcome: "coordination",
 	}, &result, time.Millisecond)
-	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
 	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Final: true, Message: "Proceed."}, 2*time.Second)
 
 	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))

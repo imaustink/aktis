@@ -3,6 +3,7 @@ package workflows
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,6 +11,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/agentrun"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/approval"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/catalog"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/temporal/activities"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/toolrun"
@@ -108,6 +110,13 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 	// docs/adr/0064: the agent talks to this workflow over HTTP. A run started
 	// before that replays the NATS path, whose activities are now stubs.
 	httpChannel := workflow.GetVersion(ctx, "agent-http-channel", workflow.DefaultVersion, 1) == 1
+	// docs/adr/0065 §3: runtime contract v2. The pod's env carries only
+	// bootstrap values; on the agent's first `ready` this workflow sends one
+	// `config` and then the goal as the first `prompt`. A run started before
+	// replays as it ran: the goal was in the pod's env and nothing followed
+	// `ready`.
+	contractV2 := httpChannel &&
+		workflow.GetVersion(ctx, "agent-runtime-contract-v2", workflow.DefaultVersion, 1) == 1
 
 	up := func(u AgentUp) {
 		if err := workflow.SignalExternalWorkflow(ctx, in.ParentWorkflowID, "", AgentUpSignalPrefix+selfID, u).Get(ctx, nil); err != nil {
@@ -228,6 +237,9 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 	}
 
 	ready := false
+	// Whether the config and goal went down (contract v2): once, on the
+	// first ready, even if the agent says ready again.
+	configured := false
 	// Whether the previous ready check found the pod still starting. Set, it
 	// buys one more window even if the pod has started since, so an agent
 	// whose pod started just before a check is not judged on seconds.
@@ -350,6 +362,39 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 
 		switch msg.Type {
 		case agentrun.UpReady:
+			if contractV2 && !configured {
+				configured = true
+				// Stops the AgentRun when the run cannot start: its pod would
+				// otherwise sit waiting until the Job deadline.
+				stopRun := func() {
+					if err := workflow.ExecuteActivity(actx, activities.StopAgentRunActivityName, runID).Get(ctx, nil); err != nil {
+						logger.Warn("could not stop the agent run", "runId", runID, "error", err)
+					}
+				}
+				if msg.ContractVersion < agentrun.ContractVersion {
+					// A runtime that reads the AKTIS_* bootstrap env but
+					// declares no (or an older) contract version. A runtime
+					// older still never gets here: it needs the legacy
+					// callback/goal env the controller no longer sets, so its
+					// pod exits at start-up and the run fails not_ready.
+					_ = send(activities.AgentDownInput{Type: agentrun.DownCancel, Reason: "unsupported contract version"})
+					stopRun()
+					return fail("contract_version", fmt.Sprintf(
+						"agent %s implements runtime contract version %d; this engine needs %d or later (docs/adr/0065): rebuild its image on a current @aktis/agent-runtime",
+						in.Agent.ID, msg.ContractVersion, agentrun.ContractVersion))
+				}
+				cfg := runConfig(in, declared, launched.ContentCapture == "content")
+				for _, d := range []activities.AgentDownInput{
+					{Type: agentrun.DownConfig, Config: &cfg},
+					{Type: agentrun.DownPrompt, Message: in.Goal},
+				} {
+					if err := send(d); err != nil {
+						// The agent would wait for a config or goal that never comes.
+						stopRun()
+						return fail("config_error", err.Error())
+					}
+				}
+			}
 			ready = true
 
 		case agentrun.UpProgress, agentrun.UpWarning:
@@ -397,17 +442,11 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 			handledSeq[msg.Seq] = true
 			return fail(msg.Code, msg.Message)
 
-		case agentrun.UpSessionEnded:
-			// The agent is exiting. If it had anything conclusive to say it
-			// already said it, so reaching here means it did not.
-			return fail("session_ended", "the agent exited without a final reply: "+msg.Message)
-
 		default:
-			// opencode_event / session_idle / opencode_response: the retired
-			// live tunnel's traffic (ADR 0026, removed by 0064). No current
-			// agent sends it; ignored rather than treated as an error, since it
-			// is still valid on the wire.
-			logger.Debug("ignoring live-tunnel up-message", "type", msg.Type)
+			// The contract admits no other type; DecodeUp would have refused
+			// one. A run started before docs/adr/0065 may replay a retired
+			// live-tunnel message from its history, which was ignored then too.
+			logger.Debug("ignoring up-message", "type", msg.Type)
 		}
 	}
 }
@@ -437,10 +476,63 @@ func downMessage(runID string, seq int, now time.Time, d activities.AgentDownInp
 			}
 			msg.Result = encoded
 		}
+	case agentrun.DownConfig:
+		msg.Config = d.Config
+		// Checked against the contract here, where a violation can fail the
+		// run, rather than first at the gateway, which could only refuse the
+		// agent's every poll. EncodeDown is pure, so this is replay-safe.
+		if _, err := agentrun.EncodeDown(msg); err != nil {
+			return agentrun.DownMessage{}, err
+		}
 	default:
 		return agentrun.DownMessage{}, fmt.Errorf("unsupported down-message type %q", d.Type)
 	}
 	return msg, nil
+}
+
+// runConfig compiles the run's `config` (docs/adr/0065 §3) from what this
+// workflow already holds: the Agent's catalog record, its declared tools as
+// resolved for this run, and the run's own settings. Pure, so it is
+// deterministic on replay.
+//
+// captureContent is the launch's decision after the deployment ceiling
+// (LaunchedAgentRun.ContentCapture), formerly AGENT_TRACE_CONTENT.
+func runConfig(in AgentWorkflowInput, declared []catalog.ToolDescriptor, captureContent bool) agentrun.RunConfig {
+	cfg := agentrun.RunConfig{
+		Version:      agentrun.ContractVersion,
+		SystemPrompt: in.Agent.AgentPrompt,
+		ReadOnly:     in.ReadOnly,
+		Params:       in.Params,
+		Outcome:      in.Outcome,
+		// Empty for a launch no Authorize decision covered (a nested
+		// sub-agent): the agent infers its own mode, as before docs/adr/0049.
+		IdentityMode:   in.Launch.IdentityMode,
+		CaptureContent: captureContent,
+	}
+	if in.Agent.Model != "" {
+		// spec.model is a bare model id; the runtime knows its provider.
+		cfg.Model = &agentrun.ModelConfig{Model: in.Agent.Model}
+	}
+	if in.Agent.MaxIterations > 0 {
+		cfg.MaxIterations = uint32(in.Agent.MaxIterations)
+	}
+	for _, t := range declared {
+		tc := agentrun.ToolConfig{
+			Name:            t.ID,
+			Description:     t.Description,
+			Input:           t.Input,
+			RequireApproval: approval.RequiresHuman(approval.Resolve(t.Approval, in.Agent.ApprovalDefault)),
+		}
+		if t.MCPExec != nil && json.Valid([]byte(t.MCPExec.InputSchema)) &&
+			strings.HasPrefix(strings.TrimSpace(t.MCPExec.InputSchema), "{") {
+			tc.InputSchema = json.RawMessage(t.MCPExec.InputSchema)
+		}
+		cfg.Tools = append(cfg.Tools, tc)
+	}
+	for _, name := range in.Agent.FileSkills {
+		cfg.Skills = append(cfg.Skills, agentrun.SkillConfig{Name: name, Path: catalog.AgentSkillsDir + "/" + name})
+	}
+	return cfg
 }
 
 // outboxAfter is every outbox message whose seq is above after. Seqs start at

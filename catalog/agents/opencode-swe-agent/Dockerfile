@@ -10,9 +10,9 @@
 # model credential -- the two are independent secrets, unlike the old Copilot
 # CLI which used one PAT for both). The agent runtime
 # (@aktis/agent-runtime) talks to its workflow over the run's callback URL
-# (RECIPE_CALLBACK_URL / RECIPE_CALLBACK_SECRET) and receives its run id + initial goal via env (AGENT_RUN_ID, AGENT_GOAL) --
-# injected by the Go core-controller into the k8s Job when it reconciles the
-# AgentRun CR (Phase 7).
+# (AKTIS_CALLBACK_URL / AKTIS_CALLBACK_SECRET, run id in AKTIS_RUN_ID) and
+# receives the run's config and goal over that channel (runtime contract v2,
+# docs/adr/0065 §3).
 
 ############################
 # Build stage

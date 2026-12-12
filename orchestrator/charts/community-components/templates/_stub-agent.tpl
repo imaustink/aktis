@@ -43,7 +43,7 @@ spec:
   allowedRoles:
     - writer
   # Unprivileged, unlike claude-code-swe-agent: the stub needs only the HTTP
-  # callback channel (RECIPE_CALLBACK_URL / RECIPE_CALLBACK_SECRET, injected by
+  # callback channel (AKTIS_CALLBACK_URL / AKTIS_CALLBACK_SECRET, injected by
   # the controller) -- no repo checkout, no git/gh, no egress.
   tier: standard
   {{- if $v.identityLink.enabled }}

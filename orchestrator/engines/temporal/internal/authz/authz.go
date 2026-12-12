@@ -362,7 +362,7 @@ type Verdict struct {
 	// IdentityMode is the mode the run was actually given: it describes the
 	// credentials in SecretName, so a read-only run of a hybrid agent, whose
 	// caller token was withheld, is "agent". It becomes
-	// AgentRun.spec.identityMode / AGENT_IDENTITY_MODE (docs/adr/0049).
+	// AgentRun.spec.identityMode / config.identityMode (docs/adr/0049).
 	IdentityMode IdentityMode `json:"identityMode,omitempty"`
 	// RequestedIdentityMode / IdentityModeSource are what was asked for and
 	// by whom, before read-only or a shared caller narrowed it. Set on every
