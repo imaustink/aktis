@@ -52,6 +52,11 @@ metrics:
 runJob:
   imagePullPolicy: ""
 
+# The ConfigMap the controller reads its EGRESS_* settings from (agent pod
+# egress enforcement, ADR 0065 §5). Empty: `<release>-egress`, which the
+# umbrella chart renders from its `egress:` values. Missing means egress off.
+egressConfigMap: ""
+
 leaderElection:
   # Only matters when replicaCount > 1.
   enabled: false

@@ -72,6 +72,9 @@ jobs:
             connection-broker:
               # A Go binary in the Temporal engine's module (cmd/connection-broker).
               - 'orchestrator/engines/temporal/**'
+            egress-proxy:
+              # A Go binary in the Temporal engine's module (cmd/egress-proxy).
+              - 'orchestrator/engines/temporal/**'
             # A standalone Go module (no npm workspace), so only its own tree.
             mcp-broker:
               - 'orchestrator/apps/mcp-broker/**'
@@ -503,6 +506,7 @@ jobs:
             '"agent-orchestrator".image.tag' \
             '"core-controller".image.tag' \
             '"integration-gateway".image.tag' \
+            'egress.image.tag' \
             '"temporal-engine".worker.image.tag' \
             '"temporal-engine".gateway.image.tag' \
             '"temporal-engine".catalogSync.image.tag'; do

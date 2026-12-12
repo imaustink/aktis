@@ -31,6 +31,30 @@ export const READ_ONLY_TOKEN_PERMISSIONS: Record<string, string> = {
   issues: "write",
 };
 
+/**
+ * The prefix of a credential placeholder (docs/adr/0065 §5). With the
+ * platform's egress proxy on, the core-controller hands the pod a placeholder
+ * instead of each credential the proxy injects, and the proxy swaps it for
+ * the real value on the way out. Such a value is not a usable secret here:
+ * it can't sign a JWT or be shown to anyone, only presented in a request.
+ */
+export const EGRESS_PLACEHOLDER_PREFIX = "aktis-placeholder-";
+
+export function isEgressPlaceholder(value: string | undefined): boolean {
+  return typeof value === "string" && value.startsWith(EGRESS_PLACEHOLDER_PREFIX);
+}
+
+/**
+ * Behind the egress proxy the App's private key is a placeholder: the proxy
+ * mints installation tokens itself (repo-scoped to the run's target
+ * repository, read-only on a read-only run), so the pod's App credential is
+ * that placeholder, presented as the token. Null when the key is real (the
+ * pod mints, as before) or there is no App.
+ */
+function proxiedAppToken(config: SweSettings): string | null {
+  return appCredsFrom(config) && isEgressPlaceholder(config.githubAppPrivateKey) ? config.githubAppPrivateKey : null;
+}
+
 function appCredsFrom(config: SweSettings): GithubAppCredentials | null {
   const { githubAppId, githubAppPrivateKey, githubAppInstallationId } = config;
   if (githubAppId && githubAppPrivateKey && githubAppInstallationId) {
@@ -64,6 +88,8 @@ export async function resolveUndelegatedToken(
   readOnly = false,
   now: number = Date.now(),
 ): Promise<string> {
+  const proxied = proxiedAppToken(config);
+  if (proxied) return proxied;
   const appCreds = appCredsFrom(config);
   if (appCreds && config.targetRepository) return mintTargetRepositoryToken(config, appCreds, now, readOnly);
   // Static-PAT fallback: a PAT's scope is fixed and can't be narrowed per run,
@@ -149,6 +175,8 @@ export async function resolveDelegatedToken(
 ): Promise<DelegatedTokens> {
   const appCreds = appCredsFrom(config);
   if (!appCreds) throw new Error("resolveDelegatedToken requires a full GitHub App configuration");
+  const proxied = proxiedAppToken(config);
+  if (proxied) return resolveProxiedDelegatedToken(config, repo, proxied);
 
   // The repository the orchestrator's read gate verified before launching.
   // Unlike the continuation path below, this requires no write permission of
@@ -191,6 +219,39 @@ export async function resolveDelegatedToken(
   const { login, id } = await fetchGithubUser(config.githubToken, config.githubApiUrl);
   const { token } = await mintInstallationToken(appCreds, config.githubApiUrl, now, readOnlyPerms);
   return { readToken: config.githubToken, writeToken: token, attribution: { githubLogin: login, githubId: id } };
+}
+
+/**
+ * {@link resolveDelegatedToken} behind the egress proxy: both credentials are
+ * placeholders the proxy swaps -- the user's linked token for reads, the App
+ * placeholder (the proxy mints) for writes. The authorization check still
+ * runs, on the user's placeholder: the proxy injects their token, so GitHub
+ * answers for them. Nothing is minted here, so a continuation's write token is
+ * scoped to the run's target repository when it has one and is
+ * installation-wide otherwise (the proxy doesn't know `repo`).
+ */
+async function resolveProxiedDelegatedToken(
+  config: SweSettings,
+  repo: string | null,
+  appToken: string,
+): Promise<DelegatedTokens> {
+  if (repo) {
+    const [owner, name] = repo.split("/");
+    if (!owner || !name) throw new Error(`Expected "owner/repo", got: ${repo}`);
+    const { login, id } = config.actorLogin
+      ? { login: config.actorLogin, id: undefined as number | undefined }
+      : await fetchGithubUser(config.githubToken, config.githubApiUrl);
+    const permission = await fetchCollaboratorPermission(config.githubToken, owner, name, login, config.githubApiUrl);
+    if (!isWritePermission(permission)) {
+      throw new AuthorizationError(`${login} does not have write access to ${repo} (permission: ${permission})`);
+    }
+    return { readToken: config.githubToken, writeToken: appToken, attribution: { githubLogin: login, githubId: id } };
+  }
+  if (config.actorLogin) {
+    return { readToken: config.githubToken, writeToken: appToken, attribution: { githubLogin: config.actorLogin } };
+  }
+  const { login, id } = await fetchGithubUser(config.githubToken, config.githubApiUrl);
+  return { readToken: config.githubToken, writeToken: appToken, attribution: { githubLogin: login, githubId: id } };
 }
 
 export type PostFlightOutcome =

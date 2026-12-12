@@ -31,10 +31,13 @@ rules:
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
   # The EventSource reconciler checks that a webhook source's
   # verify.secretRef Secret exists (ADR 0048), through an uncached reader --
-  # `get` only, never list/watch, so no cluster-wide Secret informer.
+  # `get` only, never list/watch, so no cluster-wide Secret informer. With
+  # egress enforcement (ADR 0065 §5) the AgentRun reconciler also reads the
+  # egress proxy's key Secret and creates/updates each run's `<run>-egress`
+  # Secret (its proxy URL), owned by the run.
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get"]
+    verbs: ["create", "get", "update"]
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
@@ -58,11 +61,18 @@ rules:
   # The Agent controller reads a template's systemPromptFrom and a Skill's
   # markdownFrom/source ConfigMaps (uncached get), watches ConfigMap metadata
   # to recompile on change, and creates each AgentRevision's skills
-  # ConfigMap (docs/adr/0065 §3.5). Never update/delete: a revision's
-  # ConfigMap is immutable and goes with it by owner reference.
+  # ConfigMap (docs/adr/0065 §3.5). A revision's ConfigMap is immutable and
+  # goes with it by owner reference; `update` is for the egress proxy's CA
+  # ConfigMap, copied into a run's namespace when that differs from the
+  # proxy's (ADR 0065 §5).
   - apiGroups: [""]
     resources: ["configmaps"]
-    verbs: ["create", "get", "list", "watch"]
+    verbs: ["create", "get", "list", "update", "watch"]
+  # Each AgentRun's default-deny NetworkPolicy when egress enforcement is on
+  # (ADR 0065 §5), owned by the run.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
   - apiGroups: ["core.aktis.ai"]
     resources: ["agentrevisions", "agentruns", "connections", "corpora", "eventsources", "eventtriggers", "identityproviders", "knowledgebases", "toolruns"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]

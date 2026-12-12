@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -53,6 +54,10 @@ type AgentRunReconciler struct {
 	// Evicted, ...) -- see failedRunMessage. Uncached (mgr.GetAPIReader()) on
 	// purpose; nil falls back to the Job's own conditions.
 	PodReader client.Reader
+	// Egress turns on egress enforcement for agent pods (ADR 0065 §5): a
+	// per-run NetworkPolicy, the egress proxy's env and CA, and placeholders
+	// for the credentials the proxy injects. Zero value: off.
+	Egress EgressConfig
 }
 
 // +kubebuilder:rbac:groups=core.aktis.ai,resources=agentruns,verbs=get;list;watch;create;update;patch;delete
@@ -62,6 +67,11 @@ type AgentRunReconciler struct {
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs/status,verbs=get
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;update
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;create;update
+// +kubebuilder:rbac:groups=core.aktis.ai,resources=egresspolicies,verbs=get;list;watch
+// +kubebuilder:rbac:groups=core.aktis.ai,resources=identityproviders,verbs=get;list;watch
 
 // Reconcile launches an agent invocation as the same hardened one-shot Job a
 // ToolRun gets (shared buildRunJob), built from the AgentRevision the run
@@ -156,6 +166,19 @@ func (r *AgentRunReconciler) createJob(ctx context.Context, run *aktisv1alpha2.A
 		return r.markFailed(ctx, run, "NoPodRuntime", fmt.Sprintf("AgentRevision %q is for runtime type %q, which runs in the engine and has no pod", rev.Name, rev.Spec.Runtime.Type))
 	}
 
+	var egress *egressPod
+	if r.Egress.Enabled {
+		var err error
+		if egress, err = r.prepareEgress(ctx, run, &rev); err != nil {
+			var notReady *egressNotReady
+			if errors.As(err, &notReady) {
+				logf.FromContext(ctx).Info("waiting for the egress proxy", "agentrun", run.Name, "reason", notReady.msg)
+				return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+			}
+			return ctrl.Result{}, err
+		}
+	}
+
 	job, err := buildRunJob(runJobParams{
 		// run.Name IS the Job name directly, not "agentrun-"+run.Name: the
 		// engine names AgentRuns "agentrun-<agentId>-<uuid>" itself, and a
@@ -187,6 +210,7 @@ func (r *AgentRunReconciler) createJob(ctx context.Context, run *aktisv1alpha2.A
 		timeoutSeconds: run.Spec.TimeoutSeconds,
 		agentRunID:     run.Name,
 		revision:       rev.Name,
+		egress:         egress,
 	})
 	if err != nil {
 		return r.markFailed(ctx, run, "InvalidAgentRun", err.Error())
@@ -316,6 +340,12 @@ func (r *AgentRunReconciler) runsForRevision(ctx context.Context, o client.Objec
 		}
 	}
 	return reqs
+}
+
+// setOwner makes run the controller of an object it creates (Job, egress
+// Secret, NetworkPolicy), so reclaiming the run collects them.
+func setOwner(run *aktisv1alpha2.AgentRun, obj client.Object, scheme *runtime.Scheme) error {
+	return controllerutil.SetControllerReference(run, obj, scheme)
 }
 
 // revisionSkillMounts is where a revision's skills appear in the pod: the

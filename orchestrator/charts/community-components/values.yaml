@@ -30,6 +30,30 @@ identityProviders:
 #     --docker-server=registry.example.com \
 #     --docker-username=... --docker-password=...
 imagePullSecrets: []
+
+# Agent pod egress (docs/adr/0065 §5). Match the aktis chart's egress.enabled:
+# with it on, the SWE runtimes reference EgressPolicies
+# (templates/egresspolicy-swe.yaml) listing what their pods may reach, and the
+# egress proxy injects the model and GitHub credentials, so pods hold only
+# placeholders. Rendering them with the platform's egress off is harmless (the
+# policies are then only declarative).
+egress:
+  enabled: true
+  # Package registries SWE runs reach without auth (EgressPolicy swe-build),
+  # so builds and tests work. [] renders no swe-build policy.
+  buildOrigins:
+    - https://registry.npmjs.org
+    - https://registry.yarnpkg.com
+    - https://pypi.org
+    - https://files.pythonhosted.org
+    - https://proxy.golang.org
+    - https://sum.golang.org
+    - https://storage.googleapis.com
+    - https://dl.google.com
+    - https://crates.io
+    - https://static.crates.io
+    - https://index.crates.io
+    - https://deb.debian.org
 # imagePullSecrets:
 #   - name: docker-registry-credentials
 
@@ -278,6 +302,12 @@ opencodeSweAgent:
   # placeholder, since an installation token can't call GET /user to derive
   # it the way a PAT/user token can.
   githubAppSlug: ""
+  # Egress (egress.enabled): more EgressPolicies this runtime's pods may use
+  # (names, same namespace), and more destinations for its <runtime>-github
+  # policy ({origin, auth?}, the EgressPolicy destination shape), e.g. a
+  # preview environment the agent tests against.
+  extraEgressPolicyRefs: []
+  extraEgressDestinations: []
   # Per-user GitHub identity linking (docs/adr/0022, dual-token pattern):
   # when enabled AND a full GitHub App configuration is also set (the three
   # githubApp*SecretKey values above), this agent uses BOTH tokens per turn --
@@ -365,6 +395,12 @@ claudeCodeSweAgent:
   #     key: credential.json
   extraSecretEnv: []
   githubAppSlug: ""
+  # Egress (egress.enabled): more EgressPolicies this runtime's pods may use
+  # (names, same namespace), and more destinations for its <runtime>-github
+  # policy ({origin, auth?}, the EgressPolicy destination shape), e.g. a
+  # preview environment the agent tests against.
+  extraEgressPolicyRefs: []
+  extraEgressDestinations: []
   # The SWE AgentTemplate's model when sweTemplate.model is empty (so it
   # applies to opencodeSweAgent too), rendered as ModelConfig `swe`.
   # claude-opus-5-5 needs the image's CLI >= 2.1.280.
@@ -455,6 +491,11 @@ claudeCodeSweAgent:
     # false drops core `configmaps` from the ClusterRole.
     configmaps: true
     extraRules: []
+    # With egress enforcement on, the API server must be an allowed origin:
+    # its in-cluster address as client-go dials it,
+    # https://<KUBERNETES_SERVICE_HOST> (e.g. https://10.43.0.1 on k3s,
+    # https://10.96.0.1 on kubeadm). Tunnelled; "" adds nothing.
+    apiServerOrigin: ""
     # - apiGroups: ["cert-manager.io"]
     #   resources: ["*"]
     #   verbs: ["get", "list", "watch"]

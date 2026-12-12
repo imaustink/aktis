@@ -175,6 +175,51 @@ shows on the runtime, not only on each Agent.
   must hold in-process.
 - The CNI must enforce NetworkPolicy; the chart documents it.
 
+#### As built (phase 4)
+
+Where the implementation refines or departs from the bullets above:
+
+- **Where it runs.** `orchestrator/engines/temporal/cmd/egress-proxy`, a
+  Deployment of the `aktis` chart (`egress.*`, on by default). core-controller
+  reads its settings from the `<release>-egress` ConfigMap; with it absent or
+  `EGRESS_ENABLED=false`, runs are as before phase 4.
+- **Run identity.** Each run gets a Secret `<run>-egress` holding its proxy
+  URL, `http://<run>:<token>@<proxy>`, where the token is an HMAC of the run's
+  namespace and name under a key only the controller and proxy read. The pod
+  references it for `HTTPS_PROXY`/`HTTP_PROXY`; the proxy also checks the
+  source IP against the run's pods.
+- **Placeholders.** Deterministic, non-secret strings
+  (`aktis-placeholder-secret-<hash>`, `aktis-placeholder-idp-<name>`,
+  `aktis-placeholder-githubapp-<hash>`) computed the same way by controller
+  and proxy. The controller swaps a `secretEnv` entry for its placeholder when
+  a destination in the run's policies (or the ModelConfig credential) uses the
+  same Secret key, IdentityProvider, or GitHub App private key; everything
+  else stays a real `secretEnv`.
+- **Credential sources.** `auth` gains `githubApp` (the proxy mints
+  installation tokens, cached, scoped to the run's target repository, with
+  `contents: read`/`metadata: read`/`pull_requests: write`/`issues: write` on
+  a read-only run) and `scheme` (`raw`, `bearer`, `basic-x-access-token` for
+  git). `alternateAuth` lists further credentials for one origin; the proxy
+  uses the one whose placeholder the request presents, else `auth`. This is
+  how a hybrid run reads as the user and writes as the App through one host.
+- **Per-user credentials** come from the run's credential Secret the engine
+  already writes (keyed by env var name, referenced in the AgentRun's
+  `secretEnv`), not from connection-broker: no new path for user tokens.
+- **Secrets** are read with `get` on demand behind a 30 s cache instead of
+  informers, so the proxy needs no list/watch on Secrets. Rotation lands
+  within the TTL.
+- **TLS.** Destinations without `auth` are tunnelled (CONNECT, no
+  interception). The proxy keeps its CA in a Secret it creates and publishes
+  `ca.crt` plus a full bundle (system roots + CA) in a ConfigMap the pods
+  mount, so no initContainer is needed.
+- **Exception: Claude Remote Control.** `claude-remote`
+  (`CLAUDE_LOGIN_CREDENTIALS_JSON`) is a full claude.ai login whose refresh
+  token rotates in-pod and is written back; it cannot be injected from
+  outside. Its seeding initContainer stays, and `claude.ai` is a tunnelled
+  origin when Remote Control is on. The inference credential
+  (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`) is an ordinary
+  injected bearer token.
+
 ## Consequences
 
 - One runtime image serves every agent of its type; a new agent is YAML.

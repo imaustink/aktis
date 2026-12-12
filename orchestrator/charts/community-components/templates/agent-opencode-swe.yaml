@@ -28,6 +28,21 @@ spec:
   # (the SWE AgentTemplate, agenttemplate-swe.yaml, for the Agent below),
   # model included. The pod's credentials, ServiceAccount and env stay here.
   type: opencode
+  {{- if .Values.egress.enabled }}
+  # What this runtime's pods may reach, and the credentials the egress proxy
+  # injects for them (egresspolicy-swe.yaml, docs/adr/0065 §5).
+  egressPolicyRefs:
+    {{- if or .Values.opencodeSweAgent.anthropicSecretKey (and .Values.opencodeSweAgent.identityLink.enabled (has "claude" .Values.opencodeSweAgent.identityLink.providers)) }}
+    - name: opencode-model
+    {{- end }}
+    - name: opencode-github
+    {{- if .Values.egress.buildOrigins }}
+    - name: swe-build
+    {{- end }}
+    {{- range .Values.opencodeSweAgent.extraEgressPolicyRefs }}
+    - name: {{ . }}
+    {{- end }}
+  {{- end }}
   workload:
     image: {{ .Values.opencodeSweAgent.image }}
     serviceAccountName: {{ .Values.opencodeSweAgent.serviceAccountName }}
