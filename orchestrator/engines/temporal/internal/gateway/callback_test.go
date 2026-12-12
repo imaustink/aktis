@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -30,17 +31,64 @@ func (f *fakeSignaler) SignalWorkflow(_ context.Context, workflowID, _ string, s
 	return f.err
 }
 
+// testSecret is the gateway's master key. No pod ever signs with it: each
+// signs with its own run's key (runKeyFor).
 const testSecret = "cb-secret"
+
+// runKeyFor is the key the launcher would hand the run a callback path names:
+// a tool run's for /callback/<wf>/<job>, an agent run's for .../up and .../down.
+func runKeyFor(t *testing.T, path string) string {
+	t.Helper()
+	parts := strings.Split(strings.TrimPrefix(path, "/callback/"), "/")
+	require.GreaterOrEqual(t, len(parts), 2, "callback path %q", path)
+	kind := messaging.ToolRunKey
+	if len(parts) > 2 {
+		kind = messaging.AgentRunKey
+	}
+	return messaging.DeriveRunKey(testSecret, kind, parts[0], parts[1])
+}
 
 func post(t *testing.T, handler http.Handler, path string, body []byte, sign bool) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
 	if sign {
-		req.Header.Set(messaging.SignatureHeader, messaging.Sign(testSecret, body))
+		req.Header.Set(messaging.SignatureHeader, messaging.Sign(runKeyFor(t, path), body))
 	}
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec
+}
+
+// postSignedWith signs with an explicit key, for the forgery cases.
+func postSignedWith(handler http.Handler, path, key string, body []byte) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	req.Header.Set(messaging.SignatureHeader, messaging.Sign(key, body))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// A pod holds only its own run's key. Every other key -- another run's, the
+// same run ID under another workflow, an agent run's on the tool route, and
+// the master key itself -- must be refused before anything reaches a
+// workflow.
+func TestCallbackRejectsOtherRunsKeys(t *testing.T) {
+	body := []byte(`{"job_id":"run-b","seq":2,"ts":"t","type":"succeeded","result":"forged"}`)
+	const target = "/callback/wf-victim/run-b"
+	for name, key := range map[string]string{
+		"another run's key":           messaging.DeriveRunKey(testSecret, messaging.ToolRunKey, "wf-victim", "run-a"),
+		"same run ID, other workflow": messaging.DeriveRunKey(testSecret, messaging.ToolRunKey, "wf-attacker", "run-b"),
+		"agent key for the same IDs":  messaging.DeriveRunKey(testSecret, messaging.AgentRunKey, "wf-victim", "run-b"),
+		"the master key":              testSecret,
+	} {
+		t.Run(name, func(t *testing.T) {
+			signaler := &fakeSignaler{}
+			handler := gateway.NewCallbackServer(signaler, testSecret).Handler()
+			rec := postSignedWith(handler, target, key, body)
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+			require.Zero(t, signaler.calls)
+		})
+	}
 }
 
 func TestCallbackDeliversSignal(t *testing.T) {

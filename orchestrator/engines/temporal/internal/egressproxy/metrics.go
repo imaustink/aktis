@@ -22,12 +22,17 @@ type Metrics struct {
 
 func NewMetrics() *Metrics {
 	return &Metrics{counters: map[string]*atomic.Int64{}, help: map[string]string{
-		"aktis_egress_requests_total":             "Requests and tunnels by decision (allow, deny) and mode (tunnel, intercept, http).",
-		"aktis_egress_auth_failures_total":        "Proxy authentication failures by reason.",
-		"aktis_egress_credential_errors_total":    "Credentials the proxy could not produce, by source.",
-		"aktis_egress_injections_total":           "Requests a credential was injected into, by source.",
-		"aktis_egress_github_tokens_minted_total": "GitHub App installation tokens minted.",
-		"aktis_egress_upstream_errors_total":      "Upstream dial or request failures by mode.",
+		"aktis_egress_requests_total":                     "Requests and tunnels by decision (allow, deny) and mode (tunnel, intercept, http).",
+		"aktis_egress_auth_failures_total":                "Proxy authentication failures by reason.",
+		"aktis_egress_credential_errors_total":            "Credentials the proxy could not produce, by source.",
+		"aktis_egress_injections_total":                   "Requests a credential was injected into, by source.",
+		"aktis_egress_github_tokens_minted_total":         "GitHub App installation tokens minted.",
+		"aktis_egress_serviceaccount_tokens_minted_total": "Run pod ServiceAccount tokens minted (TokenRequest).",
+		"aktis_egress_upstream_errors_total":              "Upstream dial or request failures by mode.",
+		"aktis_egress_claude_refreshes_total":             "claudeOAuth login renewals by source (secret, gateway) and outcome.",
+		"aktis_egress_claude_refreshes_answered_total":    "Claude Code refreshes the proxy answered itself with placeholders.",
+		"aktis_egress_claude_refused_total":               "claudeOAuth requests refused before forwarding, by reason.",
+		"aktis_egress_pocketid_logins_total":              "pocketIDPasskey sign-ins to Pocket ID by outcome (ok, error).",
 	}}
 }
 

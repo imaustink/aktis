@@ -144,6 +144,7 @@ func (a *AgentRunActivities) LaunchAgentRun(ctx context.Context, in LaunchAgentR
 		AgentRef:    in.AgentRef,
 		RevisionRef: in.RevisionRef,
 		Goal:        in.Goal,
+		WorkflowID:  in.WorkflowID,
 		CallbackURL: fmt.Sprintf("%s/callback/%s/%s",
 			strings.TrimRight(a.CallbackBaseURL, "/"), in.WorkflowID, in.RunID),
 		TimeoutSeconds: in.TimeoutSeconds,

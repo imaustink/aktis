@@ -171,7 +171,8 @@ shows on the runtime, not only on each Agent.
   (identity link, ADRs 0022/0030) are fetched from connection-broker for the
   run's actor. Rotation needs no restart.
 - This replaces `secretEnv` for model and GitHub credentials and the
-  credential-seeding initContainer. `secretEnv` remains for values a runtime
+  credential-seeding initContainer (Remote Control's claude.ai login
+  included: `claudeOAuth`, below). `secretEnv` remains for values a runtime
   must hold in-process.
 - The CNI must enforce NetworkPolicy; the chart documents it.
 
@@ -188,9 +189,20 @@ Where the implementation refines or departs from the bullets above:
   namespace and name under a key only the controller and proxy read. The pod
   references it for `HTTPS_PROXY`/`HTTP_PROXY`; the proxy also checks the
   source IP against the run's pods.
+- **Callback key.** `AKTIS_CALLBACK_SECRET` is a key for the pod's own run
+  only, not the engine's callback secret: HMAC-SHA256 of the master
+  (`AGENT_CALLBACK_SECRET`) over the run's kind (`agentrun`/`toolrun`),
+  workflow ID and run ID, the IDs its callback URL
+  `<base>/callback/<workflowId>/<runId>` carries. The engine's worker writes
+  it into a Secret `<run>-callback`, owned by the run, and names that Secret
+  in `spec.callback.secretRef`; the gateway derives the key again from the
+  request path and verifies with it. A pod that reads its env can sign only
+  for its own run: not another run's events, `up` messages or `down` polls,
+  and the master key itself verifies nowhere. Tool runs get the same.
 - **Placeholders.** Deterministic, non-secret strings
   (`aktis-placeholder-secret-<hash>`, `aktis-placeholder-idp-<name>`,
-  `aktis-placeholder-githubapp-<hash>`) computed the same way by controller
+  `aktis-placeholder-githubapp-<hash>`, `aktis-placeholder-claudeoauth-<id>`,
+  `aktis-placeholder-serviceaccount-token`) computed the same way by controller
   and proxy. The controller swaps a `secretEnv` entry for its placeholder when
   a destination in the run's policies (or the ModelConfig credential) uses the
   same Secret key, IdentityProvider, or GitHub App private key; everything
@@ -202,6 +214,49 @@ Where the implementation refines or departs from the bullets above:
   git). `alternateAuth` lists further credentials for one origin; the proxy
   uses the one whose placeholder the request presents, else `auth`. This is
   how a hybrid run reads as the user and writes as the App through one host.
+- **No ServiceAccount token in the pod.** Agent pods in egress mode set
+  `automountServiceAccountToken: false`; they still run as their
+  ServiceAccount. `auth.serviceAccountToken: {}` is the way back to the
+  Kubernetes API: the proxy mints a token for the run pod's own
+  ServiceAccount (TokenRequest, 30 minutes, bound to the pod, default
+  audience, cached until 10 minutes before expiry), sends it only to an
+  `https` upstream verified with the cluster CA (the proxy's own
+  `ca.crt`, or `CLUSTER_CA_FILE`), and presents its own leaf to the pod,
+  with an IP SAN when the origin is an IP such as the `kubernetes` Service.
+  The proxy's Role adds `serviceaccounts/token` create in the run
+  namespace (`egress.tokenServiceAccounts` narrows it by name). For the
+  first such destination the controller writes a kubeconfig into
+  `<run>-egress` (server the origin, CA the proxy's, `proxy-url` the run's
+  proxy URL, no credentials), mounts it alone at `/etc/aktis/kube/config`,
+  sets `KUBECONFIG`, and drops `egress.noProxy` entries that would cover the
+  API server. Outside egress mode the pod keeps its token (it holds its
+  real credentials anyway). Tool pods are unchanged.
+- **Pocket ID passkey (`pocketIDPasskey`).** An agent that tests a preview
+  environment signs in to it through Pocket ID as a test user. The user's
+  passkey (Chrome's virtual-authenticator export: credential id, PKCS#8
+  ES256 key, rpId, userHandle, backup flags) stays with the proxy:
+  - `auth.pocketIDPasskey.secretKeyRef` on the Pocket ID origin. The auth
+    takes no `header`, `scheme` or `prefix` (CEL); `header` is required for
+    every other source. The pod gets nothing for it; a `secretEnv` entry
+    that still references the passkey's Secret key gets a placeholder
+    (`aktis-placeholder-pocketidpasskey-<hash>`).
+  - The proxy signs in itself: `GET /api/webauthn/login/start` (challenge,
+    `__Host-session`), an assertion with clientDataJSON origin the
+    destination's origin, flags UP|UV (BE and BS as exported, BS only with
+    BE), signed over authenticatorData and the clientDataJSON hash, the
+    userHandle as exported; `POST /api/webauthn/login/finish` with
+    `Origin`. It keeps `__Host-access_token` until two minutes before the
+    JWT's `exp` (read unverified) or a 401 from Pocket ID, and
+    `__Host-known_browser` for later logins. One login per passkey and
+    origin at a time, shared by every run; a failed one is not retried for
+    5 s (Pocket ID rate limits finish).
+  - It sets `__Host-access_token` only on `GET`/`POST /authorize`,
+    `GET /api/users/me` and `POST /api/oidc/interactions/<id>/complete`
+    (unescaped paths only), a built-in list, so the run can't enrol a
+    passkey or mint an API key with the session. It drops
+    `__Host-access_token`, `__Host-session`, `__Host-known_browser` and
+    `__Secure-reauthentication_token` from every request the pod sends
+    there and their `Set-Cookie` from every answer.
 - **Per-user credentials** come from the run's credential Secret the engine
   already writes (keyed by env var name, referenced in the AgentRun's
   `secretEnv`), not from connection-broker: no new path for user tokens.
@@ -212,13 +267,55 @@ Where the implementation refines or departs from the bullets above:
   interception). The proxy keeps its CA in a Secret it creates and publishes
   `ca.crt` plus a full bundle (system roots + CA) in a ConfigMap the pods
   mount, so no initContainer is needed.
-- **Exception: Claude Remote Control.** `claude-remote`
-  (`CLAUDE_LOGIN_CREDENTIALS_JSON`) is a full claude.ai login whose refresh
-  token rotates in-pod and is written back; it cannot be injected from
-  outside. Its seeding initContainer stays, and `claude.ai` is a tunnelled
-  origin when Remote Control is on. The inference credential
-  (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`) is an ordinary
-  injected bearer token.
+- **Claude Remote Control (`claudeOAuth`).** Remote Control authenticates
+  with a full claude.ai login (`~/.claude/.credentials.json`) whose refresh
+  token rotates on every refresh. The pod never holds it:
+  - `auth.claudeOAuth` names the login: `identityProvider` (the caller's
+    linked `claude-remote` login, from the run's credential Secret) or
+    `secretKeyRef` (one static `.credentials.json`). core-controller drops
+    the real `CLAUDE_LOGIN_CREDENTIALS_JSON` and the run's credential grant
+    (`CLAUDE_CREDENTIALS_WRITEBACK_URL`/`_TOKEN`) from the pod and sets
+    `CLAUDE_LOGIN_CREDENTIALS_JSON` to a placeholder copy: the same
+    non-secret fields (scopes, subscription, rate-limit tier), access token
+    `aktis-placeholder-claudeoauth-<id>`, refresh token
+    `aktis-placeholder-claudeoauth-refresh-<id>`, `expiresAt` in 2100. The
+    runtime writes it to `~/.claude/.credentials.json` (mode 0600) and
+    refuses a file whose tokens are not placeholders. The seeding
+    initContainer is gone.
+  - The community chart puts the login on `api.anthropic.com` (an alternate
+    there), `claude.ai`, `platform.claude.com`, `console.anthropic.com` and
+    `bridge.claudeusercontent.com`. The proxy injects it only where a request
+    presents the access-token placeholder; Remote Control's own session
+    tokens (`session_ingress_token`, the bridge's JWTs) and anything else
+    pass through untouched. WebSocket upgrades and long-lived streams are
+    intercepted like any request (HTTP/1.1 upstream, spliced after the 101).
+  - The CLI should never refresh (the placeholder never expires). If it does,
+    the proxy answers `POST /v1/oauth/token` with the refresh placeholder
+    itself, with placeholders and a year's `expires_in`; a refresh carrying a
+    placeholder never leaves the cluster. A placeholder in a URL query is
+    refused (400). Token-shaped values in request bodies are not swapped.
+  - The proxy redacts the real token from response headers and from
+    non-streaming response bodies on these destinations, and drops its cached
+    copy on a 401.
+  - Renewal. A linked login is renewed only by integration-gateway (its
+    `claudeCredentialRefresh` workflow, one per subject): near expiry (10
+    min) the proxy calls `POST /claude-auth/api/credential` with the run's
+    grant (which reads only that subject's login, until the run's timeout
+    plus 15 min) and uses the fresh copy. The pod no longer writes logins
+    back; the old `/claude-auth/api/refresh` route is gone. A static login
+    the proxy renews itself, as Claude Code does (`POST
+    https://platform.claude.com/v1/oauth/token`, JSON `grant_type`
+    `refresh_token`, client ID `9d1c250a-e61b-44d9-88ed-5944d1962f5e`),
+    single-flight per Secret: in-process, and across replicas by a lease
+    annotation (`egress.aktis.ai/claude-refresh-lease`) taken with a
+    resourceVersion-conditional update; it writes the rotated tokens back
+    (other fields kept) and releases the lease. It needs `update` on that
+    Secret (`egress.writableSecrets`).
+  - Remote Control requires egress: the chart fails `remoteControl.enabled`
+    without `egress.enabled`, and the runtime refuses to start a Remote
+    Control run without `AKTIS_EGRESS=proxy`.
+  - The inference credential (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude
+    setup-token`) is an ordinary injected bearer token.
 
 ## Consequences
 

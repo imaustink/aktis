@@ -317,10 +317,7 @@ func main() {
 			Launcher: agentrun.NewK8sLauncher(
 				dynamicClient,
 				getenv("TOOLRUN_NAMESPACE", "controller-agent"),
-				toolrun.SecretRef{
-					Name: getenv("CALLBACK_SECRET_NAME", "durable-agents-callback"),
-					Key:  getenv("CALLBACK_SECRET_KEY", "AGENT_CALLBACK_SECRET"),
-				},
+				callbackMasterKey(),
 			),
 			CallbackBaseURL: callbackBaseURL,
 		}
@@ -362,10 +359,7 @@ func main() {
 			launcher = toolrun.NewK8sLauncher(
 				dynamicClient,
 				getenv("TOOLRUN_NAMESPACE", "controller-agent"),
-				toolrun.SecretRef{
-					Name: getenv("CALLBACK_SECRET_NAME", "durable-agents-callback"),
-					Key:  getenv("CALLBACK_SECRET_KEY", "AGENT_CALLBACK_SECRET"),
-				},
+				callbackMasterKey(),
 			)
 		} else {
 			launcher = toolrun.NewFakeLauncher()
@@ -414,6 +408,19 @@ func main() {
 	if err := w.Run(worker.InterruptCh()); err != nil {
 		log.Fatalf("worker exited: %v", err)
 	}
+}
+
+// callbackMasterKey is the gateway's callback master key, the same
+// AGENT_CALLBACK_SECRET the gateway verifies with. The worker derives each
+// run's own key from it and writes only that into the run's Secret; the
+// master never reaches a run pod. Launching without it would give every pod
+// a key the gateway rejects, so refuse to start instead.
+func callbackMasterKey() string {
+	key := os.Getenv("AGENT_CALLBACK_SECRET")
+	if key == "" {
+		log.Fatal("AGENT_CALLBACK_SECRET is required to launch AgentRuns or ToolRuns (it must match the gateway's)")
+	}
+	return key
 }
 
 func getenv(key, fallback string) string {

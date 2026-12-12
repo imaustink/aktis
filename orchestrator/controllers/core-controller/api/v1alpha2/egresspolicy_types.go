@@ -82,21 +82,35 @@ type EgressGitHubApp struct {
 	ReadOnlyPermissions map[string]string `json:"readOnlyPermissions,omitempty"`
 }
 
-// EgressAuth is a header the egress proxy sets on requests to a destination,
-// so the pod never holds the credential (ADR 0065 §5). Exactly one source:
-// secretKeyRef, identityProvider or githubApp.
+// EgressServiceAccountToken makes the egress proxy present the run pod's own
+// Kubernetes identity: it mints a short-lived token for the pod's
+// ServiceAccount through the TokenRequest API, bound to the pod (so it stops
+// working when the pod goes) and with the API server's default audience, and
+// caches it until shortly before it expires. Agent pods in egress mode mount
+// no ServiceAccount token, so this is how kubectl in the pod reaches the API
+// server. The proxy verifies the upstream with the cluster's CA, not the
+// public roots: the token only ever goes to the cluster's own API server.
+type EgressServiceAccountToken struct{}
+
+// EgressAuth is a credential the egress proxy sets on requests to a
+// destination, so the pod never holds it (ADR 0065 §5). Exactly one source:
+// secretKeyRef, identityProvider, githubApp, claudeOAuth,
+// serviceAccountToken or pocketIDPasskey.
 //
 // The pod holds a placeholder instead (a fixed, non-secret string the
 // controller puts where the credential's env var would be). The proxy
 // replaces whatever the client sent in `header` with the real value, and
-// drops any header that still carries a placeholder.
-// +kubebuilder:validation:XValidation:rule="(has(self.secretKeyRef) ? 1 : 0) + (has(self.identityProvider) ? 1 : 0) + (has(self.githubApp) ? 1 : 0) == 1",message="exactly one of secretKeyRef, identityProvider or githubApp must be set"
+// drops any header that still carries a placeholder. pocketIDPasskey is the
+// exception: it takes no header and sets a session cookie of its own.
+// +kubebuilder:validation:XValidation:rule="(has(self.secretKeyRef) ? 1 : 0) + (has(self.identityProvider) ? 1 : 0) + (has(self.githubApp) ? 1 : 0) + (has(self.claudeOAuth) ? 1 : 0) + (has(self.serviceAccountToken) ? 1 : 0) + (has(self.pocketIDPasskey) ? 1 : 0) == 1",message="exactly one of secretKeyRef, identityProvider, githubApp, claudeOAuth, serviceAccountToken or pocketIDPasskey must be set"
+// +kubebuilder:validation:XValidation:rule="has(self.pocketIDPasskey) ? !has(self.header) && !has(self.scheme) && !has(self.prefix) : has(self.header)",message="header is required, except with pocketIDPasskey, which takes no header, scheme or prefix"
 // +kubebuilder:validation:XValidation:rule="!has(self.prefix) || !has(self.scheme) || self.scheme == 'raw'",message="prefix applies only to scheme raw"
 type EgressAuth struct {
-	// header to set, e.g. "Authorization".
-	// +required
+	// header to set, e.g. "Authorization". Required, except with
+	// pocketIDPasskey (which takes none).
+	// +optional
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9-]+$`
-	Header string `json:"header"`
+	Header string `json:"header,omitempty"`
 
 	// scheme formats the credential: raw (prefix + credential, the default),
 	// bearer ("Bearer " + credential) or basic-x-access-token (git over
@@ -123,6 +137,26 @@ type EgressAuth struct {
 	// githubApp mints a GitHub App installation token per run.
 	// +optional
 	GitHubApp *EgressGitHubApp `json:"githubApp,omitempty"`
+
+	// claudeOAuth is a claude.ai login the proxy holds and renews (Claude
+	// Code's Remote Control; egress_claudeoauth.go). Unlike the other sources
+	// it is set only on requests that present its placeholder; any other
+	// request passes with its own header.
+	// +optional
+	ClaudeOAuth *EgressClaudeOAuth `json:"claudeOAuth,omitempty"`
+
+	// serviceAccountToken mints a token for the run pod's ServiceAccount, for
+	// the cluster's API server (use scheme bearer). The core-controller also
+	// gives the pod a kubeconfig for the first destination whose default auth
+	// is this (ADR 0065 §5).
+	// +optional
+	ServiceAccountToken *EgressServiceAccountToken `json:"serviceAccountToken,omitempty"`
+
+	// pocketIDPasskey signs in to the destination, a Pocket ID instance, with
+	// a passkey and sets the session cookie on the few requests an OIDC
+	// sign-in needs (egress_pocketidpasskey.go). The pod gets nothing for it.
+	// +optional
+	PocketIDPasskey *EgressPocketIDPasskey `json:"pocketIDPasskey,omitempty"`
 }
 
 // EgressDestination is one origin agent pods may reach.

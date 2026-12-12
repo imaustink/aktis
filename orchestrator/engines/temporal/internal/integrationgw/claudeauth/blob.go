@@ -4,15 +4,15 @@ package claudeauth
 // gateway, rather than leaving it to whatever run happens to pick it up next.
 //
 // Why this has to exist at all. Anthropic ROTATES the refresh token on every
-// refresh, and until the gateway refreshed, the only thing that ever did was a
-// run's own in-pod CLI. That gave the stored credential two ways to die, and
-// the store was a passive bystander for both:
+// refresh. Runs no longer refresh (the egress proxy holds a Remote Control
+// run's login, the pod a placeholder copy that never expires, and the proxy
+// asks this gateway for a renewed one: docs/adr/0065 §5), so the gateway is
+// the only party that spends a stored refresh token. Before that, a run's
+// in-pod CLI refreshed it, which gave the stored credential two ways to die:
 //
 //  1. a refresh the pod failed to report back killed the stored copy (its
-//     refresh token had been spent) -- narrowed by the continuous write-back
-//     in claude-code-swe-agent's credentialsWriteback.ts, but still only
-//     narrowed, because two concurrent runs for one subject can each refresh
-//     from the same stored token and invalidate the other;
+//     refresh token had been spent), and two concurrent runs for one subject
+//     could each refresh from the same stored token and invalidate the other;
 //  2. nothing refreshed it between runs, so a link nobody exercised aged out
 //     on its own. The CLI itself knows this failure has a name --
 //     `refresh_token_expired` and `refresh_token_expires_in` are both strings

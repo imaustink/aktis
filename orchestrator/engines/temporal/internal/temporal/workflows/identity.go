@@ -181,8 +181,8 @@ func authorizeAgent(
 		SenderLogin:       in.SenderLogin,
 		Flow:              flow,
 		WaitForLink:       in.Live,
-		// Sizes the write-back grant only: it must outlive the run that may
-		// refresh a credential mid-flight.
+		// Sizes the credential grant only: it must outlive a run that may
+		// need its login renewed mid-flight (by the egress proxy).
 		RunTimeoutSeconds: writeBackGrantSeconds,
 		// Carried in only on a resume: it is what lets Authorize re-check the
 		// flow this conversation already started instead of starting a

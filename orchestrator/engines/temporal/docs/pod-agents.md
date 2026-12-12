@@ -65,7 +65,10 @@ gateway's callback listener
 [`internal/gateway/agentchannel.go`](../internal/gateway/agentchannel.go)).
 The channel is the run's HMAC callback: the controller gives the pod
 `AKTIS_CALLBACK_URL` (`<base>/callback/<workflowId>/<runId>`),
-`AKTIS_CALLBACK_SECRET` and `AKTIS_RUN_ID`. With the telemetry variables
+`AKTIS_CALLBACK_SECRET` (this run's own key, from the `<run>-callback`
+Secret the worker writes; see
+[`internal/messaging/runkey.go`](../internal/messaging/runkey.go)) and
+`AKTIS_RUN_ID`. With the telemetry variables
 (`OTEL_*`, `TRACEPARENT`) and the revision's own `env`/`secretEnv` plus the
 run's credential `secretEnv`, that is the pod's whole environment: runtime
 contract v2 (ADR 0065 §3).

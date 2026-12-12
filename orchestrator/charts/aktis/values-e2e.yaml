@@ -65,10 +65,9 @@ temporal-engine:
     secretName: agent-orchestrator-secrets
   callback:
     # Same `fullnameOverride` gap as `llm.secretName` above, for the gateway's
-    # HMAC callback secret -- `agent-orchestrator-secrets` already carries
-    # `AGENT_CALLBACK_SECRET` (matching `callback.secretKey`'s default), since
-    # that's the same value agent-orchestrator's own tool-callback path signs
-    # with.
+    # callback master key -- `agent-orchestrator-secrets` already carries
+    # `AGENT_CALLBACK_SECRET` (matching `callback.secretKey`'s default). Only
+    # the gateway and worker read it; run pods get per-run keys.
     secretName: agent-orchestrator-secrets
   qdrant:
     # Empty by default -- and every catalog-dependent activity (EventTrigger

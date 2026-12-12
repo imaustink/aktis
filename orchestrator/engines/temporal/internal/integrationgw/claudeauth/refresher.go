@@ -37,8 +37,8 @@ type RenewerOptions struct {
 // whichever landed second would invalidate the first.
 //
 // It re-reads the store rather than trusting the caller's copy: by the time a
-// refresh runs, an earlier one (or a run's own write-back) may already have
-// rotated the token, and refreshing from a stale blob would spend a dead
+// refresh runs, an earlier one (or a re-link) may already have rotated the
+// token, and refreshing from a stale blob would spend a dead
 // token.
 type CredentialRenewer struct {
 	o RenewerOptions
@@ -138,8 +138,7 @@ func (r *CredentialRenewer) renewOnce(ctx context.Context, subject string, margi
 	}); err != nil {
 		r.o.Logf("[claude-refresh] FAILED TO PERSIST refreshed credential for %s (%v). "+
 			"The previous refresh token is already spent, so this link will need re-linking.", subject, err)
-		// Still hand back the live blob: this caller can at least succeed,
-		// and the run's own write-back may yet persist it.
+		// Still hand back the live blob: this caller can at least succeed.
 		return notPersisted()
 	}
 	readBack, err := r.o.Store.Get(ctx, subject, KindLogin)

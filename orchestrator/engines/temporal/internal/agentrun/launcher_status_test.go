@@ -12,7 +12,6 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/agentrun"
-	"github.com/aktisai/orchestrator/engines/temporal/internal/toolrun"
 )
 
 func agentRunWithJob(phase, jobName string) *unstructured.Unstructured {
@@ -79,7 +78,7 @@ func TestGetStatusReportsAPodStillStarting(t *testing.T) {
 			for _, p := range tc.pods {
 				objs = append(objs, p)
 			}
-			launcher := agentrun.NewK8sLauncher(statusClient(objs...), "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+			launcher := agentrun.NewK8sLauncher(statusClient(objs...), "ns", testMaster)
 			status, err := launcher.GetStatus(context.Background(), "run-1")
 			require.NoError(t, err)
 			require.Equal(t, tc.phase, status.Phase)
@@ -90,7 +89,7 @@ func TestGetStatusReportsAPodStillStarting(t *testing.T) {
 
 func TestStopDeletesTheRunAndToleratesAGoneOne(t *testing.T) {
 	client := statusClient(agentRunWithJob("Running", "job-1"))
-	launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+	launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
 
 	require.NoError(t, launcher.Stop(context.Background(), "run-1"))
 	_, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "run-1", metav1.GetOptions{})

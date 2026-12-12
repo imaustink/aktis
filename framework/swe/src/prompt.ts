@@ -42,7 +42,7 @@ export function buildSweTurnPrompt(input: SweTurnPromptInput): string {
       ? `These AWS CLI profiles are declared, and every one of them uses this pod's own credentials: ${profiles.map((p) => `\`${p}\``).join(", ")}. A \`--profile\` with one of those names works as written; for any other name, drop the \`--profile\`.`
       : `No AWS CLI profiles are declared: drop any \`--profile\`; aws uses this pod's default credential chain, if it has one.`,
     input.kubeInCluster
-      ? `kubectl is already connected, with no kubeconfig, to the Kubernetes cluster this pod runs in, through this pod's ServiceAccount: read-only (get/list/watch, plus pod logs), and Secrets are never readable. For any other cluster, write its kubeconfig to a separate file outside the repository (e.g. \`$HOME/.kube/other\`) and pass \`--kubeconfig\`, because a \`$HOME/.kube/config\` would replace the in-cluster connection.`
+      ? `kubectl is already connected to the Kubernetes cluster this pod runs in, as this pod's ServiceAccount: read-only (get/list/watch, plus pod logs), and Secrets are never readable. For any other cluster, write its kubeconfig to a separate file outside the repository (e.g. \`$HOME/.kube/other\`) and pass \`--kubeconfig\`; don't write \`$HOME/.kube/config\` or change \`KUBECONFIG\`, which can replace the connection to this cluster.`
       : `kubectl has no preconfigured cluster.`,
   ].join(" ");
 

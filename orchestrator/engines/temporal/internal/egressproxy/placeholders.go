@@ -32,6 +32,10 @@ func gitHubAppPlaceholder(namespace string, privateKey secretKeySelector) string
 	return PlaceholderPrefix + "githubapp-" + placeholderDigest(namespace+"/"+privateKey.Name+"/"+privateKey.Key)
 }
 
+// serviceAccountTokenPlaceholder stands for a token of the run pod's own
+// ServiceAccount.
+const serviceAccountTokenPlaceholder = PlaceholderPrefix + "serviceaccount-token"
+
 // placeholderFor is the placeholder standing for a's credential, a being an
 // auth of an object in namespace.
 func placeholderFor(namespace string, a egressAuth) string {
@@ -42,6 +46,12 @@ func placeholderFor(namespace string, a egressAuth) string {
 		return identityProviderPlaceholder(a.IdentityProvider)
 	case a.GitHubApp != nil:
 		return gitHubAppPlaceholder(namespace, a.GitHubApp.PrivateKeySecretKeyRef)
+	case a.ClaudeOAuth != nil:
+		return claudeOAuthPlaceholder(namespace, *a.ClaudeOAuth)
+	case a.ServiceAccountToken != nil:
+		return serviceAccountTokenPlaceholder
+	case a.PocketIDPasskey != nil:
+		return pocketIDPasskeyPlaceholder(namespace, a.PocketIDPasskey.SecretKeyRef)
 	}
 	return ""
 }

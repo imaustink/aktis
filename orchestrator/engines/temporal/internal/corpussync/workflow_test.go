@@ -368,3 +368,73 @@ func TestCorpusSyncCarriesTheRequestedReindexAcrossContinueAsNew(t *testing.T) {
 func converterDecode(can *workflow.ContinueAsNewError, out any) error {
 	return converter.GetDefaultDataConverter().FromPayloads(can.Input, out)
 }
+
+// recreatedCorpus is a Corpus, fully indexed under "v" once its first pass
+// ran, deleted and created again under the same name at `recreatedAt` (a new
+// uid, no status yet), and gone at `end`.
+func recreatedCorpus(s *scriptedSync, recreatedAt, end time.Duration) func(time.Time) *TargetInfo {
+	return func(now time.Time) *TargetInfo {
+		at := now.Sub(wfStart)
+		switch {
+		case at >= end:
+			return nil
+		case at >= recreatedAt:
+			return &TargetInfo{IntervalMs: time.Hour.Milliseconds(), IndexVersion: "v", UID: "b"}
+		}
+		// syncTarget holds s.mu while calling this.
+		info := &TargetInfo{IntervalMs: time.Hour.Milliseconds(), IndexVersion: "v", UID: "a"}
+		if len(s.passes) > 0 {
+			info.IndexedVersion = "v"
+			info.LastReconcileAt = wfStart.Add(s.passes[0].at).UnixMilli()
+		}
+		return info
+	}
+}
+
+// A Corpus deleted and created again under its name while its loop waits
+// keeps the loop (same workflow id), but is a new Corpus: its first full pass
+// must not wait out the old one's interval, nor be refused as a re-index the
+// old one already had.
+func TestCorpusSyncStartsOverForACorpusCreatedAgain(t *testing.T) {
+	t.Run("asked to recheck", func(t *testing.T) {
+		s := &scriptedSync{}
+		// Between the loop's own rechecks (every five minutes).
+		s.info = recreatedCorpus(s, 6*time.Minute, 30*time.Minute)
+		env := newSyncEnv(t, s)
+		env.RegisterDelayedCallback(func() { env.SignalWorkflow(RecheckSignal, nil) }, 7*time.Minute)
+		env.ExecuteWorkflow(WorkflowName, Input{Corpus: "eng"})
+		require.NoError(t, env.GetWorkflowError())
+		require.Equal(t, []time.Duration{0, 7 * time.Minute}, s.times())
+		require.True(t, s.passes[1].in.Full)
+	})
+	t.Run("on its own recheck", func(t *testing.T) {
+		s := &scriptedSync{}
+		s.info = recreatedCorpus(s, 3*time.Minute, 30*time.Minute)
+		env := newSyncEnv(t, s)
+		env.ExecuteWorkflow(WorkflowName, Input{Corpus: "eng"})
+		require.NoError(t, env.GetWorkflowError())
+		require.Equal(t, []time.Duration{0, RecheckInterval}, s.times())
+	})
+	t.Run("the same Corpus is not passed again early", func(t *testing.T) {
+		s := &scriptedSync{}
+		s.info = recreatedCorpus(s, 1000*time.Hour, 30*time.Minute)
+		env := newSyncEnv(t, s)
+		env.RegisterDelayedCallback(func() { env.SignalWorkflow(RecheckSignal, nil) }, 12*time.Minute)
+		env.ExecuteWorkflow(WorkflowName, Input{Corpus: "eng"})
+		require.NoError(t, env.GetWorkflowError())
+		require.Equal(t, []time.Duration{0}, s.times())
+	})
+}
+
+func TestCorpusSyncCarriesTheCorpusUIDAcrossContinueAsNew(t *testing.T) {
+	s := &scriptedSync{info: func(time.Time) *TargetInfo {
+		return &TargetInfo{IntervalMs: time.Minute.Milliseconds(), UID: "a"}
+	}}
+	env := newSyncEnv(t, s)
+	env.ExecuteWorkflow(WorkflowName, Input{Corpus: "eng"})
+	var can *workflow.ContinueAsNewError
+	require.True(t, errors.As(env.GetWorkflowError(), &can))
+	var next Input
+	require.NoError(t, converterDecode(can, &next))
+	require.Equal(t, "a", next.CorpusUID)
+}

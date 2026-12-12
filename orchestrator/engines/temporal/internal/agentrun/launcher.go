@@ -15,6 +15,7 @@ import (
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/audit"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/catalog"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/messaging"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/toolrun"
 )
 
@@ -43,7 +44,11 @@ type LaunchSpec struct {
 	RevisionRef string
 	// Goal is the initial prompt, sets spec.goal.
 	Goal string
-	// CallbackURL is the run's agent channel (AKTIS_CALLBACK_URL in the pod).
+	// WorkflowID is the workflow the run talks to: with Name, the run
+	// identity its callback key is derived from (messaging.DeriveRunKey).
+	WorkflowID string
+	// CallbackURL is the run's agent channel (AKTIS_CALLBACK_URL in the pod),
+	// <base>/callback/<WorkflowID>/<Name>.
 	CallbackURL    string
 	TimeoutSeconds int32
 	// SecretEnv carries caller-scoped credentials by REFERENCE. Values live in
@@ -97,16 +102,25 @@ var secretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 type K8sLauncher struct {
 	client    dynamic.Interface
 	namespace string
-	secretRef toolrun.SecretRef
+	// masterKey is the gateway's callback master key (AGENT_CALLBACK_SECRET).
+	// Only the key derived from it for each run is written anywhere.
+	masterKey string
 }
 
-func NewK8sLauncher(client dynamic.Interface, namespace string, secretRef toolrun.SecretRef) *K8sLauncher {
-	return &K8sLauncher{client: client, namespace: namespace, secretRef: secretRef}
+// NewK8sLauncher launches AgentRuns in namespace. Each run's pod signs its
+// channel requests with a key derived from masterKey for that run alone,
+// written into the run's own callback Secret (toolrun.EnsureCallbackSecret).
+func NewK8sLauncher(client dynamic.Interface, namespace, masterKey string) *K8sLauncher {
+	return &K8sLauncher{client: client, namespace: namespace, masterKey: masterKey}
 }
 
 func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
-	if spec.Name == "" || spec.AgentRef == "" || spec.RevisionRef == "" || spec.Goal == "" || spec.CallbackURL == "" {
-		return fmt.Errorf("launch spec requires name, agentRef, revisionRef, goal, and callbackURL")
+	if spec.Name == "" || spec.AgentRef == "" || spec.RevisionRef == "" || spec.Goal == "" || spec.CallbackURL == "" || spec.WorkflowID == "" {
+		return fmt.Errorf("launch spec requires name, agentRef, revisionRef, goal, workflowID, and callbackURL")
+	}
+	key := messaging.DeriveRunKey(l.masterKey, messaging.AgentRunKey, spec.WorkflowID, spec.Name)
+	if key == "" {
+		return fmt.Errorf("launch %s: no callback master key configured", spec.Name)
 	}
 
 	crSpec := map[string]any{
@@ -116,8 +130,8 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 		"callback": map[string]any{
 			"url": spec.CallbackURL,
 			"secretRef": map[string]any{
-				"name": l.secretRef.Name,
-				"key":  l.secretRef.Key,
+				"name": toolrun.CallbackSecretName(spec.Name),
+				"key":  toolrun.CallbackSecretKey,
 			},
 		},
 	}
@@ -179,22 +193,24 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 		"spec": crSpec,
 	}}
 
-	created, err := l.client.Resource(GVR).Namespace(l.namespace).Create(ctx, run, metav1.CreateOptions{})
+	runs := l.client.Resource(GVR).Namespace(l.namespace)
+	created, err := runs.Create(ctx, run, metav1.CreateOptions{})
 	if errors.IsAlreadyExists(err) {
 		// An activity retry after a successful create. The earlier attempt
-		// may have failed before adopting, so adopt again: it is idempotent.
-		if len(spec.OwnedSecretNames) > 0 {
-			existing, getErr := l.client.Resource(GVR).Namespace(l.namespace).Get(ctx, spec.Name, metav1.GetOptions{})
-			if getErr != nil {
-				log.Printf("[agentrun] read AgentRun %s to adopt its secrets: %v (not adopted)", spec.Name, getErr)
-				return nil
-			}
-			l.adoptSecrets(ctx, existing, spec.OwnedSecretNames)
+		// may have failed before writing the callback Secret or adopting, so
+		// do both again: they are idempotent.
+		created, err = runs.Get(ctx, spec.Name, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("read AgentRun %s for its callback secret: %w", spec.Name, err)
 		}
-		return nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return fmt.Errorf("create AgentRun %s (agent %s): %w", spec.Name, spec.AgentRef, err)
+	}
+	// Not best effort, unlike adoption below: without its key the pod
+	// cannot reach its workflow at all. A failure fails the activity, whose
+	// retry lands in the AlreadyExists branch above.
+	if err := toolrun.EnsureCallbackSecret(ctx, l.client, created, key); err != nil {
+		return err
 	}
 	l.adoptSecrets(ctx, created, spec.OwnedSecretNames)
 	return nil

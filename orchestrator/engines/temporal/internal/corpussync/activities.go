@@ -63,6 +63,7 @@ func (a *Activities) SyncTarget(ctx context.Context, corpus string) (*TargetInfo
 		LastReconcileAt: s.LastReconcileAt,
 		IndexVersion:    a.IndexVersion,
 		IndexedVersion:  s.IndexVersion,
+		UID:             s.UID,
 	}, nil
 }
 

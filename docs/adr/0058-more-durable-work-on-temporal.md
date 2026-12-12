@@ -195,8 +195,10 @@ worker to hand the pass to; giving it one only for a prune is not worth it.
   safe for indexing; a worker holds at most 20 passes at once.
 - A due Claude refresh costs a Temporal round trip, and a read may wait up
   to 30s for it. The in-pod CLI's own write-back
-  (`POST /claude-auth/api/refresh`) is still not serialized with gateway
-  refreshes; that race predates this.
+  (`POST /claude-auth/api/refresh`) was not serialized with gateway
+  refreshes; that race predated this, and is gone since the pod stopped
+  holding the login ([ADR 0065 §5](0065-agent-runtime-cr-hierarchy.md)):
+  the gateway is now the only refresher.
 - **During the rollout that ships this**, an old gateway pod's in-memory
   refresh or old broker's timer can still race a new pod's workflow once.
 - The engine worker registers `CallerToolPruneWorkflow` unconditionally and

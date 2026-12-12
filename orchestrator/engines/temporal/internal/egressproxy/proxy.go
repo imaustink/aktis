@@ -35,10 +35,27 @@ type Config struct {
 	VerifySourceIP bool
 	// UpstreamRoots verifies upstream TLS; nil means the system roots.
 	UpstreamRoots *x509.CertPool
+	// ClusterRoots verifies the upstream of a request that gets a
+	// ServiceAccount token (the cluster's API server): the cluster CA, and
+	// only it, so the token never goes anywhere else. Nil refuses those
+	// requests.
+	ClusterRoots *x509.CertPool
 	// DialTimeout bounds upstream dials. Default 10s.
 	DialTimeout time.Duration
 	// AllowPrivateUpstreams turns off the private-address guard (tests).
 	AllowPrivateUpstreams bool
+
+	// ClaudeTokenURL and ClaudeClientID are where and as whom a claudeOAuth
+	// login is refreshed. Default Claude Code's own (ClaudeTokenURL,
+	// ClaudeClientID).
+	ClaudeTokenURL string
+	ClaudeClientID string
+	// ClaudeCredentialURL, when set, is where a linked claudeOAuth login is
+	// fetched from instead of the URL in the run's grant (the integration
+	// gateway's in-cluster /claude-auth/api/credential).
+	ClaudeCredentialURL string
+	// Holder names this replica in a claudeOAuth Secret's refresh lease.
+	Holder string
 }
 
 // Server is the egress proxy.
@@ -50,6 +67,8 @@ type Server struct {
 	metrics  *Metrics
 	log      *slog.Logger
 	upstream *http.Transport
+	// cluster is upstream verified with ClusterRoots (nil without them).
+	cluster *http.Transport
 }
 
 // NewServer builds the proxy. httpClient is used for GitHub App token mints.
@@ -60,7 +79,9 @@ func NewServer(cfg Config, st Store, ca *CA, metrics *Metrics, log *slog.Logger,
 	s := &Server{cfg: cfg, store: st, ca: ca, metrics: metrics, log: log}
 	gh := newGitHubApps(st, httpClient)
 	gh.minted = func() { metrics.inc("aktis_egress_github_tokens_minted_total") }
-	s.creds = &credentials{store: st, github: gh}
+	sat := newServiceAccountTokens(st)
+	sat.minted = func() { metrics.inc("aktis_egress_serviceaccount_tokens_minted_total") }
+	s.creds = &credentials{store: st, github: gh, claude: newClaudeLogins(cfg, st, httpClient, metrics, log), serviceAccounts: sat, pocketID: newPocketIDLogins(st, metrics, log)}
 	s.upstream = &http.Transport{
 		Proxy:                 nil,
 		DialContext:           s.dial,
@@ -71,6 +92,10 @@ func NewServer(cfg Config, st Store, ca *CA, metrics *Metrics, log *slog.Logger,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: time.Second,
+	}
+	if cfg.ClusterRoots != nil {
+		s.cluster = s.upstream.Clone()
+		s.cluster.TLSClientConfig = &tls.Config{RootCAs: cfg.ClusterRoots, MinVersion: tls.VersionTLS12}
 	}
 	return s
 }
@@ -310,8 +335,35 @@ func (s *Server) intercept(ctx context.Context, conn net.Conn, id *runIdentity, 
 // forward sends one request upstream through the reverse proxy, with the
 // rule's credential set.
 func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity, rl *rule, target *url.URL, mode string) {
+	if s.claudeIntercept(w, r, id, rl) {
+		return
+	}
 	cand := rl.selectAuth(r.Header)
+	if cand != nil && cand.auth.ClaudeOAuth != nil && !claudeInjects(cand, r) {
+		// A claude.ai login replaces only its own placeholder; anything else
+		// (Remote Control's session tokens) passes as sent.
+		cand = nil
+	}
+	// A Pocket ID passkey is no header credential: it is handled below on
+	// every request to its origin, whichever candidate the request selects.
+	pocket := rl.pocketIDCandidate()
+	if cand != nil && cand.auth.PocketIDPasskey != nil {
+		cand = nil
+	}
+	transport := s.upstream
+	if cand != nil && cand.auth.ServiceAccountToken != nil {
+		// A ServiceAccount token goes only to a server the cluster CA vouches
+		// for, over TLS: never in clear, never to a publicly trusted host.
+		if s.cluster == nil || target.Scheme != "https" {
+			s.metrics.inc("aktis_egress_credential_errors_total", "source", cand.auth.sourceKind())
+			s.log.Warn("egress credential unavailable", "run", id.name(), "host", target.Hostname(), "source", cand.auth.sourceKind(), "error", "no cluster CA or not https")
+			http.Error(w, "aktis egress proxy: no credential for "+target.Hostname()+": serviceAccountToken needs an https origin and the proxy's cluster CA", http.StatusBadGateway)
+			return
+		}
+		transport = s.cluster
+	}
 	var value string
+	var modifyResponse func(*http.Response) error
 	if cand != nil {
 		v, err := s.creds.value(r.Context(), id.run, id.rev, cand)
 		if err != nil {
@@ -326,6 +378,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 			return
 		}
 		value = headerValue(cand.auth, v)
+		if cand.auth.ClaudeOAuth != nil {
+			modifyResponse = s.claudeResponse(claudeKey(id.run, cand), v, cand.placeholder)
+		}
 		s.metrics.inc("aktis_egress_injections_total", "source", cand.auth.sourceKind())
 		s.log.Info("egress request", "run", id.name(), "host", target.Hostname(), "method", r.Method, "path", r.URL.Path, "auth", cand.auth.sourceKind(), "header", cand.auth.Header)
 	} else if mode == "http" {
@@ -333,6 +388,13 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 	}
 	if allow := r.Context().Value(allowPrivateKey); allow == nil {
 		r = r.WithContext(context.WithValue(r.Context(), allowPrivateKey, rl.allowsPrivate()))
+	}
+	var pocketSession string
+	if pocket != nil {
+		var ok bool
+		if pocketSession, modifyResponse, ok = s.pocketIDRequest(w, r, id, pocket, target, s.upstream, modifyResponse); !ok {
+			return
+		}
 	}
 
 	rp := &httputil.ReverseProxy{
@@ -343,6 +405,11 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 			pr.Out.URL.Path, pr.Out.URL.RawPath = pr.In.URL.Path, pr.In.URL.RawPath
 			if cand != nil {
 				pr.Out.Header.Set(cand.auth.Header, value)
+			}
+			if pocket != nil {
+				// Never the pod's own Pocket ID session; the proxy's only on
+				// the paths that get it.
+				stripPocketIDCookies(pr.Out.Header, pocketSession)
 			}
 			// Never forward a placeholder: drop any header still carrying one
 			// (another candidate's header the client also filled, say).
@@ -355,8 +422,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 				}
 			}
 		},
-		Transport:     s.upstream,
-		FlushInterval: -1, // stream (SSE, chunked) as it arrives
+		Transport:      transport,
+		ModifyResponse: modifyResponse,
+		FlushInterval:  -1, // stream (SSE, chunked) as it arrives; Upgrade (WebSocket) is spliced
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			s.metrics.inc("aktis_egress_upstream_errors_total", "mode", mode)
 			s.log.Warn("egress upstream request failed", "run", id.name(), "host", target.Hostname(), "error", err.Error())

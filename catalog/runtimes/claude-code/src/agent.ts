@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { installSkills, listInstalledSkills, splitSkillInvocation, type AgentSession } from "@aktis/agent-runtime";
@@ -6,7 +5,7 @@ import { clip, type CodingAgent, type TurnResult } from "@aktis/swe";
 import { buildClaudeSettings, claudeConfigArgs } from "./claude.js";
 import { runClaudeTurn, runClaudeTurnRemoteControlled, type ClaudeRunResult } from "./claude-runner.js";
 import type { ClaudeRuntimeConfig } from "./config.js";
-import { createCredentialsWritebackWatcher, credentialExpiry } from "./credentialsWriteback.js";
+import { writeRemoteControlLogin } from "./remoteControlLogin.js";
 import { claudeCodeTelemetryEnv } from "./telemetry.js";
 
 export type ClaudeSession = Pick<
@@ -34,7 +33,9 @@ export interface ClaudeAgentOptions {
  *   goal is moved to the front of the prompt, the only place the CLI expands it;
  * - maxIterations: `--max-turns`.
  *
- * The model credential comes from the runtime's env (config.ts).
+ * The model credential comes from the runtime's env (config.ts); Remote
+ * Control's claude.ai login is a placeholder file the egress proxy backs
+ * (remoteControlLogin.ts).
  */
 export function createClaudeCodeAgent(session: ClaudeSession, cfg: ClaudeRuntimeConfig, opts: ClaudeAgentOptions = {}): CodingAgent {
   const runners = opts.runners ?? { oneShot: runClaudeTurn, remoteControlled: runClaudeTurnRemoteControlled };
@@ -47,8 +48,8 @@ export function createClaudeCodeAgent(session: ClaudeSession, cfg: ClaudeRuntime
     name: "Claude Code",
 
     async prepare(ctx) {
-      // Remote Control authenticates from the seeded full login instead of an
-      // env credential, so neither env credential is required there.
+      // Remote Control authenticates from the placeholder login file instead
+      // of an env credential, so neither env credential is required there.
       if (!cfg.remoteControlEnabled && !cfg.anthropicApiKey && !cfg.claudeCodeOAuthToken) {
         throw new Error("Either ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN is required: set it in the AgentRuntime's secretEnv");
       }
@@ -58,18 +59,10 @@ export function createClaudeCodeAgent(session: ClaudeSession, cfg: ClaudeRuntime
       installed = await listInstalledSkills(skillsDir);
 
       if (cfg.remoteControlEnabled) {
-        // The init container seeds the credentials file; its absence is
-        // logged, not thrown: `claude --remote-control` is the authority.
-        const credentialsPath = join(homeDir, ".claude", ".credentials.json");
-        if (!existsSync(credentialsPath)) {
-          log(`CLAUDE_REMOTE_CONTROL is enabled but ${credentialsPath} does not exist; the turn will likely fail to authenticate`);
-        }
-        // Expiry only, never token material.
-        if (cfg.loginCredentialsJson) {
-          const expiry = credentialExpiry(cfg.loginCredentialsJson);
-          const relative = expiry ? `${Math.round((Date.parse(expiry) - Date.now()) / 60_000)} min from now` : "unknown";
-          log(`seeded Remote Control credential expires ${expiry ?? "unknown"} (${relative})`);
-        }
+        // The egress proxy's placeholder copy of the caller's login: the CLI
+        // authenticates from it, the proxy swaps in (and renews) the real one.
+        const credentialsPath = await writeRemoteControlLogin(homeDir, cfg.loginCredentialsJson, cfg.egressProxy);
+        log(`wrote the placeholder Remote Control login to ${credentialsPath} (the egress proxy holds the real one)`);
         // bypassPermissions under --remote-control needs this ON DISK; the
         // --settings flag does not satisfy the check (confirmed empirically).
         const settingsPath = join(homeDir, ".claude", "settings.json");
@@ -125,34 +118,19 @@ export function createClaudeCodeAgent(session: ClaudeSession, cfg: ClaudeRuntime
         onProgress: (message: string, stage: string) => turn.onProgress(message, stage),
       };
 
-      // Persist a credential refresh DURING the turn: the refresh rotates
-      // the stored refresh token, so one this pod fails to report kills the
-      // link (credentialsWriteback.ts).
-      const watcher = createCredentialsWritebackWatcher({
-        homeDir,
-        url: cfg.credentialsWritebackUrl,
-        token: cfg.credentialsWritebackToken,
-        seeded: cfg.loginCredentialsJson,
-      });
-      watcher.start();
-      let result: ClaudeRunResult;
-      try {
-        result = cfg.remoteControlEnabled
-          ? await runners.remoteControlled(prompt, {
-              ...runOpts,
-              extraArgs: claudeConfigArgs(configArgs, { oneShot: false }),
-              runId: session.runId,
-              ...(cfg.remoteControlIdleTimeoutMs ? { idleTimeoutMs: cfg.remoteControlIdleTimeoutMs } : {}),
-              ...(cfg.remoteControlIdleStatusGraceMs ? { idleStatusGraceMs: cfg.remoteControlIdleStatusGraceMs } : {}),
-              ...(cfg.remoteControlWaitingTimeoutMs ? { waitingTimeoutMs: cfg.remoteControlWaitingTimeoutMs } : {}),
-              ...(cfg.remoteControlMaxWaitMs ? { maxWaitMs: cfg.remoteControlMaxWaitMs } : {}),
-            })
-          : await runners.oneShot(prompt, { ...runOpts, extraArgs: claudeConfigArgs(configArgs, { oneShot: true }) });
-      } finally {
-        // On every outcome: the CLI may have refreshed before failing.
-        const writeback = await watcher.stop();
-        if (writeback !== "disabled" && writeback !== "unchanged") log(`credential write-back: ${writeback}`);
-      }
+      // Remote Control never refreshes in the pod: its login is a placeholder
+      // that does not expire, and the egress proxy renews the real one.
+      const result: ClaudeRunResult = cfg.remoteControlEnabled
+        ? await runners.remoteControlled(prompt, {
+            ...runOpts,
+            extraArgs: claudeConfigArgs(configArgs, { oneShot: false }),
+            runId: session.runId,
+            ...(cfg.remoteControlIdleTimeoutMs ? { idleTimeoutMs: cfg.remoteControlIdleTimeoutMs } : {}),
+            ...(cfg.remoteControlIdleStatusGraceMs ? { idleStatusGraceMs: cfg.remoteControlIdleStatusGraceMs } : {}),
+            ...(cfg.remoteControlWaitingTimeoutMs ? { waitingTimeoutMs: cfg.remoteControlWaitingTimeoutMs } : {}),
+            ...(cfg.remoteControlMaxWaitMs ? { maxWaitMs: cfg.remoteControlMaxWaitMs } : {}),
+          })
+        : await runners.oneShot(prompt, { ...runOpts, extraArgs: claudeConfigArgs(configArgs, { oneShot: true }) });
 
       if (!result.failed) {
         return {

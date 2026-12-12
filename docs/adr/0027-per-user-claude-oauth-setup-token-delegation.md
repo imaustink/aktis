@@ -194,6 +194,14 @@ would be a second, unverifiable path to the same result. A credential that ages
 out with no run in between still expires — but that now lands on the recovery
 path below instead of looking like a finished turn.
 
+> **Superseded** by [ADR 0065 §5](0065-agent-runtime-cr-hierarchy.md)
+> (`claudeOAuth`): the pod no longer holds the login or writes it back. It
+> gets a placeholder credentials file that never expires; the egress proxy
+> holds the real login, and integration-gateway, the only party that
+> refreshes a linked login, hands the proxy a renewed copy through
+> `POST /claude-auth/api/credential` with the run's grant. `/claude-auth/api/refresh`
+> and `credentialsWriteback.ts` are gone; the grant and its env var names stay.
+
 ### 2. An auth failure was reported as a *successful* turn
 
 The interactive Remote Control session recorded `Login expired · Please run

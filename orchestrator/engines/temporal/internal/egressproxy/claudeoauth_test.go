@@ -1,0 +1,594 @@
+package egressproxy
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// writableStore adds resourceVersion-checked Secret writes to fakeStore.
+type writableStore struct {
+	*fakeStore
+	wmu     sync.Mutex
+	rv      map[string]int
+	annos   map[string]map[string]string
+	updates atomic.Int32
+}
+
+func newWritableStore() *writableStore {
+	return &writableStore{fakeStore: newFakeStore(), rv: map[string]int{}, annos: map[string]map[string]string{}}
+}
+
+func (w *writableStore) SecretObject(_ context.Context, ns, name string) (*corev1.Secret, error) {
+	w.wmu.Lock()
+	defer w.wmu.Unlock()
+	k := ns + "/" + name
+	w.fakeStore.mu.Lock()
+	data := w.fakeStore.secrets[k]
+	w.fakeStore.mu.Unlock()
+	if data == nil {
+		return nil, apierrors.NewNotFound(corev1.Resource("secrets"), name)
+	}
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, ResourceVersion: strconv.Itoa(w.rv[k]), Annotations: map[string]string{}}, Data: map[string][]byte{}}
+	for a, v := range w.annos[k] {
+		s.Annotations[a] = v
+	}
+	for dk, dv := range data {
+		s.Data[dk] = []byte(dv)
+	}
+	return s, nil
+}
+
+func (w *writableStore) UpdateSecret(ctx context.Context, s *corev1.Secret) (*corev1.Secret, error) {
+	w.wmu.Lock()
+	k := s.Namespace + "/" + s.Name
+	if s.ResourceVersion != strconv.Itoa(w.rv[k]) {
+		w.wmu.Unlock()
+		return nil, apierrors.NewConflict(corev1.Resource("secrets"), s.Name, fmt.Errorf("stale resourceVersion"))
+	}
+	w.rv[k]++
+	w.updates.Add(1)
+	w.annos[k] = map[string]string{}
+	for a, v := range s.Annotations {
+		w.annos[k][a] = v
+	}
+	w.fakeStore.mu.Lock()
+	w.fakeStore.secrets[k] = map[string]string{}
+	for dk, dv := range s.Data {
+		w.fakeStore.secrets[k][dk] = string(dv)
+	}
+	w.fakeStore.mu.Unlock()
+	w.wmu.Unlock()
+	return w.SecretObject(ctx, s.Namespace, s.Name)
+}
+
+// claudeUpstream stands in for every Anthropic origin: it records what it saw
+// and echoes WebSocket upgrades.
+type claudeUpstream struct {
+	*httptest.Server
+	mu   sync.Mutex
+	seen []seenRequest
+}
+
+type seenRequest struct {
+	host, path, auth string
+	upgrade          bool
+}
+
+func newClaudeUpstream(t *testing.T) *claudeUpstream {
+	u := &claudeUpstream{}
+	u.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u.mu.Lock()
+		u.seen = append(u.seen, seenRequest{r.Host, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("Upgrade") != ""})
+		u.mu.Unlock()
+		switch {
+		case strings.EqualFold(r.Header.Get("Upgrade"), "websocket"):
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+			_ = rw.Flush()
+			// Echo frames (here: lines) until the client goes away.
+			for {
+				line, err := rw.ReadString('\n')
+				if err != nil {
+					return
+				}
+				_, _ = rw.WriteString("echo " + line)
+				_ = rw.Flush()
+			}
+		case r.URL.Path == "/echo":
+			// A careless endpoint that reflects the credential.
+			w.Header().Set("X-Echo", r.Header.Get("Authorization"))
+			fmt.Fprintf(w, "you sent %s", r.Header.Get("Authorization"))
+		default:
+			fmt.Fprintf(w, "ok %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(u.Close)
+	return u
+}
+
+func (u *claudeUpstream) last() seenRequest {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.seen[len(u.seen)-1]
+}
+
+func (u *claudeUpstream) count() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.seen)
+}
+
+type claudeHarness struct {
+	*harness
+}
+
+// newClaudeHarness is a proxy over st whose upstream dials always reach up,
+// whatever the origin, so real Anthropic host names can be used.
+func newClaudeHarness(t *testing.T, st Store, up *claudeUpstream, hc *http.Client, tokenURL string, holder string) *claudeHarness {
+	t.Helper()
+	certPEM, keyPEM, err := NewCA(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := LoadCA(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(certPEM)
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	m := NewMetrics()
+	srv := NewServer(Config{Namespace: testNS, Key: testKey, VerifySourceIP: true, AllowPrivateUpstreams: true, ClaudeTokenURL: tokenURL, Holder: holder},
+		st, ca, m, slog.New(slog.NewTextHandler(io.Discard, nil)), hc)
+	addr := up.Listener.Addr().String()
+	srv.upstream.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	srv.upstream.TLSClientConfig = &tls.Config{RootCAs: up.pool(), ServerName: "example.com"}
+	ps := httptest.NewServer(srv)
+	t.Cleanup(ps.Close)
+	var fs *fakeStore
+	switch s := st.(type) {
+	case *fakeStore:
+		fs = s
+	case *writableStore:
+		fs = s.fakeStore
+	}
+	return &claudeHarness{&harness{t: t, store: fs, ca: ca, caPool: pool, metrics: m, proxy: ps, server: srv}}
+}
+
+func (u *claudeUpstream) pool() *x509.CertPool {
+	p := x509.NewCertPool()
+	p.AddCert(u.Certificate())
+	return p
+}
+
+func claudeFile(access, refresh string, expires time.Time) string {
+	b, _ := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{
+		"accessToken": access, "refreshToken": refresh, "expiresAt": expires.UnixMilli(),
+		"scopes": []string{"user:inference", "user:profile", "user:sessions:claude_code"}, "subscriptionType": "max",
+	}})
+	return string(b)
+}
+
+func claudePolicy(st *fakeStore, name string, auth egressClaudeOAuth, origins ...string) {
+	var dests []egressDestination
+	for _, o := range origins {
+		a := auth
+		dests = append(dests, egressDestination{Origin: o, Auth: &egressAuth{Header: "Authorization", Scheme: "bearer", ClaudeOAuth: &a}})
+	}
+	st.addPolicy(name, dests...)
+}
+
+// The origins Claude Code's Remote Control and CLI reach with the login.
+var claudeOrigins = []string{
+	"https://api.anthropic.com", "https://claude.ai", "https://platform.claude.com",
+	"https://console.anthropic.com", "https://bridge.claudeusercontent.com",
+}
+
+func TestClaudeOAuthSwapsOnlyThePlaceholderOnEveryOrigin(t *testing.T) {
+	up := newClaudeUpstream(t)
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, nil, "", "")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-REAL", "sk-ant-ort-REAL", time.Now().Add(8*time.Hour)))
+	claudePolicy(st.fakeStore, "claude", login, claudeOrigins...)
+	st.addRun("run-a", false, nil, "claude")
+	placeholder := claudeOAuthPlaceholder(testNS, login)
+	c := h.runClient("run-a")
+
+	for _, o := range claudeOrigins {
+		code, body := get(t, c, o+"/v1/x", map[string]string{"Authorization": "Bearer " + placeholder})
+		if code != 200 || body != "ok /v1/x" {
+			t.Fatalf("%s: %d %q", o, code, body)
+		}
+		if got := up.last(); got.auth != "Bearer sk-ant-oat-REAL" || got.host != strings.TrimPrefix(o, "https://") {
+			t.Fatalf("%s: upstream saw %+v", o, got)
+		}
+		// Remote Control's own session tokens pass untouched.
+		if code, _ := get(t, c, o+"/v1/session", map[string]string{"Authorization": "Bearer eyJsession"}); code != 200 || up.last().auth != "Bearer eyJsession" {
+			t.Fatalf("%s: a session token was replaced: %+v", o, up.last())
+		}
+		// No credential at all: nothing is added.
+		if code, _ := get(t, c, o+"/v1/anon", nil); code != 200 || up.last().auth != "" {
+			t.Fatalf("%s: a request without the placeholder got %q", o, up.last().auth)
+		}
+	}
+	if s := st.updates.Load(); s != 0 {
+		t.Fatalf("a fresh login was written %d times", s)
+	}
+
+	// A placeholder in a URL is refused, never forwarded.
+	n := up.count()
+	code, body := get(t, c, "https://claude.ai/v1/x?token="+placeholder, nil)
+	if code != http.StatusBadRequest || up.count() != n || strings.Contains(body, "REAL") {
+		t.Fatalf("placeholder in a URL: %d %q", code, body)
+	}
+
+	// A reflected credential is redacted in headers and body.
+	req, _ := http.NewRequest(http.MethodGet, "https://api.anthropic.com/echo", nil)
+	req.Header.Set("Authorization", "Bearer "+placeholder)
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if strings.Contains(string(b), "REAL") || strings.Contains(res.Header.Get("X-Echo"), "REAL") || !strings.Contains(string(b), placeholder) {
+		t.Fatalf("the real token reached the pod: %q %q", res.Header.Get("X-Echo"), b)
+	}
+}
+
+func TestClaudeOAuthWebSocketUpgradeThroughInterception(t *testing.T) {
+	up := newClaudeUpstream(t)
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, nil, "", "")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-REAL", "sk-ant-ort-REAL", time.Now().Add(8*time.Hour)))
+	claudePolicy(st.fakeStore, "claude", login, "https://bridge.claudeusercontent.com")
+	st.addRun("run-a", false, nil, "claude")
+
+	conn, err := net.Dial("tcp", h.proxy.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	auth := base64.StdEncoding.EncodeToString([]byte("run-a:" + RunToken(testKey, testNS, "run-a")))
+	fmt.Fprintf(conn, "CONNECT bridge.claudeusercontent.com:443 HTTP/1.1\r\nHost: bridge.claudeusercontent.com:443\r\nProxy-Authorization: Basic %s\r\n\r\n", auth)
+	br := bufio.NewReader(conn)
+	res, err := http.ReadResponse(br, nil)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("CONNECT: %v %v", res, err)
+	}
+	tc := tls.Client(conn, &tls.Config{RootCAs: h.caPool, ServerName: "bridge.claudeusercontent.com"})
+	fmt.Fprintf(tc, "GET /v1/session_ingress/ws/abc HTTP/1.1\r\nHost: bridge.claudeusercontent.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"+
+		"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nAuthorization: Bearer %s\r\n\r\n", claudeOAuthPlaceholder(testNS, login))
+	tr := bufio.NewReader(tc)
+	res, err = http.ReadResponse(tr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("upgrade: %d", res.StatusCode)
+	}
+	if got := up.last(); !got.upgrade || got.auth != "Bearer sk-ant-oat-REAL" {
+		t.Fatalf("upstream saw %+v", got)
+	}
+	// The connection is spliced: a long-lived stream both ways.
+	for i := 0; i < 3; i++ {
+		fmt.Fprintf(tc, "frame %d\n", i)
+		_ = tc.SetReadDeadline(time.Now().Add(5 * time.Second))
+		line, err := tr.ReadString('\n')
+		if err != nil || line != fmt.Sprintf("echo frame %d\n", i) {
+			t.Fatalf("frame %d: %q %v", i, line, err)
+		}
+	}
+}
+
+func TestClaudeOAuthAnswersTheCLIsRefreshLocally(t *testing.T) {
+	up := newClaudeUpstream(t)
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, nil, "", "")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-REAL", "sk-ant-ort-REAL", time.Now().Add(8*time.Hour)))
+	claudePolicy(st.fakeStore, "claude", login, "https://platform.claude.com", "https://console.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	c := h.runClient("run-a")
+	refresh := claudeOAuthRefreshPlaceholder(testNS, login)
+
+	post := func(origin, ctype, body string) (int, string) {
+		t.Helper()
+		res, err := c.Post(origin+"/v1/oauth/token", ctype, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b)
+	}
+	n := up.count()
+	for _, tc := range []struct{ origin, ctype, body string }{
+		{"https://platform.claude.com", "application/json", `{"grant_type":"refresh_token","refresh_token":"` + refresh + `","client_id":"` + ClaudeClientID + `"}`},
+		{"https://console.anthropic.com", "application/x-www-form-urlencoded", "grant_type=refresh_token&refresh_token=" + refresh + "&client_id=" + ClaudeClientID},
+	} {
+		code, body := post(tc.origin, tc.ctype, tc.body)
+		if code != 200 || strings.Contains(body, "REAL") {
+			t.Fatalf("%s: %d %q", tc.origin, code, body)
+		}
+		var tok map[string]any
+		_ = json.Unmarshal([]byte(body), &tok)
+		if tok["access_token"] != claudeOAuthPlaceholder(testNS, login) || tok["refresh_token"] != refresh || tok["expires_in"].(float64) < 86400 ||
+			tok["scope"] != "user:inference user:profile user:sessions:claude_code" {
+			t.Fatalf("%s: answered %v", tc.origin, tok)
+		}
+	}
+	// An unknown placeholder is refused; neither is forwarded.
+	if code, _ := post("https://platform.claude.com", "application/json", `{"grant_type":"refresh_token","refresh_token":"aktis-placeholder-claudeoauth-refresh-idp-other"}`); code != http.StatusBadRequest {
+		t.Fatalf("unknown placeholder: %d", code)
+	}
+	if up.count() != n {
+		t.Fatal("a refresh carrying a placeholder reached the token endpoint")
+	}
+	if st.updates.Load() != 0 {
+		t.Fatal("answering the CLI's refresh spent the real login")
+	}
+	// A token request without a placeholder is not the pod's login: forwarded.
+	if code, _ := post("https://platform.claude.com", "application/json", `{"grant_type":"authorization_code","code":"c"}`); code != 200 || up.count() != n+1 {
+		t.Fatalf("plain token request: %d", code)
+	}
+}
+
+// tokenEndpoint is Anthropic's token endpoint: it rotates the refresh token on
+// every refresh and rejects a spent one.
+type tokenEndpoint struct {
+	*httptest.Server
+	mu      sync.Mutex
+	current string // the one live refresh token
+	calls   int
+	bodies  []map[string]string
+}
+
+func newTokenEndpoint(t *testing.T, refresh string) *tokenEndpoint {
+	e := &tokenEndpoint{current: refresh}
+	e.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		if r.URL.Path != "/v1/oauth/token" || r.Header.Get("Content-Type") != "application/json" || json.NewDecoder(r.Body).Decode(&body) != nil {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		time.Sleep(100 * time.Millisecond) // widen the race window
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.calls++
+		e.bodies = append(e.bodies, body)
+		if body["grant_type"] != "refresh_token" || body["client_id"] != ClaudeClientID || body["refresh_token"] != e.current {
+			w.WriteHeader(400)
+			io.WriteString(w, `{"error":"invalid_grant"}`)
+			return
+		}
+		e.current = fmt.Sprintf("sk-ant-ort-ROTATED-%d", e.calls)
+		fmt.Fprintf(w, `{"access_token":"sk-ant-oat-NEW-%d","refresh_token":%q,"expires_in":28800,"scope":"user:inference user:profile user:sessions:claude_code"}`, e.calls, e.current)
+	}))
+	t.Cleanup(e.Close)
+	return e
+}
+
+func TestClaudeOAuthRefreshIsSingleFlightAcrossRunsAndReplicas(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-1")
+	st := newWritableStore()
+	// Two proxy replicas over one cluster.
+	h1 := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	h2 := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-2")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", time.Now().Add(time.Minute)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	st.addRun("run-b", false, nil, "claude")
+	placeholder := claudeOAuthPlaceholder(testNS, login)
+
+	var wg sync.WaitGroup
+	errs := make(chan string, 8)
+	for _, h := range []*claudeHarness{h1, h2} {
+		for _, run := range []string{"run-a", "run-b"} {
+			wg.Add(1)
+			go func(h *claudeHarness, run string) {
+				defer wg.Done()
+				if code, body := get(t, h.runClient(run), "https://api.anthropic.com/v1/messages", map[string]string{"Authorization": "Bearer " + placeholder}); code != 200 {
+					errs <- fmt.Sprintf("%s: %d %q", run, code, body)
+				}
+			}(h, run)
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatal(e)
+	}
+	te.mu.Lock()
+	calls, body := te.calls, te.bodies[0]
+	te.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("the login was refreshed %d times; the rotating refresh token may be spent once", calls)
+	}
+	if body["refresh_token"] != "sk-ant-ort-1" || body["client_id"] != ClaudeClientID || body["grant_type"] != "refresh_token" {
+		t.Fatalf("refresh request %v", body)
+	}
+	up.mu.Lock()
+	for _, s := range up.seen {
+		if s.auth != "Bearer sk-ant-oat-NEW-1" {
+			t.Fatalf("upstream got %q", s.auth)
+		}
+	}
+	up.mu.Unlock()
+
+	// Written back: the rotated tokens, every other field kept, lease gone.
+	sec, _ := st.SecretObject(context.Background(), testNS, "claude")
+	l, err := parseClaudeLogin(string(sec.Data["login"]))
+	if err != nil || l.accessToken != "sk-ant-oat-NEW-1" || l.refreshToken != "sk-ant-ort-ROTATED-1" || time.Until(l.expiresAt) < 7*time.Hour {
+		t.Fatalf("written back %+v %v", l, err)
+	}
+	if !strings.Contains(string(sec.Data["login"]), `"subscriptionType":"max"`) {
+		t.Fatalf("lost a field: %s", sec.Data["login"])
+	}
+	if _, ok := sec.Annotations[ClaudeLeaseAnnotation]; ok {
+		t.Fatal("lease not released")
+	}
+	if h1.metrics.Get(`aktis_egress_claude_refreshes_total{source="secret",outcome="renewed"}`)+
+		h2.metrics.Get(`aktis_egress_claude_refreshes_total{source="secret",outcome="renewed"}`) != 1 {
+		t.Fatal("refresh not counted once")
+	}
+}
+
+func TestClaudeOAuthRejectedRefreshKeepsTheStoredLogin(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-someone-elses")
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	stored := claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", time.Now().Add(time.Minute))
+	st.setSecret("claude", "login", stored)
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	if code, _ := get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/x", map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}); code != 200 {
+		t.Fatal(code)
+	}
+	if up.last().auth != "Bearer sk-ant-oat-OLD" {
+		t.Fatalf("upstream got %q", up.last().auth)
+	}
+	sec, _ := st.SecretObject(context.Background(), testNS, "claude")
+	if string(sec.Data["login"]) != stored || sec.Annotations[ClaudeLeaseAnnotation] != "" {
+		t.Fatalf("a failed refresh changed the Secret: %v", sec.Annotations)
+	}
+}
+
+func TestClaudeOAuthLinkedLoginIsRenewedByTheGateway(t *testing.T) {
+	up := newClaudeUpstream(t)
+	var calls atomic.Int32
+	gw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/claude-auth/api/credential" || r.Header.Get("Authorization") != "Bearer grant-1" {
+			w.WriteHeader(401)
+			return
+		}
+		calls.Add(1)
+		time.Sleep(100 * time.Millisecond)
+		_ = json.NewEncoder(w).Encode(map[string]string{"credentialsJson": claudeFile("sk-ant-oat-GW", "sk-ant-ort-GW", time.Now().Add(8*time.Hour))})
+	}))
+	defer gw.Close()
+	st := newFakeStore()
+	h := newClaudeHarness(t, st, up, gw.Client(), "", "")
+	st.mu.Lock()
+	st.idps[testNS+"/claude-remote"] = &identityProvider{}
+	st.idps[testNS+"/claude-remote"].Spec.EnvVar = "CLAUDE_LOGIN_CREDENTIALS_JSON"
+	st.mu.Unlock()
+	login := egressClaudeOAuth{IdentityProvider: "claude-remote"}
+	claudePolicy(st, "claude", login, "https://api.anthropic.com")
+	st.setSecret("run-creds", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-OLD", time.Now().Add(2*time.Minute)))
+	st.setSecret("run-creds", "url", gw.URL+"/claude-auth/api/credential")
+	st.setSecret("run-creds", "grant", "grant-1")
+	run := st.addRun("run-a", false, nil, "claude")
+	run.Spec.SecretEnv = []secretEnvVar{
+		{Name: "CLAUDE_LOGIN_CREDENTIALS_JSON", SecretRef: secretKeySelector{Name: "run-creds", Key: "login"}},
+		{Name: claudeGrantURLEnv, SecretRef: secretKeySelector{Name: "run-creds", Key: "url"}},
+		{Name: claudeGrantTokenEnv, SecretRef: secretKeySelector{Name: "run-creds", Key: "grant"}},
+	}
+	placeholder := claudeOAuthPlaceholder(testNS, login)
+	if placeholder != "aktis-placeholder-claudeoauth-idp-claude-remote" {
+		t.Fatal(placeholder)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if code, _ := get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/x", map[string]string{"Authorization": "Bearer " + placeholder}); code != 200 {
+				t.Error(code)
+			}
+		}()
+	}
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("asked the gateway %d times", calls.Load())
+	}
+	up.mu.Lock()
+	for _, s := range up.seen {
+		if s.auth != "Bearer sk-ant-oat-GW" {
+			t.Fatalf("upstream got %q", s.auth)
+		}
+	}
+	up.mu.Unlock()
+
+	// A run without the login: a 502 naming the source, nothing forwarded.
+	run.Spec.SecretEnv = nil
+	h.server.creds.claude.invalidate(claudeKey(run, &authCandidate{auth: egressAuth{ClaudeOAuth: &login}, namespace: testNS}))
+	n := up.count()
+	code, body := get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/x", map[string]string{"Authorization": "Bearer " + placeholder})
+	if code != http.StatusBadGateway || !strings.Contains(body, "CLAUDE_LOGIN_CREDENTIALS_JSON") || up.count() != n {
+		t.Fatalf("got %d %q", code, body)
+	}
+}
+
+func TestClaudeOAuthPlaceholderVectors(t *testing.T) {
+	// Pinned on both sides (core-controller agentrun_egress_test.go).
+	if got := claudeOAuthPlaceholder("aktis", egressClaudeOAuth{IdentityProvider: "claude-remote"}); got != "aktis-placeholder-claudeoauth-idp-claude-remote" {
+		t.Fatal(got)
+	}
+	if got := claudeOAuthRefreshPlaceholder("aktis", egressClaudeOAuth{IdentityProvider: "claude-remote"}); got != "aktis-placeholder-claudeoauth-refresh-idp-claude-remote" {
+		t.Fatal(got)
+	}
+	if got := claudeOAuthPlaceholder("aktis", egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "swe", Key: "CLAUDE_LOGIN_CREDENTIALS_JSON"}}); got != "aktis-placeholder-claudeoauth-secret-c23d6cc90b83f858" {
+		t.Fatal(got)
+	}
+}
+
+func TestRedactReaderAcrossReads(t *testing.T) {
+	secret := "sk-ant-oat-REALTOKEN"
+	src := strings.Repeat("a", 32<<10-5) + secret + " and " + secret
+	r := &redactReader{src: io.NopCloser(&slowReader{s: src, n: 7}), secret: []byte(secret), repl: []byte("X")}
+	out, _ := io.ReadAll(r)
+	if strings.Contains(string(out), "REAL") || !strings.HasSuffix(string(out), "X and X") {
+		t.Fatalf("got %q", out[len(out)-20:])
+	}
+}
+
+type slowReader struct {
+	s string
+	n int
+}
+
+func (r *slowReader) Read(p []byte) (int, error) {
+	if r.s == "" {
+		return 0, io.EOF
+	}
+	n := min(r.n, len(p), len(r.s))
+	copy(p, r.s[:n])
+	r.s = r.s[n:]
+	return n, nil
+}

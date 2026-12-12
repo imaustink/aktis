@@ -876,7 +876,7 @@ function claudeProjectDirName(cwd: string): string {
  * Runs one turn via an INTERACTIVE `claude --remote-control` session, driven
  * under a pty via `script`. Used instead of `runClaudeTurn`'s one-shot `-p`
  * when Remote Control is enabled for the Agent (config.ts `remoteControlEnabled`;
- * `~/.claude/.credentials.json` seeded by the Go/Helm init-container first).
+ * `~/.claude/.credentials.json`, the egress placeholder login, written by prepare()).
  * See the "Remote Control path" comment block above for why interactive (not
  * `--bg`) is the only mode that actually registers a claude.ai session + URL.
  *

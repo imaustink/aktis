@@ -9,12 +9,18 @@
     (anthropicSecretKey as x-api-key, claudeCodeOAuthTokenSecretKey or the
     caller's linked `claude` token as a bearer token). The first configured is
     the default; the proxy picks another when the request presents its
-    placeholder.
+    placeholder. With claude-code's remoteControl, also the caller's claude.ai
+    login (claudeOAuth: the linked `claude-remote` login, or the static
+    remoteControl.credentialsSecretName/Key) there and on claude.ai,
+    platform.claude.com, console.anthropic.com and
+    bridge.claudeusercontent.com; the pod never holds it.
   - <runtime>-github: github.com (git over HTTPS) and api.github.com (gh, the
     REST API), with the GitHub App (the proxy mints installation tokens,
     read-only on a read-only run, scoped to the run's target repository) as
     the default and the caller's linked `github` token or the static PAT as
-    alternates; plus GitHub's content hosts without auth.
+    alternates; plus GitHub's content hosts without auth; plus, with
+    clusterRead, the cluster's API server with the run pod's own
+    ServiceAccount token (auth.serviceAccountToken).
   - swe-build: package registries (egress.buildOrigins) without auth, so
     builds and tests work.
 
@@ -38,6 +44,18 @@
 {{- end }}
 {{- if has "claude" $providers }}
 {{- $model = append $model (dict "header" "Authorization" "scheme" "bearer" "identityProvider" "claude") }}
+{{- end }}
+{{- /* Remote Control's claude.ai login, held by the proxy (claudeOAuth). */}}
+{{- $login := dict }}
+{{- if and (eq $agent.runtime "claude-code") $v.remoteControl.enabled }}
+{{- if has "claude-remote" $providers }}
+{{- $login = dict "header" "Authorization" "scheme" "bearer" "claudeOAuth" (dict "identityProvider" "claude-remote") }}
+{{- else if and $v.remoteControl.credentialsSecretName $v.remoteControl.credentialsSecretKey }}
+{{- $login = dict "header" "Authorization" "scheme" "bearer" "claudeOAuth" (dict "secretKeyRef" (dict "name" $v.remoteControl.credentialsSecretName "key" $v.remoteControl.credentialsSecretKey)) }}
+{{- else }}
+{{- fail (printf "%s.remoteControl.enabled needs a claude.ai login: add \"claude-remote\" to identityLink.providers, or set remoteControl.credentialsSecretName and credentialsSecretKey" $agent.key) }}
+{{- end }}
+{{- $model = append $model $login }}
 {{- end }}
 {{- /* GitHub credentials, default first, as sources (the scheme differs per host). */}}
 {{- $gh := list }}
@@ -70,12 +88,17 @@ spec:
       alternateAuth:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-    {{- if and (eq $agent.runtime "claude-code") $v.remoteControl.enabled }}
-    # Remote Control (claude.ai/code session takeover) talks to claude.ai and
-    # refreshes its own login, which the pod holds (the seeded
-    # .credentials.json): tunnelled, no injection.
-    - origin: https://claude.ai
-    - origin: https://console.anthropic.com
+    {{- if $login }}
+    # Remote Control (claude.ai/code session takeover): the pod holds a
+    # placeholder login, the proxy swaps in the real one wherever the
+    # placeholder is presented (WebSocket upgrades included), answers the
+    # CLI's own refreshes itself and renews the login (docs/adr/0065 §5).
+    # Remote Control's own session tokens pass through untouched.
+    {{- range list "https://claude.ai" "https://platform.claude.com" "https://console.anthropic.com" "https://bridge.claudeusercontent.com" }}
+    - origin: {{ . }}
+      auth:
+        {{- toYaml $login | nindent 8 }}
+    {{- end }}
     {{- end }}
 {{- end }}
 ---
@@ -105,10 +128,19 @@ spec:
     - origin: https://codeload.github.com
     - origin: https://*.githubusercontent.com
     {{- with $v.clusterRead }}
-    {{- if and .enabled .apiServerOrigin }}
-    # The cluster's API server for clusterRead (the ServiceAccount token is the
-    # pod's own; tunnelled).
+    {{- if .enabled }}
+    {{- if not .apiServerOrigin }}
+    {{- fail (printf "%s.clusterRead with egress.enabled needs clusterRead.apiServerOrigin (https://<KUBERNETES_SERVICE_HOST>): the run pod mounts no ServiceAccount token and reaches the API server only through the egress proxy" $agent.key) }}
+    {{- end }}
+    # The cluster's API server for clusterRead. The pod holds no
+    # ServiceAccount token: the proxy mints one for the pod's own
+    # ServiceAccount and sets it, and the core-controller gives the pod a
+    # kubeconfig for this origin (docs/adr/0065 §5).
     - origin: {{ .apiServerOrigin }}
+      auth:
+        header: Authorization
+        scheme: bearer
+        serviceAccountToken: {}
     {{- end }}
     {{- end }}
     {{- range $v.extraEgressDestinations }}

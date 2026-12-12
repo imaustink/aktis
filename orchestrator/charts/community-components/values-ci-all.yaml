@@ -102,10 +102,19 @@ claudeCodeSweAgent:
   # entry, so both are dry-run applied against the API server.
   clusterRead:
     enabled: true
+    # Renders the API server destination with auth.serviceAccountToken.
+    apiServerOrigin: https://10.96.0.1
     extraRules:
       - apiGroups: ["cert-manager.io"]
         resources: ["*"]
         verbs: ["get", "list", "watch"]
+  # Renders a passed-through destination with auth.pocketIDPasskey (no
+  # header), so the CRD's rules for it are dry-run applied too.
+  extraEgressDestinations:
+    - origin: https://pocket-id.example.invalid
+      auth:
+        pocketIDPasskey:
+          secretKeyRef: {name: preview-agent-passkey, key: credential.json}
 
 # E2E-only test double. Validated here anyway: it is a real chart template that
 # renders a real Agent CR, and the acknowledgement flag below is exactly the

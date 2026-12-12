@@ -18,6 +18,7 @@ import (
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/agentrun"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/gateway"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/messaging"
 )
 
 // fakeAgentWorkflow plays one bridged agent workflow: it records the signals
@@ -205,6 +206,34 @@ func TestAgentDownRejectsABadSignatureOrBody(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, post(t, channel(wf), agentPath+"/down", []byte(`{"after":0}`), false).Code)
 	require.Equal(t, http.StatusBadRequest, post(t, channel(wf), agentPath+"/down", []byte(`nope`), true).Code)
 	require.Zero(t, wf.queries)
+}
+
+// An agent pod holds only its own run's key, so it can neither post up for
+// another run nor read another workflow's outbox; nor does the master key,
+// or a tool run's key for the same IDs, open the channel.
+func TestAgentChannelRejectsOtherRunsKeys(t *testing.T) {
+	const victim = "/callback/wf-victim/agentrun-victim"
+	attacker := messaging.DeriveRunKey(testSecret, messaging.AgentRunKey, "wf-attacker", "agentrun-attacker")
+	for name, key := range map[string]string{
+		"another run's key":           attacker,
+		"same run ID, other workflow": messaging.DeriveRunKey(testSecret, messaging.AgentRunKey, "wf-attacker", "agentrun-victim"),
+		"tool key for the same IDs":   messaging.DeriveRunKey(testSecret, messaging.ToolRunKey, "wf-victim", "agentrun-victim"),
+		"the master key":              testSecret,
+	} {
+		t.Run(name, func(t *testing.T) {
+			wf := &fakeAgentWorkflow{}
+			up := postSignedWith(channel(wf), victim+"/up", key, []byte(`{"agent_run_id":"agentrun-victim","seq":1,"ts":"t","type":"ready"}`))
+			require.Equal(t, http.StatusUnauthorized, up.Code)
+			down := postSignedWith(channel(wf), victim+"/down", key, []byte(`{"after":0}`))
+			require.Equal(t, http.StatusUnauthorized, down.Code)
+			require.Empty(t, wf.names)
+			require.Zero(t, wf.queries)
+		})
+	}
+	// The attacker's own key still works on its own path.
+	own := postSignedWith(channel(&fakeAgentWorkflow{}), "/callback/wf-attacker/agentrun-attacker/up", attacker,
+		[]byte(`{"agent_run_id":"agentrun-attacker","seq":1,"ts":"t","type":"ready"}`))
+	require.Equal(t, http.StatusAccepted, own.Code)
 }
 
 // A signaler that cannot query (a test double, not a real client) leaves the

@@ -6,12 +6,17 @@
 #
 #   {"port": 8443, "path": "/x", "authorization": "Bearer <the real token>"}
 #
-# Three ports, three origins, because an egress origin is scheme://host:port:
+# Four ports, four origins, because an egress origin is scheme://host:port:
 #   8443  listed in the spec's EgressPolicy WITH auth  -> the proxy terminates
 #         TLS (the pod sees the aktis CA) and injects the Secret's token
 #   9443  listed WITHOUT auth                          -> tunnelled; the pod
 #         sees this server's own certificate
 #   10443 not listed                                   -> the proxy refuses it
+#   11443 a fake Pocket ID, listed with auth.pocketIDPasskey -> the proxy
+#         signs in (login start/finish below) and sets the session cookie on
+#         the paths that get it; every other path echoes the Cookie header it
+#         received. Finish checks the assertion's challenge and origin, not
+#         its signature (the proxy's unit tests do that).
 #
 # Its certificate is signed by a throwaway CA bootstrap-secrets.sh generates
 # (Secret fake-https-echo-tls); the proxy trusts that CA through
@@ -39,6 +44,49 @@ data:
         res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) }).end(body);
       }).listen(port, () => console.log(`fake-https-echo listening on ${port}`));
     }
+    const crypto = require("node:crypto");
+    const logins = new Map(); // __Host-session -> challenge
+    https.createServer(tls, (req, res) => {
+      const url = new URL(req.url, `https://${req.headers.host}`);
+      const cookies = {};
+      for (const part of (req.headers.cookie ?? "").split(";")) {
+        const i = part.indexOf("=");
+        if (i > 0) cookies[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+      }
+      const json = (status, obj, setCookie) => {
+        const body = JSON.stringify(obj);
+        const headers = { "content-type": "application/json", "content-length": Buffer.byteLength(body) };
+        if (setCookie) headers["set-cookie"] = setCookie;
+        res.writeHead(status, headers).end(body);
+      };
+      if (url.pathname === "/api/webauthn/login/start" && req.method === "GET") {
+        const challenge = crypto.randomBytes(32).toString("base64url");
+        const sid = crypto.randomBytes(16).toString("base64url");
+        logins.set(sid, challenge);
+        return json(200, { challenge, rpId: url.hostname, timeout: 60000 }, [`__Host-session=${sid}; Path=/; Secure; HttpOnly`]);
+      }
+      if (url.pathname === "/api/webauthn/login/finish" && req.method === "POST") {
+        let raw = "";
+        req.on("data", (c) => (raw += c));
+        req.on("end", () => {
+          const challenge = logins.get(cookies["__Host-session"]);
+          logins.delete(cookies["__Host-session"]);
+          let ok = false;
+          try {
+            const a = JSON.parse(raw);
+            const cd = JSON.parse(Buffer.from(a.response.clientDataJSON, "base64url").toString("utf8"));
+            ok = !!challenge && cd.type === "webauthn.get" && cd.challenge === challenge &&
+              cd.origin === `https://${req.headers.host}` && !!a.response.signature && !!a.response.authenticatorData;
+          } catch {}
+          if (!ok) return json(400, { error: "assertion refused" });
+          const jwt = [{ alg: "ES256" }, { sub: "e2e-agent", exp: Math.floor(Date.now() / 1000) + 3600 }]
+            .map((o) => Buffer.from(JSON.stringify(o)).toString("base64url")).join(".") + ".sig";
+          json(200, { id: "e2e-agent" }, [`__Host-access_token=${jwt}; Path=/; Secure; HttpOnly`, "__Host-known_browser=kb; Path=/; Secure"]);
+        });
+        return;
+      }
+      json(200, { echo: "E2E-POCKET-ID", path: req.url, cookie: req.headers.cookie ?? null }, ["__Host-access_token=leaked; Path=/"]);
+    }).listen(11443, () => console.log("fake-https-echo (Pocket ID) listening on 11443"));
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -61,6 +109,7 @@ spec:
             - { name: auth, containerPort: 8443 }
             - { name: tunnel, containerPort: 9443 }
             - { name: denied, containerPort: 10443 }
+            - { name: pocket-id, containerPort: 11443 }
           volumeMounts:
             - { name: script, mountPath: /srv }
             - { name: tls, mountPath: /tls, readOnly: true }
@@ -85,3 +134,4 @@ spec:
     - { name: auth, port: 8443, targetPort: 8443 }
     - { name: tunnel, port: 9443, targetPort: 9443 }
     - { name: denied, port: 10443, targetPort: 10443 }
+    - { name: pocket-id, port: 11443, targetPort: 11443 }

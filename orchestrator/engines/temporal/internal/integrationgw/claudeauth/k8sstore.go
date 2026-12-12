@@ -182,7 +182,7 @@ func (s *K8sSecretStore) ListSubjects(ctx context.Context, kind Kind) ([]string,
 }
 
 // Set implements Store; a failure is logged and ignored, as in the TS store.
-// Callers that must know (the renewer, the write-back route) read back.
+// Callers that must know (the renewer) read back.
 func (s *K8sSecretStore) Set(ctx context.Context, subject string, record Record) error {
 	if err := s.set(ctx, subject, record); err != nil {
 		s.logf("K8sSecretClaudeTokenStore.set failed (ignored): %v", err)

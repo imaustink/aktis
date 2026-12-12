@@ -391,6 +391,16 @@ egress:
   secretCacheTTL: 30s
   # Also require each request to come from its run's pod IP.
   verifySourceIP: true
+  # Secrets (in runNamespace) holding a static Claude Code login that an
+  # EgressPolicy's claudeOAuth.secretKeyRef names: the proxy renews such a
+  # login itself and writes the rotated tokens back, so it needs `update` on
+  # them. Linked logins (claudeOAuth.identityProvider) need nothing here.
+  writableSecrets: []
+  # Where the proxy asks integration-gateway for a renewed linked Claude login
+  # (POST /claude-auth/api/credential with the run's grant). Empty: this
+  # release's integration-gateway Service when integration-gateway.enabled,
+  # otherwise the URL in the run's grant (the gateway's public URL).
+  claudeCredentialURL: ""
   # NetworkPolicy peers for agent pods. dnsPodLabels select the cluster DNS
   # pods in any namespace (empty: port 53 to anywhere). callback.podLabels
   # select the engine gateway's callback listener (empty: any pod in the
@@ -405,6 +415,12 @@ egress:
   # always there). Anything listed bypasses the proxy, so the NetworkPolicy
   # must allow it some other way.
   noProxy: []
+  # ServiceAccounts in runNamespace the proxy may mint tokens for, for
+  # EgressPolicy auth.serviceAccountToken (agent pods mount no token; the
+  # proxy sets one for the pod's own ServiceAccount on requests to the API
+  # server). Empty: any ServiceAccount there, which lets the proxy mint for
+  # any of them. List the agent runtimes' ServiceAccounts to narrow it.
+  tokenServiceAccounts: []
   # Extra roots the proxy trusts upstream (a private registry's CA, ...): a
   # ConfigMap key in the release namespace.
   upstreamCA:

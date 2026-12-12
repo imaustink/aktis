@@ -90,6 +90,10 @@ type egressAuth struct {
 	SecretKeyRef     *secretKeySelector `json:"secretKeyRef"`
 	IdentityProvider string             `json:"identityProvider"`
 	GitHubApp        *egressGitHubApp   `json:"githubApp"`
+	ClaudeOAuth      *egressClaudeOAuth `json:"claudeOAuth"`
+	// ServiceAccountToken is `{}`: a token for the run pod's ServiceAccount.
+	ServiceAccountToken *struct{}              `json:"serviceAccountToken"`
+	PocketIDPasskey     *egressPocketIDPasskey `json:"pocketIDPasskey"`
 }
 
 type egressDestination struct {
@@ -120,6 +124,12 @@ func (a egressAuth) sourceKind() string {
 		return "identityProvider"
 	case a.GitHubApp != nil:
 		return "githubApp"
+	case a.ClaudeOAuth != nil:
+		return "claudeOAuth"
+	case a.ServiceAccountToken != nil:
+		return "serviceAccountToken"
+	case a.PocketIDPasskey != nil:
+		return "pocketIDPasskey"
 	}
 	return "none"
 }

@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/informers"
@@ -33,6 +36,20 @@ type Store interface {
 	PodIPs(namespace, run string) []string
 	// SecretValue reads one Secret key.
 	SecretValue(ctx context.Context, namespace, name, key string) ([]byte, error)
+	// RunPod is the run's live (Pending or Running) pod, nil when it has none.
+	RunPod(namespace, run string) *runPod
+	// ServiceAccountToken mints a token for the pod's ServiceAccount through
+	// the TokenRequest API, bound to the pod, with the API server's default
+	// audience, valid for about ttl. Returns the token and when it expires.
+	ServiceAccountToken(ctx context.Context, namespace string, pod *runPod, ttl time.Duration) (string, time.Time, error)
+}
+
+// runPod is the identity of a run's pod: what a ServiceAccount token is
+// minted for and bound to.
+type runPod struct {
+	Name           string
+	UID            string
+	ServiceAccount string
 }
 
 // errNotFound marks a run or revision that does not exist.
@@ -188,6 +205,52 @@ func (s *K8sStore) PodIPs(namespace, run string) []string {
 		}
 	}
 	return ips
+}
+
+func (s *K8sStore) RunPod(namespace, run string) *runPod {
+	if namespace != s.namespace {
+		return nil
+	}
+	objs, _ := s.pods.ByIndex(podsByRun, run)
+	var live []*corev1.Pod
+	for _, o := range objs {
+		p := o.(*corev1.Pod)
+		if p.DeletionTimestamp == nil && (p.Status.Phase == corev1.PodRunning || p.Status.Phase == corev1.PodPending) {
+			live = append(live, p)
+		}
+	}
+	if len(live) == 0 {
+		return nil
+	}
+	// A run's Job has backoffLimit 0, so normally one pod; pick deterministically.
+	sort.Slice(live, func(i, j int) bool { return live[i].Name < live[j].Name })
+	p := live[0]
+	sa := p.Spec.ServiceAccountName
+	if sa == "" {
+		sa = "default"
+	}
+	return &runPod{Name: p.Name, UID: string(p.UID), ServiceAccount: sa}
+}
+
+func (s *K8sStore) ServiceAccountToken(ctx context.Context, namespace string, pod *runPod, ttl time.Duration) (string, time.Time, error) {
+	if namespace != s.namespace {
+		return "", time.Time{}, fmt.Errorf("namespace %q is not served", namespace)
+	}
+	secs := int64(ttl / time.Second)
+	tr, err := s.core.CoreV1().ServiceAccounts(namespace).CreateToken(ctx, pod.ServiceAccount, &authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{
+			// No audiences: the API server's own.
+			ExpirationSeconds: &secs,
+			BoundObjectRef:    &authenticationv1.BoundObjectReference{APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: types.UID(pod.UID)},
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("TokenRequest for ServiceAccount %s/%s: %w", namespace, pod.ServiceAccount, err)
+	}
+	if tr.Status.Token == "" {
+		return "", time.Time{}, fmt.Errorf("TokenRequest for ServiceAccount %s/%s returned no token", namespace, pod.ServiceAccount)
+	}
+	return tr.Status.Token, tr.Status.ExpirationTimestamp.Time, nil
 }
 
 func (s *K8sStore) SecretValue(ctx context.Context, namespace, name, key string) ([]byte, error) {

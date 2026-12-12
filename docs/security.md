@@ -140,8 +140,31 @@ A pod agent's two-way channel uses the same URL and secret
 ([messaging.md](messaging.md#agents-in-a-cluster)), and there the secret is
 required: the gateway refuses an unsigned or mis-signed `up` or `down` with
 401, so knowing a run's id is not enough to speak for its agent or read its
-prompts and tool results. The secret is the gateway's one callback secret,
-shared by every run it launches, not a per-run key.
+prompts and tool results.
+
+`AKTIS_CALLBACK_SECRET` is a **per-run key**, so a pod that reads its own env
+(an agent pod runs model-driven shell, so assume it does) can sign only for
+its own run:
+
+- The engine holds one master key (`AGENT_CALLBACK_SECRET`, gateway and
+  worker only). For each run the worker derives
+  `HMAC-SHA256(master, kind ‖ workflowId ‖ runId)`, with `kind` `agentrun` or
+  `toolrun` and the IDs its callback URL `<base>/callback/<workflowId>/<runId>`
+  carries ([runkey.go](../orchestrator/engines/temporal/internal/messaging/runkey.go)).
+- It writes that key into a Secret `<run>-callback` owned by the AgentRun or
+  ToolRun (garbage-collected with it) and names it in `spec.callback.secretRef`;
+  core-controller passes it to the pod by `secretKeyRef`.
+- The gateway derives the key again from the request path and verifies with
+  it. A signature made with another run's key, with the same run ID under
+  another workflow, with a tool run's key on an agent route (or the reverse),
+  or with the master key itself is refused with 401. The workflow ID is part
+  of the key because a `down` poll reads that workflow's outbox.
+
+The master key never reaches a run's pod. Anyone who can create an AgentRun
+or ToolRun can still point `spec.callback.secretRef` at any Secret in its
+namespace. Keep CR creation to the engine, and where you can, keep the
+master's Secret out of the run namespace (temporal-engine `catalog.namespace`,
+which defaults to the release namespace, where the master lives).
 
 See [docs/messaging.md](messaging.md#http-callback-security) for the full
 callback contract.
@@ -373,15 +396,60 @@ bounds what that buys an attacker:
   (no `auth`) are not intercepted.
 - **What still reaches the pod.** `secretEnv` entries no policy injects
   (e.g. a preview environment's test identity), the App ID and installation
-  ID (not secrets), the ServiceAccount token, and for Claude Remote Control
-  the claude.ai login (`CLAUDE_LOGIN_CREDENTIALS_JSON`), whose refresh token
-  rotates in-pod. Inject these through an EgressPolicy where the protocol
+  ID (not secrets). Inject these through an EgressPolicy where the protocol
   allows it.
-- **The proxy itself** holds the HMAC key and can read every Secret in the
-  run namespace (`get` only, no list/watch). It logs decisions and counts
-  (`/metrics`), never header values. It is on the critical path of every run:
-  two replicas, a PDB and anti-affinity by default.
-- **Limits.** Credentials are scoped per destination, not per path: a run
+- **Claude Remote Control.** The claude.ai login (access and rotating refresh
+  token) stays with the proxy (`auth.claudeOAuth`, ADR 0065 §5 "as built").
+  The pod gets a placeholder `~/.claude/.credentials.json` that never
+  expires; the proxy swaps the access-token placeholder for the real token on
+  the Anthropic origins Remote Control uses (WebSocket upgrades included),
+  answers the CLI's own refresh with placeholders, refuses placeholders in
+  URLs, and redacts the real token from response headers and non-streaming
+  bodies. A linked login is renewed by integration-gateway only, which the
+  proxy asks with the run's grant; a static one the proxy renews itself
+  under a Secret lease and writes back. Remote Control does not run without
+  the egress proxy. Remote Control's own session tokens (derived, short-lived
+  JWTs the service hands the CLI) do reach the pod, as they must.
+- **Pocket ID sign-in.** A runtime that tests an app behind Pocket ID (a
+  preview environment's OIDC login) does not hold the test user's passkey.
+  The proxy does (`auth.pocketIDPasskey` on the Pocket ID origin): it runs
+  the WebAuthn login itself (an ES256 assertion for Pocket ID's challenge
+  and origin), caches the session until shortly before its JWT expires or
+  Pocket ID answers 401, one login at a time per passkey, and sets the
+  `__Host-access_token` cookie only on `GET`/`POST /authorize`,
+  `GET /api/users/me` and `POST /api/oidc/interactions/<id>/complete`. That
+  allow list is built in: a session on any other path (passkey enrolment
+  under `/api/webauthn/register/*`, `/api/api-keys`) would let the run give
+  itself a credential that outlives it. On every request to that origin the
+  proxy drops the pod's own Pocket ID session cookies, and on every answer
+  their `Set-Cookie`, so the browser in the pod never holds a session. What
+  the run can still do is sign in to OIDC clients as that user while it
+  runs; give the user access to the preview clients only.
+- **No ServiceAccount token.** An agent pod in egress mode sets
+  `automountServiceAccountToken: false`: it still runs as its
+  ServiceAccount (the kubelet pulls with its imagePullSecrets), but holds no
+  token to copy out and replay. A runtime that needs the Kubernetes API (the
+  SWE agent's `clusterRead`) lists the API server in an EgressPolicy with
+  `auth.serviceAccountToken`: the proxy mints a 30-minute token for the
+  pod's own ServiceAccount (TokenRequest, bound to the pod, so it dies with
+  the pod; refreshed 10 minutes before expiry), verifies the upstream with
+  the cluster CA only (the token never goes to any other host), and sets
+  `Authorization`. The controller gives such a pod a kubeconfig with the
+  origin, the proxy CA, the proxy as `proxy-url` and no credentials, and
+  keeps `NO_PROXY` from covering the API server. RBAC on the ServiceAccount
+  still decides what the run can do. Tool pods (ToolRuns) are unchanged: a
+  tool that calls the API uses its own mounted token.
+- **The proxy itself** holds the HMAC key, can read every Secret in the
+  run namespace (`get` only, no list/watch), `update` only the Secrets
+  listed in `egress.writableSecrets` (static Claude logins it renews), and
+  mint tokens for the ServiceAccounts there (`serviceaccounts/token` create;
+  narrow it with `egress.tokenServiceAccounts`). It mints one only for the
+  ServiceAccount of an authenticated run's own pod, bound to that pod. It
+  logs decisions and counts (`/metrics`), never header values. It is on the
+  critical path of every run: two replicas, a PDB and anti-affinity by
+  default.
+- **Limits.** Credentials are scoped per destination, not per path (the
+  Pocket ID session is the exception, above): a run
   allowed `api.github.com` with the App can do anything the App's token
   allows on that host (repo-scoped to the run's target repository when it
   has one, read-only on a read-only run). A continuation's write token is

@@ -45,9 +45,11 @@ toolrun:
   enabled: true
 
 callback:
-  # Secret holding the HMAC key. Two copies of the same value are needed when
-  # catalog.namespace differs from the release namespace: the gateway verifies
-  # signatures, and the controller injects the key into tool Jobs, which sign.
+  # Secret (in the release namespace) holding the callback master key. The
+  # gateway verifies with keys derived from it, and the worker derives each
+  # run's own key and writes it into a per-run Secret (<run>-callback) in
+  # catalog.namespace for that run's pod. No run pod ever gets the master,
+  # and no copy is needed in catalog.namespace.
   secretName: agent-controller-callback
   secretKey: AGENT_CALLBACK_SECRET
   # Empty derives the in-cluster Service URL for this release.

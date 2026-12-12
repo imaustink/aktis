@@ -48,8 +48,15 @@ type Ensurer struct {
 	// rechecked is the IndexVersion each stale Corpus's loop was already
 	// asked to re-read under. Once per process is enough: the loop forces at
 	// most one full pass per version, so asking every minute while that pass
-	// runs (or after it failed) would only grow its history.
+	// runs (or after it failed) would only grow its history. Keyed by
+	// recheckKey: a Corpus deleted and created again under its name is a new
+	// Corpus, with no full pass under any version, and is asked afresh.
 	rechecked map[string]string
+}
+
+// recheckKey identifies one Corpus, not one name, in Ensurer.rechecked.
+func recheckKey(s *Synced) string {
+	return s.Name + "\x00" + s.UID
 }
 
 func (e *Ensurer) logf(format string, args ...any) {
@@ -99,6 +106,23 @@ func (e *Ensurer) Tick(ctx context.Context) {
 		}
 		e.recheckIfStale(ctx, s)
 	}
+	e.forgetGone(synced)
+}
+
+// forgetGone drops what rechecked remembers about Corpora no longer synced
+// (deleted, or no longer syncing), so it holds only what is listed.
+func (e *Ensurer) forgetGone(synced []*Synced) {
+	listed := make(map[string]bool, len(synced))
+	for _, s := range synced {
+		listed[recheckKey(s)] = true
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for key := range e.rechecked {
+		if !listed[key] {
+			delete(e.rechecked, key)
+		}
+	}
 }
 
 // recheckIfStale signals the Corpus's loop to re-read it when its status
@@ -112,19 +136,19 @@ func (e *Ensurer) recheckIfStale(ctx context.Context, s *Synced) {
 		e.rechecked = map[string]string{}
 	}
 	if s.IndexVersion == e.IndexVersion {
-		delete(e.rechecked, s.Name)
+		delete(e.rechecked, recheckKey(s))
 		e.mu.Unlock()
 		return
 	}
-	asked := e.rechecked[s.Name] == e.IndexVersion
-	e.rechecked[s.Name] = e.IndexVersion
+	asked := e.rechecked[recheckKey(s)] == e.IndexVersion
+	e.rechecked[recheckKey(s)] = e.IndexVersion
 	e.mu.Unlock()
 	if asked {
 		return
 	}
 	if err := e.Client.SignalWorkflow(ctx, WorkflowID(e.TaskQueue, s.Name), "", RecheckSignal, nil); err != nil {
 		e.mu.Lock()
-		delete(e.rechecked, s.Name)
+		delete(e.rechecked, recheckKey(s))
 		e.mu.Unlock()
 		e.logf("sync %s: could not ask its loop to re-index: %v", s.Name, err)
 		return

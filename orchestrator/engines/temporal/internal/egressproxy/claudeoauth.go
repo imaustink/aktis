@@ -1,0 +1,767 @@
+package egressproxy
+
+// claudeOAuth: a claude.ai login (Claude Code's `~/.claude/.credentials.json`)
+// that the proxy holds and renews, so the agent pod only ever holds a
+// placeholder copy (docs/adr/0065 §5, core-controller's
+// api/v1alpha2/egress_claudeoauth.go).
+//
+// What the pod has: the same file with placeholder access and refresh tokens
+// and an expiresAt in 2100, so the CLI never refreshes. What the proxy does:
+//
+//   - sets the real access token on requests that present the placeholder,
+//     and only those: Remote Control also authenticates some requests with
+//     session tokens of its own, which pass untouched;
+//   - answers a refresh the CLI sends anyway (POST /v1/oauth/token with the
+//     refresh placeholder) itself, with placeholders: the placeholder is
+//     never forwarded, and the real refresh token is never spent by the pod;
+//   - refreshes the real login when it nears expiry. Anthropic rotates the
+//     refresh token on every refresh, so exactly one party may spend it:
+//       - secretKeyRef: the proxy, under a lease annotation on the Secret
+//         taken with a resourceVersion-conditional update (so concurrent
+//         runs and proxy replicas refresh once), then writes the rotated
+//         login back before releasing it;
+//       - identityProvider: the integration gateway, which already
+//         serializes refreshes per subject (its claudeCredentialRefresh
+//         workflow) and sweeps idle links. The proxy asks it for a fresh copy
+//         with the run's credential grant, and never refreshes that login
+//         itself;
+//   - strips the real token from response headers and non-streaming bodies.
+//
+// Tokens are never set in a URL or a request body: a request whose query
+// carries a placeholder is refused, and a body is forwarded as sent (a
+// placeholder echoed into a prompt must not come back as the real token).
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+)
+
+type egressClaudeOAuth struct {
+	SecretKeyRef     *secretKeySelector `json:"secretKeyRef"`
+	IdentityProvider string             `json:"identityProvider"`
+}
+
+// Claude Code's OAuth client, as its CLI ships it (TOKEN_URL and CLIENT_ID of
+// @anthropic-ai/claude-code 2.1.322, the runtime image's pinned version).
+const (
+	ClaudeTokenURL = "https://platform.claude.com/v1/oauth/token"
+	ClaudeClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+)
+
+// claudeTokenPath is the token endpoint's path on every origin Claude Code
+// has used for it (platform.claude.com now, console.anthropic.com before).
+const claudeTokenPath = "/v1/oauth/token"
+
+// The run's credential grant (core-controller ClaudeCredentialGrantEnvs):
+// where and with what the proxy asks the gateway for a linked login.
+const (
+	claudeGrantURLEnv   = "CLAUDE_CREDENTIALS_WRITEBACK_URL"
+	claudeGrantTokenEnv = "CLAUDE_CREDENTIALS_WRITEBACK_TOKEN"
+)
+
+const (
+	// claudeRefreshMargin: a login expiring sooner is renewed before use. Below
+	// the gateway's own read-path margin (30m), so asking it always refreshes.
+	claudeRefreshMargin = 10 * time.Minute
+	// claudeRecheck: a cached login is re-read at least this often, so a
+	// Secret rotated by hand (or by another replica) is picked up.
+	claudeRecheck = 5 * time.Minute
+	// claudeAskEvery throttles asking the gateway again for a login it could
+	// not renew.
+	claudeAskEvery = 30 * time.Second
+	// claudeLeaseDuration bounds how long a refresh may hold a Secret's lease.
+	claudeLeaseDuration = time.Minute
+	// ClaudeLeaseAnnotation marks the Secret whose login a proxy is
+	// refreshing: "<holder> <unix ms until>".
+	ClaudeLeaseAnnotation = "egress.aktis.ai/claude-refresh-lease"
+	// claudePlaceholderTTL is the expires_in of a placeholder refresh answer.
+	claudePlaceholderTTL = 365 * 24 * time.Hour
+	// maxClaudeTokenBody bounds a token request body the proxy reads.
+	maxClaudeTokenBody = 64 << 10
+)
+
+func claudeOAuthID(namespace string, c egressClaudeOAuth) string {
+	if c.IdentityProvider != "" {
+		return "idp-" + c.IdentityProvider
+	}
+	if c.SecretKeyRef != nil {
+		return "secret-" + placeholderDigest(namespace+"/"+c.SecretKeyRef.Name+"/"+c.SecretKeyRef.Key)
+	}
+	return ""
+}
+
+func claudeOAuthPlaceholder(namespace string, c egressClaudeOAuth) string {
+	return PlaceholderPrefix + "claudeoauth-" + claudeOAuthID(namespace, c)
+}
+
+func claudeOAuthRefreshPlaceholder(namespace string, c egressClaudeOAuth) string {
+	return PlaceholderPrefix + "claudeoauth-refresh-" + claudeOAuthID(namespace, c)
+}
+
+// SecretWriter is the Store capability a secretKeyRef login's refresh needs:
+// uncached reads with a resourceVersion and conditional updates. Without it
+// such a login is served as stored and never refreshed.
+type SecretWriter interface {
+	SecretObject(ctx context.Context, namespace, name string) (*corev1.Secret, error)
+	// UpdateSecret fails with a Conflict when the resourceVersion is stale.
+	UpdateSecret(ctx context.Context, s *corev1.Secret) (*corev1.Secret, error)
+}
+
+// claudeLogin is one parsed credentials file. raw never leaves the proxy.
+type claudeLogin struct {
+	raw          string
+	accessToken  string
+	refreshToken string
+	expiresAt    time.Time // zero: unknown
+	scopes       []string
+	fetched      time.Time
+}
+
+// parseClaudeLogin reads a credentials file: nested under claudeAiOauth, or
+// flat.
+func parseClaudeLogin(raw string) (*claudeLogin, error) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &root); err != nil || root == nil {
+		return nil, errors.New("not a credentials file")
+	}
+	inner := root
+	if v, ok := root["claudeAiOauth"]; ok {
+		inner = nil
+		if err := json.Unmarshal(v, &inner); err != nil || inner == nil {
+			return nil, errors.New("claudeAiOauth is not an object")
+		}
+	}
+	l := &claudeLogin{raw: raw}
+	_ = json.Unmarshal(inner["accessToken"], &l.accessToken)
+	_ = json.Unmarshal(inner["refreshToken"], &l.refreshToken)
+	_ = json.Unmarshal(inner["scopes"], &l.scopes)
+	var exp any
+	if json.Unmarshal(inner["expiresAt"], &exp) == nil {
+		var ms float64
+		switch v := exp.(type) {
+		case float64:
+			ms = v
+		case string:
+			ms, _ = strconv.ParseFloat(strings.TrimSpace(v), 64)
+		}
+		if ms > 0 && !math.IsInf(ms, 0) {
+			l.expiresAt = time.UnixMilli(int64(ms))
+		}
+	}
+	if l.accessToken == "" {
+		return nil, errors.New("credentials file has no accessToken")
+	}
+	return l, nil
+}
+
+// due: inside the margin of expiry, or of unknown expiry.
+func (l *claudeLogin) due(now time.Time) bool {
+	return l.expiresAt.IsZero() || !now.Before(l.expiresAt.Add(-claudeRefreshMargin))
+}
+
+// mergeClaudeRefresh is raw with new tokens and expiry, every other field
+// kept (subscription type, rate-limit tier, MCP entries...).
+func mergeClaudeRefresh(raw, access, refresh string, expiresAt time.Time, scopes []string) (string, error) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &root); err != nil {
+		return "", err
+	}
+	nested := false
+	inner := root
+	if v, ok := root["claudeAiOauth"]; ok {
+		nested = true
+		if err := json.Unmarshal(v, &inner); err != nil {
+			return "", err
+		}
+	}
+	set := func(k string, v any) {
+		b, _ := json.Marshal(v)
+		inner[k] = b
+	}
+	set("accessToken", access)
+	set("refreshToken", refresh)
+	set("expiresAt", expiresAt.UnixMilli())
+	if len(scopes) > 0 {
+		set("scopes", scopes)
+	}
+	if nested {
+		b, _ := json.Marshal(inner)
+		root["claudeAiOauth"] = b
+	}
+	b, err := json.Marshal(root)
+	return string(b), err
+}
+
+type claudeFlight struct {
+	done  chan struct{}
+	login *claudeLogin
+	err   error
+}
+
+// claudeLogins resolves and renews claudeOAuth logins for runs.
+type claudeLogins struct {
+	store    Store
+	writer   SecretWriter
+	http     *http.Client
+	now      func() time.Time
+	tokenURL string
+	clientID string
+	// gatewayURL, when set, replaces the URL of a run's credential grant (an
+	// in-cluster address for the integration gateway).
+	gatewayURL string
+	holder     string
+	metrics    *Metrics
+	log        *slog.Logger
+
+	mu      sync.Mutex
+	cache   map[string]*claudeLogin
+	flights map[string]*claudeFlight
+	force   map[string]bool
+	asked   map[string]time.Time
+}
+
+func newClaudeLogins(cfg Config, st Store, hc *http.Client, metrics *Metrics, log *slog.Logger) *claudeLogins {
+	c := &claudeLogins{
+		store: st, http: hc, now: time.Now, tokenURL: cfg.ClaudeTokenURL, clientID: cfg.ClaudeClientID,
+		gatewayURL: cfg.ClaudeCredentialURL, holder: cfg.Holder, metrics: metrics, log: log,
+		cache: map[string]*claudeLogin{}, flights: map[string]*claudeFlight{}, force: map[string]bool{}, asked: map[string]time.Time{},
+	}
+	if w, ok := st.(SecretWriter); ok {
+		c.writer = w
+	}
+	if c.tokenURL == "" {
+		c.tokenURL = ClaudeTokenURL
+	}
+	if c.clientID == "" {
+		c.clientID = ClaudeClientID
+	}
+	if c.holder == "" {
+		c.holder = "egress-proxy"
+	}
+	return c
+}
+
+// key names a login: a Secret key is one login for every run; a linked login
+// is the run's own (its grant names the subject).
+func claudeKey(run *agentRun, cand *authCandidate) string {
+	c := cand.auth.ClaudeOAuth
+	if c.SecretKeyRef != nil {
+		return "secret|" + cand.namespace + "/" + c.SecretKeyRef.Name + "/" + c.SecretKeyRef.Key
+	}
+	return "idp|" + run.Metadata.Namespace + "/" + run.Metadata.Name + "|" + c.IdentityProvider
+}
+
+func (c *claudeLogins) accessToken(ctx context.Context, creds *credentials, run *agentRun, rev *agentRevision, cand *authCandidate) (string, error) {
+	l, err := c.get(ctx, creds, run, rev, cand)
+	if err != nil {
+		return "", err
+	}
+	return l.accessToken, nil
+}
+
+// invalidate makes the next use re-read the login and renew it (after a 401).
+func (c *claudeLogins) invalidate(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.cache, key)
+	c.force[key] = true
+}
+
+// get is the login for cand, renewed when due; concurrent callers for one
+// login share one load.
+func (c *claudeLogins) get(ctx context.Context, creds *credentials, run *agentRun, rev *agentRevision, cand *authCandidate) (*claudeLogin, error) {
+	key := claudeKey(run, cand)
+	now := c.now()
+	c.mu.Lock()
+	prev := c.cache[key]
+	if prev != nil && !c.force[key] && !prev.due(now) && now.Sub(prev.fetched) < claudeRecheck {
+		c.mu.Unlock()
+		return prev, nil
+	}
+	if f, ok := c.flights[key]; ok {
+		c.mu.Unlock()
+		select {
+		case <-f.done:
+			return f.login, f.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	force := c.force[key]
+	f := &claudeFlight{done: make(chan struct{})}
+	c.flights[key] = f
+	c.mu.Unlock()
+
+	// Detached from the request: a client that goes away must not abandon a
+	// refresh halfway (the rotated token would be lost).
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeLeaseDuration)
+	if cand.auth.ClaudeOAuth.SecretKeyRef != nil {
+		f.login, f.err = c.loadSecret(lctx, cand.namespace, *cand.auth.ClaudeOAuth.SecretKeyRef, force)
+	} else {
+		f.login, f.err = c.loadLinked(lctx, creds, key, run, rev, cand.auth.ClaudeOAuth.IdentityProvider, prev, force)
+	}
+	cancel()
+
+	c.mu.Lock()
+	delete(c.flights, key)
+	if f.err == nil {
+		c.cache[key] = f.login
+		delete(c.force, key)
+	}
+	c.mu.Unlock()
+	close(f.done)
+	return f.login, f.err
+}
+
+func (c *claudeLogins) parse(raw, source string) (*claudeLogin, error) {
+	l, err := parseClaudeLogin(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, &credentialError{fmt.Sprintf("claudeOAuth %s: %v", source, err)}
+	}
+	l.fetched = c.now()
+	return l, nil
+}
+
+// loadLinked: the run's linked login, from its credential Secret, renewed by
+// the gateway when due.
+func (c *claudeLogins) loadLinked(ctx context.Context, creds *credentials, key string, run *agentRun, rev *agentRevision, provider string, prev *claudeLogin, force bool) (*claudeLogin, error) {
+	raw, err := creds.identityProviderValue(ctx, run, rev, provider)
+	if err != nil {
+		return nil, err
+	}
+	l, err := c.parse(raw, "identityProvider "+provider)
+	if err != nil {
+		return nil, err
+	}
+	// The gateway may have handed out a newer copy than the run started with.
+	if prev != nil && prev.expiresAt.After(l.expiresAt) {
+		cp := *prev
+		cp.fetched = c.now()
+		l = &cp
+	}
+	if !force && !l.due(c.now()) {
+		return l, nil
+	}
+	c.mu.Lock()
+	last := c.asked[key]
+	throttled := c.now().Sub(last) < claudeAskEvery
+	if !throttled {
+		c.asked[key] = c.now()
+	}
+	c.mu.Unlock()
+	if throttled {
+		return l, nil
+	}
+	fresh, err := c.askGateway(ctx, run)
+	if err != nil {
+		c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "gateway", "outcome", "failed")
+		c.log.Warn("claudeOAuth: could not renew a linked login; serving the one the run has", "run", run.Metadata.Name, "provider", provider, "error", err.Error())
+		return l, nil
+	}
+	if f, err := c.parse(fresh, "gateway"); err == nil && !f.expiresAt.Before(l.expiresAt) {
+		c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "gateway", "outcome", "renewed")
+		return f, nil
+	}
+	return l, nil
+}
+
+// askGateway fetches the run's linked login from the integration gateway
+// with the run's grant (POST, `Authorization: Bearer <grant>`), which answers
+// `{"credentialsJson": ...}`, refreshed first when due.
+func (c *claudeLogins) askGateway(ctx context.Context, run *agentRun) (string, error) {
+	var grantURL, grant string
+	for _, e := range run.Spec.SecretEnv {
+		if e.Name != claudeGrantURLEnv && e.Name != claudeGrantTokenEnv {
+			continue
+		}
+		v, err := c.store.SecretValue(ctx, run.Metadata.Namespace, e.SecretRef.Name, e.SecretRef.Key)
+		if err != nil {
+			return "", err
+		}
+		if e.Name == claudeGrantURLEnv {
+			grantURL = strings.TrimSpace(string(v))
+		} else {
+			grant = strings.TrimSpace(string(v))
+		}
+	}
+	if c.gatewayURL != "" {
+		grantURL = c.gatewayURL
+	}
+	if grantURL == "" || grant == "" {
+		return "", errors.New("the run has no credential grant")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, grantURL, strings.NewReader("{}"))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+grant)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("gateway answered %d", res.StatusCode)
+	}
+	var body struct {
+		CredentialsJSON string `json:"credentialsJson"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&body); err != nil || body.CredentialsJSON == "" {
+		return "", errors.New("gateway answered no credentialsJson")
+	}
+	return body.CredentialsJSON, nil
+}
+
+// loadSecret: a login in a Secret key, refreshed in place when due.
+func (c *claudeLogins) loadSecret(ctx context.Context, ns string, ref secretKeySelector, force bool) (*claudeLogin, error) {
+	source := fmt.Sprintf("secretKeyRef %s/%s", ns, ref.Name)
+	if c.writer == nil {
+		raw, err := c.store.SecretValue(ctx, ns, ref.Name, ref.Key)
+		if err != nil {
+			return nil, &credentialError{fmt.Sprintf("claudeOAuth %s: %v", source, err)}
+		}
+		return c.parse(string(raw), source)
+	}
+	deadline := c.now().Add(claudeLeaseDuration + 10*time.Second)
+	for {
+		sec, err := c.writer.SecretObject(ctx, ns, ref.Name)
+		if err != nil {
+			return nil, &credentialError{fmt.Sprintf("claudeOAuth %s: %v", source, err)}
+		}
+		l, err := c.parse(string(sec.Data[ref.Key]), source)
+		if err != nil {
+			return nil, err
+		}
+		now := c.now()
+		if (!force && !l.due(now)) || l.refreshToken == "" {
+			return l, nil
+		}
+		if holder, until := leaseOf(sec); holder != "" && holder != c.holder && now.Before(until) {
+			// Someone else is refreshing it: wait for their result.
+			if now.After(deadline) {
+				return l, nil
+			}
+			select {
+			case <-ctx.Done():
+				return l, nil
+			case <-time.After(200 * time.Millisecond):
+			}
+			continue
+		}
+		leased := sec.DeepCopy()
+		if leased.Annotations == nil {
+			leased.Annotations = map[string]string{}
+		}
+		leased.Annotations[ClaudeLeaseAnnotation] = c.holder + " " + strconv.FormatInt(now.Add(claudeLeaseDuration).UnixMilli(), 10)
+		if leased, err = c.writer.UpdateSecret(ctx, leased); err != nil {
+			if apierrors.IsConflict(err) {
+				continue // someone wrote first: look again
+			}
+			c.log.Warn("claudeOAuth: cannot lease the login's Secret; serving it unrefreshed", "secret", ns+"/"+ref.Name, "error", err.Error())
+			return l, nil
+		}
+		return c.refreshLeased(ctx, leased, ref, l, source)
+	}
+}
+
+func leaseOf(s *corev1.Secret) (string, time.Time) {
+	holder, until, ok := strings.Cut(s.Annotations[ClaudeLeaseAnnotation], " ")
+	if !ok {
+		return "", time.Time{}
+	}
+	ms, err := strconv.ParseInt(until, 10, 64)
+	if err != nil {
+		return "", time.Time{}
+	}
+	return holder, time.UnixMilli(ms)
+}
+
+// refreshLeased refreshes l under the Secret's lease and writes the rotated
+// login back. From the moment Anthropic answers, the old refresh token is
+// dead and the new login is its only copy: it is written back before
+// anything else, retried across conflicts, and served even if it can't be.
+func (c *claudeLogins) refreshLeased(ctx context.Context, sec *corev1.Secret, ref secretKeySelector, l *claudeLogin, source string) (*claudeLogin, error) {
+	newRaw, err := c.refresh(ctx, l)
+	if err != nil {
+		c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "failed")
+		c.log.Warn("claudeOAuth: refresh failed; serving the stored login", "secret", sec.Namespace+"/"+sec.Name, "error", err.Error())
+		c.releaseLease(ctx, sec)
+		return l, nil
+	}
+	fresh, err := c.parse(newRaw, source)
+	if err != nil {
+		c.releaseLease(ctx, sec)
+		return l, nil
+	}
+	cur := sec
+	for attempt := 0; attempt < 10; attempt++ {
+		upd := cur.DeepCopy()
+		if upd.Data == nil {
+			upd.Data = map[string][]byte{}
+		}
+		upd.Data[ref.Key] = []byte(newRaw)
+		delete(upd.Annotations, ClaudeLeaseAnnotation)
+		if _, err = c.writer.UpdateSecret(ctx, upd); err == nil {
+			c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "renewed")
+			c.log.Info("claudeOAuth: refreshed a login", "secret", sec.Namespace+"/"+sec.Name, "expires", fresh.expiresAt.UTC().Format(time.RFC3339))
+			return fresh, nil
+		}
+		if !apierrors.IsConflict(err) {
+			break
+		}
+		if cur, err = c.writer.SecretObject(ctx, sec.Namespace, sec.Name); err != nil {
+			break
+		}
+	}
+	c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "unpersisted")
+	c.log.Error("claudeOAuth: REFRESHED BUT NOT WRITTEN BACK: the Secret's refresh token is now spent; serving the new login from memory, and the Secret will need a new login", "secret", sec.Namespace+"/"+sec.Name, "error", fmt.Sprint(err))
+	return fresh, nil
+}
+
+func (c *claudeLogins) releaseLease(ctx context.Context, sec *corev1.Secret) {
+	cur := sec
+	for attempt := 0; attempt < 3; attempt++ {
+		if holder, _ := leaseOf(cur); holder != c.holder {
+			return
+		}
+		upd := cur.DeepCopy()
+		delete(upd.Annotations, ClaudeLeaseAnnotation)
+		_, err := c.writer.UpdateSecret(ctx, upd)
+		if err == nil || !apierrors.IsConflict(err) {
+			return
+		}
+		if cur, err = c.writer.SecretObject(ctx, sec.Namespace, sec.Name); err != nil {
+			return
+		}
+	}
+}
+
+// refresh exchanges l's refresh token exactly as Claude Code does: a JSON
+// POST of grant_type, refresh_token and client_id to its token endpoint,
+// whose answer carries access_token, refresh_token (absent: unchanged),
+// expires_in and scope. It returns the rotated credentials file.
+func (c *claudeLogins) refresh(ctx context.Context, l *claudeLogin) (string, error) {
+	body, _ := json.Marshal(map[string]string{"grant_type": "refresh_token", "refresh_token": l.refreshToken, "client_id": c.clientID})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenURL, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode != http.StatusOK {
+		// The body names the OAuth error (invalid_grant: a new login is
+		// needed); it carries no token.
+		return "", fmt.Errorf("token endpoint answered %d: %s", res.StatusCode, truncate(string(raw), 200))
+	}
+	var tok struct {
+		AccessToken  string   `json:"access_token"`
+		RefreshToken string   `json:"refresh_token"`
+		ExpiresIn    *float64 `json:"expires_in"`
+		Scope        string   `json:"scope"`
+	}
+	if err := json.Unmarshal(raw, &tok); err != nil || tok.AccessToken == "" || tok.ExpiresIn == nil {
+		return "", errors.New("token endpoint answered no access_token/expires_in")
+	}
+	refresh := tok.RefreshToken
+	if refresh == "" {
+		refresh = l.refreshToken
+	}
+	return mergeClaudeRefresh(l.raw, tok.AccessToken, refresh, c.now().Add(time.Duration(*tok.ExpiresIn*float64(time.Second))), strings.Fields(tok.Scope))
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+// claudeCandidates are the rule's claudeOAuth credentials.
+func (r *rule) claudeCandidates() []*authCandidate {
+	var out []*authCandidate
+	for i := range r.auth {
+		if r.auth[i].auth.ClaudeOAuth != nil {
+			out = append(out, &r.auth[i])
+		}
+	}
+	return out
+}
+
+// claudeIntercept handles what a claudeOAuth rule answers itself, before
+// forwarding: a URL carrying a placeholder is refused, and a refresh the CLI
+// sends with the refresh placeholder is answered with placeholders. It
+// reports whether it answered.
+func (s *Server) claudeIntercept(w http.ResponseWriter, r *http.Request, id *runIdentity, rl *rule) bool {
+	cands := rl.claudeCandidates()
+	if len(cands) == 0 {
+		return false
+	}
+	if containsPlaceholder(r.URL.RawQuery) {
+		s.metrics.inc("aktis_egress_claude_refused_total", "reason", "placeholder-in-url")
+		claudeError(w, http.StatusBadRequest, "invalid_request", "aktis egress proxy: credentials are injected into the Authorization header only, never into a URL")
+		return true
+	}
+	if r.Method != http.MethodPost || r.URL.Path != claudeTokenPath {
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxClaudeTokenBody+1))
+	_ = r.Body.Close()
+	if err != nil || len(body) > maxClaudeTokenBody {
+		claudeError(w, http.StatusBadRequest, "invalid_request", "aktis egress proxy: unreadable token request")
+		return true
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	if !containsPlaceholder(string(body)) {
+		return false // not the pod's login: forward as sent
+	}
+	grant, refresh := tokenRequestFields(r.Header.Get("Content-Type"), body)
+	for _, cand := range cands {
+		if grant != "refresh_token" || refresh != claudeOAuthRefreshPlaceholder(cand.namespace, *cand.auth.ClaudeOAuth) {
+			continue
+		}
+		l, err := s.creds.claude.get(r.Context(), s.creds, id.run, id.rev, cand)
+		if err != nil {
+			msg := "credential unavailable"
+			var ce *credentialError
+			if errors.As(err, &ce) {
+				msg = ce.msg
+			}
+			claudeError(w, http.StatusBadGateway, "temporarily_unavailable", "aktis egress proxy: "+msg)
+			return true
+		}
+		s.metrics.inc("aktis_egress_claude_refreshes_answered_total")
+		s.log.Info("claudeOAuth: answered the CLI's refresh with placeholders", "run", id.name())
+		out := map[string]any{
+			"access_token":  cand.placeholder,
+			"refresh_token": refresh,
+			"expires_in":    int64(claudePlaceholderTTL.Seconds()),
+			"token_type":    "Bearer",
+		}
+		if len(l.scopes) > 0 {
+			out["scope"] = strings.Join(l.scopes, " ")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(out)
+		return true
+	}
+	s.metrics.inc("aktis_egress_claude_refused_total", "reason", "unknown-placeholder")
+	claudeError(w, http.StatusBadRequest, "invalid_grant", "aktis egress proxy: this token request carries a placeholder the proxy does not hold a login for")
+	return true
+}
+
+func claudeError(w http.ResponseWriter, status int, code, desc string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "error_description": desc})
+}
+
+// tokenRequestFields reads grant_type and refresh_token from a JSON or form
+// token request.
+func tokenRequestFields(contentType string, body []byte) (string, string) {
+	mt, _, _ := mime.ParseMediaType(contentType)
+	if mt == "application/x-www-form-urlencoded" {
+		v, err := url.ParseQuery(string(body))
+		if err != nil {
+			return "", ""
+		}
+		return v.Get("grant_type"), v.Get("refresh_token")
+	}
+	var v struct {
+		GrantType    string `json:"grant_type"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	_ = json.Unmarshal(body, &v)
+	return v.GrantType, v.RefreshToken
+}
+
+// claudeInjects reports whether a claudeOAuth candidate applies to r: only
+// when r presents its placeholder.
+func claudeInjects(cand *authCandidate, r *http.Request) bool {
+	return presented(r.Header.Values(cand.auth.Header), cand.auth.Scheme) == cand.placeholder
+}
+
+// claudeResponse redacts the injected token from what goes back to the pod,
+// and forgets the login after a 401 so the next request renews it.
+func (s *Server) claudeResponse(key, token, placeholder string) func(*http.Response) error {
+	return func(res *http.Response) error {
+		if res.StatusCode == http.StatusUnauthorized {
+			s.creds.claude.invalidate(key)
+		}
+		for k, vs := range res.Header {
+			for i, v := range vs {
+				if strings.Contains(v, token) {
+					res.Header[k][i] = strings.ReplaceAll(v, token, placeholder)
+				}
+			}
+		}
+		mt, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+		if res.StatusCode == http.StatusSwitchingProtocols || mt == "text/event-stream" || res.Body == nil || res.Body == http.NoBody {
+			return nil
+		}
+		res.Body = &redactReader{src: res.Body, secret: []byte(token), repl: []byte(placeholder)}
+		res.ContentLength = -1
+		res.Header.Del("Content-Length")
+		return nil
+	}
+}
+
+// redactReader replaces secret in a stream, holding back just enough to catch
+// one split across reads.
+type redactReader struct {
+	src          io.ReadCloser
+	secret, repl []byte
+	out, carry   []byte
+	err          error
+}
+
+func (r *redactReader) Read(p []byte) (int, error) {
+	for len(r.out) == 0 && r.err == nil {
+		chunk := make([]byte, 32<<10)
+		n, err := r.src.Read(chunk)
+		data := bytes.ReplaceAll(append(r.carry, chunk[:n]...), r.secret, r.repl)
+		r.carry = nil
+		if err != nil {
+			r.err = err
+			r.out = data
+			break
+		}
+		if keep := len(r.secret) - 1; len(data) > keep {
+			r.out = data[:len(data)-keep]
+			r.carry = append([]byte(nil), data[len(data)-keep:]...)
+		} else {
+			r.carry = data
+		}
+	}
+	if len(r.out) == 0 {
+		return 0, r.err
+	}
+	n := copy(p, r.out)
+	r.out = r.out[n:]
+	return n, nil
+}
+
+func (r *redactReader) Close() error { return r.src.Close() }

@@ -12,10 +12,15 @@
 //	CA_CONFIGMAP          published CA ConfigMap (default aktis-egress-ca)
 //	SYSTEM_ROOTS_FILE     system roots for bundle.crt (default /etc/ssl/certs/ca-certificates.crt)
 //	UPSTREAM_CA_FILE      extra roots to trust upstream (optional)
+//	CLUSTER_CA_FILE       the API server's CA, for auth.serviceAccountToken
+//	                      (default: the CA of the proxy's own cluster connection)
 //	VERIFY_SOURCE_IP      "false" to skip the pod-IP check (default true)
 //	SECRET_CACHE_TTL      how long a read Secret is reused (default 30s)
 //	PROXY_ADDR            default :3128
 //	ADMIN_ADDR            default :9090
+//	CLAUDE_CREDENTIAL_URL the integration gateway's /claude-auth/api/credential, for
+//	                      linked claudeOAuth logins (default: the URL in the run's grant)
+//	POD_NAME              this replica, in a claudeOAuth Secret's refresh lease (default: hostname)
 package main
 
 import (
@@ -104,6 +109,31 @@ func run(log *slog.Logger) error {
 		upstreamRoots.AppendCertsFromPEM(extra)
 	}
 
+	// The cluster CA, for destinations with auth.serviceAccountToken (the API
+	// server): CLUSTER_CA_FILE, else the CA of the proxy's own connection to
+	// the cluster (in-cluster: its ServiceAccount's ca.crt).
+	var clusterCA []byte
+	switch f := os.Getenv("CLUSTER_CA_FILE"); {
+	case f != "":
+		clusterCA, err = os.ReadFile(f)
+	case len(cfg.CAData) > 0:
+		clusterCA = cfg.CAData
+	case cfg.CAFile != "":
+		clusterCA, err = os.ReadFile(cfg.CAFile)
+	}
+	if err != nil {
+		return err
+	}
+	var clusterRoots *x509.CertPool
+	if len(clusterCA) > 0 {
+		clusterRoots = x509.NewCertPool()
+		if !clusterRoots.AppendCertsFromPEM(clusterCA) {
+			return errors.New("cluster CA: no certificates in PEM")
+		}
+	} else {
+		log.Warn("no cluster CA: destinations with auth.serviceAccountToken will be refused")
+	}
+
 	metrics := egressproxy.NewMetrics()
 	var ready atomic.Bool
 	admin := http.NewServeMux()
@@ -129,11 +159,18 @@ func run(log *slog.Logger) error {
 	}
 	ready.Store(true)
 
+	holder := os.Getenv("POD_NAME")
+	if holder == "" {
+		holder, _ = os.Hostname()
+	}
 	proxy := egressproxy.NewServer(egressproxy.Config{
-		Namespace:      watchNS,
-		Key:            key,
-		VerifySourceIP: os.Getenv("VERIFY_SOURCE_IP") != "false",
-		UpstreamRoots:  upstreamRoots,
+		Namespace:           watchNS,
+		Key:                 key,
+		VerifySourceIP:      os.Getenv("VERIFY_SOURCE_IP") != "false",
+		UpstreamRoots:       upstreamRoots,
+		ClusterRoots:        clusterRoots,
+		ClaudeCredentialURL: os.Getenv("CLAUDE_CREDENTIAL_URL"),
+		Holder:              holder,
 	}, store, ca, metrics, log, &http.Client{Timeout: 30 * time.Second})
 	srv := &http.Server{
 		Addr:              env("PROXY_ADDR", ":3128"),

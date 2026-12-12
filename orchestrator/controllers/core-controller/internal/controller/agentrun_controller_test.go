@@ -94,6 +94,8 @@ var _ = Describe("AgentRun Controller", func() {
 		Expect(job.Labels).To(HaveKeyWithValue(aktisv1alpha2.AgentRevisionLabel, rev.Name))
 		pod := job.Spec.Template.Spec
 		Expect(pod.ServiceAccountName).To(Equal("claude-code"))
+		// Without egress the pod keeps the cluster's default token mount.
+		Expect(pod.AutomountServiceAccountToken).To(BeNil())
 		Expect(pod.InitContainers).To(HaveLen(1))
 		c := pod.Containers[0]
 		Expect(c.Image).To(Equal(rev.Spec.Runtime.Workload.Image))

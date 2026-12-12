@@ -386,19 +386,30 @@ claudeCodeSweAgent:
   githubAppIdSecretKey: ""
   githubAppPrivateKeySecretKey: ""
   githubAppInstallationIdSecretKey: ""
-  # Extra environment variables from Secret keys, for credentials the agent
-  # needs beyond GitHub and Claude (e.g. a test identity for an app's preview
-  # environments). Each Secret must be in this release's namespace (Agent
-  # secretEnv resolves same-namespace only). Only the reference lives here:
-  #   - name: GLYPH_AGENT_PASSKEY
-  #     secretName: glyph-agent-passkey
-  #     key: credential.json
+  # Extra environment variables from Secret keys, for values the agent must
+  # hold itself beyond GitHub and Claude. Each Secret must be in this
+  # release's namespace (Agent secretEnv resolves same-namespace only). Only
+  # the reference lives here:
+  #   - name: PREVIEW_API_TOKEN
+  #     secretName: preview-credentials
+  #     key: token
+  # With egress on, prefer an extraEgressDestinations auth (below): the proxy
+  # holds the credential and the pod never does.
   extraSecretEnv: []
   githubAppSlug: ""
   # Egress (egress.enabled): more EgressPolicies this runtime's pods may use
   # (names, same namespace), and more destinations for its <runtime>-github
-  # policy ({origin, auth?}, the EgressPolicy destination shape), e.g. a
-  # preview environment the agent tests against.
+  # policy ({origin, auth?}, the EgressPolicy destination shape, rendered as
+  # given), e.g. a preview environment the agent tests against. For a test
+  # identity that signs in through Pocket ID, give the proxy the user's
+  # passkey (Chrome virtual-authenticator export JSON) and list the preview
+  # origins beside it: the agent's browser arrives at Pocket ID signed in,
+  # and the pod never holds the passkey or a session (docs/security.md):
+  #   - origin: https://pocket-id.example.com
+  #     auth:
+  #       pocketIDPasskey:
+  #         secretKeyRef: {name: preview-agent-passkey, key: credential.json}
+  #   - origin: https://*.preview.example.com
   extraEgressPolicyRefs: []
   extraEgressDestinations: []
   # The SWE AgentTemplate's model when sweTemplate.model is empty (so it
@@ -461,14 +472,24 @@ claudeCodeSweAgent:
   # debugging tasks. When enabled, the chart creates a ClusterRole
   # "<serviceAccountName>-cluster-read" + a ClusterRoleBinding of the same name
   # to the agent's ServiceAccount, and sets SWE_KUBE_IN_CLUSTER so the prompt
-  # tells the agent kubectl already reaches this cluster (the run pod mounts
-  # the SA token; kubectl falls back to in-cluster config with no kubeconfig).
+  # tells the agent kubectl already reaches this cluster.
+  #
+  # How kubectl authenticates depends on egress enforcement (egress.enabled):
+  # - on: the run pod mounts NO ServiceAccount token. The `<runtime>-github`
+  #   EgressPolicy allows `apiServerOrigin` with auth.serviceAccountToken, so
+  #   the egress proxy mints a short-lived token for the pod's own
+  #   ServiceAccount (bound to the pod) and sets it on each request; the
+  #   core-controller gives the pod a credential-free kubeconfig (KUBECONFIG)
+  #   pointing kubectl at that origin through the proxy. Nothing in the pod
+  #   can be copied out and replayed as the ServiceAccount.
+  # - off: the run pod mounts the ServiceAccount token, and kubectl uses
+  #   in-cluster config with no kubeconfig.
   #
   # Built-in kinds only get/list/watch (plus pods/log), and NEVER Secrets --
-  # unlike kubectlReadonly above, this SA's token sits in a pod that runs
-  # arbitrary model-driven shell, so Secret values must not be one `kubectl
-  # get` away. Every run of this Agent gets the access, including GitHub
-  # triggered ones (ai-triage / ai-review).
+  # unlike kubectlReadonly above, this access is driven by arbitrary
+  # model-driven shell, so Secret values must not be one `kubectl get` away.
+  # Every run of this Agent gets the access, including GitHub triggered ones
+  # (ai-triage / ai-review).
   #
   # "Never Secrets" is NOT "never secret material": get/list on pods returns
   # every container's literal `env` values, and ConfigMap data is readable
@@ -491,10 +512,12 @@ claudeCodeSweAgent:
     # false drops core `configmaps` from the ClusterRole.
     configmaps: true
     extraRules: []
-    # With egress enforcement on, the API server must be an allowed origin:
-    # its in-cluster address as client-go dials it,
-    # https://<KUBERNETES_SERVICE_HOST> (e.g. https://10.43.0.1 on k3s,
-    # https://10.96.0.1 on kubeadm). Tunnelled; "" adds nothing.
+    # Required with egress enforcement on (rendering fails without it): the
+    # API server's in-cluster address, https://<KUBERNETES_SERVICE_HOST>
+    # (e.g. https://10.43.0.1 on k3s, https://10.96.0.1 on kubeadm). The
+    # proxy verifies it with the cluster CA, so use the address the API
+    # server's certificate names (the Service IP always is). Ignored with
+    # egress off.
     apiServerOrigin: ""
     # - apiGroups: ["cert-manager.io"]
     #   resources: ["*"]
@@ -514,24 +537,29 @@ claudeCodeSweAgent:
     providers:
       - github
       # - claude
-  # Remote Control (Claude Code's headless session takeover) needs a full
-  # ~/.claude/.credentials.json seeded into the pod before the main container
-  # starts. Enabling this adds an init container, sharing the main
-  # container's tmp emptyDir mount, that writes CLAUDE_LOGIN_CREDENTIALS_JSON
-  # to $SWE_HOME/.claude/.credentials.json, and sets CLAUDE_REMOTE_CONTROL=true
-  # on the main container so it actually runs claude-runner.ts's
-  # `--bg --remote-control` path instead of the plain one-shot `-p` turn.
-  # `identityLink.providers` above MUST also include "claude-remote" --
-  # without it, agent-orchestrator never resolves/injects the per-run
-  # CLAUDE_LOGIN_CREDENTIALS_JSON secret this init container reads, so
-  # remoteControl.enabled alone is not sufficient.
+  # Remote Control (Claude Code's headless session takeover) runs turns as an
+  # interactive `claude --remote-control` session authenticated by a claude.ai
+  # login (a ~/.claude/.credentials.json). The pod never holds that login
+  # (docs/adr/0065 §5): the claude-code-model EgressPolicy gives it to the
+  # egress proxy as a claudeOAuth auth; core-controller sets the pod's
+  # CLAUDE_LOGIN_CREDENTIALS_JSON to a placeholder copy (placeholder tokens,
+  # an expiry far in the future), which the runtime writes to
+  # ~/.claude/.credentials.json; the proxy swaps the placeholder for the real
+  # token on api.anthropic.com, claude.ai, platform.claude.com,
+  # console.anthropic.com and bridge.claudeusercontent.com, answers the CLI's
+  # own refreshes with placeholders and renews the real login itself.
+  #
+  # Requires egress.enabled (the chart fails otherwise) and one login source:
+  #   - "claude-remote" in identityLink.providers: each caller's linked login,
+  #     renewed by integration-gateway (the proxy asks it for a fresh copy);
+  #   - or credentialsSecretName/credentialsSecretKey: one static
+  #     .credentials.json in a Secret, renewed by the proxy itself, which
+  #     writes the rotated tokens back. The proxy needs `update` on that
+  #     Secret: list it in the aktis chart's egress.writableSecrets.
   remoteControl:
     enabled: false
-    # Static fallback secretRef for CLAUDE_LOGIN_CREDENTIALS_JSON, only used
-    # when both are set. In the common case this is left empty: the real
-    # per-user credential secret is resolved and injected at AgentRun launch
-    # time by agent-orchestrator's delegation logic (a later phase), not
-    # baked into this catalog entry.
+    # The static login (see above); used when identityLink.providers has no
+    # "claude-remote".
     credentialsSecretName: ""
     credentialsSecretKey: ""
     # FALLBACK bound, used only while `claude agents --json` reports no status
