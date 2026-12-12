@@ -142,6 +142,11 @@ func (r *AgentRunReconciler) createJob(ctx context.Context, run *aktisv1alpha2.A
 		}
 		return ctrl.Result{}, err
 	}
+	if !rev.DeletionTimestamp.IsZero() {
+		// Being deleted (retention or its Agent's deletion), and held only
+		// for runs already using it: don't start a new one on it.
+		return r.markFailed(ctx, run, "RevisionNotFound", fmt.Sprintf("AgentRevision %q is being deleted", rev.Name))
+	}
 	if rev.Spec.Agent.Name != run.Spec.AgentRef {
 		return r.markFailed(ctx, run, "RevisionAgentMismatch", fmt.Sprintf("AgentRevision %q belongs to Agent %q, not %q", rev.Name, rev.Spec.Agent.Name, run.Spec.AgentRef))
 	}

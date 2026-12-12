@@ -41,6 +41,14 @@ spec:
   # claude-code-swe-agent image until the generic claudeCode image ships
   # (phase 3); the Agent below holds what it does.
   type: claudeCode
+  {{- if .Values.claudeCodeSweAgent.identityLink.enabled }}
+  # The identity providers the agent may act with (docs/adr/0065 §1:
+  # they belong to the runtime, which consumes the credentials).
+  identityProviders:
+    {{- range .Values.claudeCodeSweAgent.identityLink.providers }}
+    - {{ . }}
+    {{- end }}
+  {{- end }}
   workload:
     image: {{ .Values.claudeCodeSweAgent.image }}
     serviceAccountName: {{ .Values.claudeCodeSweAgent.serviceAccountName }}
@@ -220,13 +228,6 @@ spec:
     allowedRoles:
       - writer
     tier: privileged
-  {{- if .Values.claudeCodeSweAgent.identityLink.enabled }}
-  identity:
-    identityProviders:
-      {{- range .Values.claudeCodeSweAgent.identityLink.providers }}
-      - {{ . }}
-      {{- end }}
-  {{- end }}
   template:
     inline:
       description: >-
@@ -249,10 +250,6 @@ spec:
         with a Node HTTP server and open a PR", or "how many levels does my
         lander-game repo have?"), or a follow-up refinement instruction for a
         task that is already in progress.
-      output: >-
-        A summary of the changes plus a link to the opened/updated pull
-        request when the task changed code; a direct answer when the task
-        was only a question about a repository's contents.
       orchestratorPrompt: |
         Delegate to this agent for any software-engineering request AND for any
         question that requires actually looking at a GitHub repository's
@@ -269,6 +266,10 @@ spec:
         orchestrator itself carries the repo/branch/PR forward server-side
         (docs/adr/0017) and prepends it to the goal automatically whenever this
         agent already has one in progress for the conversation.
+
+        It replies with a summary of the changes plus a link to the
+        opened/updated pull request when the task changed code; a direct answer
+        when the task was only a question about a repository's contents.
       systemPrompt: |
         You are a software-engineering sub-agent. Using the Claude Code CLI
         (running headless, with its bash/file-read/edit/grep/glob tools) and

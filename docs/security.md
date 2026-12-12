@@ -395,8 +395,8 @@ ConfigMap when `files` is unset), into the `AgentRevision` spec and the
 revision's skills ConfigMap. That copy is not checked against the Skill
 author's own RBAC: anyone who can create a Skill and an Agent in a namespace
 can read every ConfigMap in that namespace through the revision or the run.
-Cross-namespace Skills are bounded by `allowedNamespaces`, but a Skill reads
-ConfigMaps only from its own namespace. Treat create on `skills` and `agents`
+A Skill reads ConfigMaps only from its own namespace, and is bound only from
+there. Treat create on `skills` and `agents`
 as equivalent to read on that namespace's ConfigMaps, and keep anything
 sensitive in Secrets: Skill content can't come from a Secret.
 

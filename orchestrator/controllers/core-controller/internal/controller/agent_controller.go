@@ -197,6 +197,8 @@ func (r *AgentReconciler) ensureRevision(ctx context.Context, agent *aktisv1alph
 				Name:      name,
 				Namespace: agent.Namespace,
 				Labels:    map[string]string{aktisv1alpha2.AgentRevisionAgentUIDLabel: string(agent.UID)},
+				// Held while a running AgentRun uses it (AgentRevisionReconciler).
+				Finalizers: []string{aktisv1alpha2.AgentRevisionInUseFinalizer},
 			},
 			Spec: *spec,
 		}
@@ -327,7 +329,7 @@ func (r *AgentReconciler) collectRevisions(ctx context.Context, agent *aktisv1al
 	}
 	inUse := map[string]bool{agent.Status.ServingRevision: true, agent.Status.LatestRevision: true}
 	for _, run := range runs.Items {
-		if run.Status.Phase != aktisv1alpha2.AgentRunPhaseSucceeded && run.Status.Phase != aktisv1alpha2.AgentRunPhaseFailed {
+		if !agentRunTerminal(&run) {
 			inUse[run.Spec.RevisionRef] = true
 		}
 	}
@@ -379,7 +381,7 @@ func templateKeys(t *aktisv1alpha2.AgentTemplateSpec, ns string) []string {
 		keys = append(keys, refKey("ConfigMap", ns, t.SystemPromptFrom.ConfigMapKeyRef.Name))
 	}
 	for _, s := range t.Skills {
-		keys = append(keys, refKey("Skill", refNamespace(s.SkillRef.Namespace, ns), s.SkillRef.Name))
+		keys = append(keys, refKey("Skill", ns, s.SkillRef.Name))
 	}
 	for _, a := range t.SubAgents {
 		keys = append(keys, refKey("Agent", ns, a.AgentRef.Name))

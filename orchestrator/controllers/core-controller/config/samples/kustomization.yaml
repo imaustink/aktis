@@ -6,6 +6,7 @@ resources:
 - core_v1alpha2_agent.yaml
 - core_v1alpha2_tool.yaml
 - core_v1alpha2_tool_local.yaml
+- core_v1alpha2_tool_agent.yaml
 - core_v1alpha2_skill.yaml
 - core_v1alpha2_mcpserver.yaml
 - core_v1alpha2_egresspolicy.yaml

@@ -1,0 +1,19 @@
+# A kind agent Tool: each call dispatches an AgentRun of the named Agent
+# (same namespace), from that Agent's serving revision. It runs as that
+# Agent, so it has no workload, timeout or identity of its own.
+apiVersion: core.aktis.ai/v1alpha2
+kind: Tool
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: ask-pr-reviewer
+spec:
+  kind: agent
+  description: Asks the PR reviewer agent to review a pull request.
+  input: A pull request URL.
+  output: A summary of the review.
+  access:
+    allowedRoles: [engineering]
+  agentRef:
+    name: pr-reviewer

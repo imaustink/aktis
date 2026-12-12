@@ -115,6 +115,8 @@ type compiler struct {
 	spec      *aktisv1alpha2.AgentRevisionSpec
 	toolIdx   map[string]int
 	origins   map[string]bool
+	denied    map[string]bool   // bound MCP servers' origins
+	sources   map[string][]byte // spec of each object read, by "<type>/<ns>/<name>"
 	files     map[string]string // skills ConfigMap content, by key
 	runtime   aktisv1alpha2.RuntimeType
 }
@@ -128,18 +130,51 @@ func compileAgent(ctx context.Context, c client.Client, cmReader client.Reader, 
 		report:  &compileReport{},
 		toolIdx: map[string]int{},
 		origins: map[string]bool{},
+		denied:  map[string]bool{},
+		sources: map[string][]byte{},
 		files:   map[string]string{},
 		spec: &aktisv1alpha2.AgentRevisionSpec{
 			Agent:         aktisv1alpha2.RevisionAgent{Name: agent.Name, UID: string(agent.UID), Generation: agent.Generation},
 			Access:        agent.Spec.Access,
-			Identity:      agent.Spec.Identity,
 			Observability: agent.Spec.Observability,
 		},
+	}
+	if id := agent.Spec.AgentIdentity; id.DefaultIdentity != "" || len(id.AllowedIdentities) > 0 {
+		cp.spec.Identity = id.DeepCopy()
+	}
+	if err := cp.addSource("Agent", agent.Namespace, agent.Name, agent.Spec); err != nil {
+		return nil, nil, nil, err
 	}
 	if err := cp.run(ctx); err != nil {
 		return nil, nil, nil, err
 	}
+	cp.spec.SourceDigest = cp.sourceDigest()
 	return cp.spec, cp.files, cp.report, nil
+}
+
+// addSource records what an object contributed to the compile, for
+// sourceDigest.
+func (cp *compiler) addSource(kind, ns, name string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	cp.sources[kind+"/"+ns+"/"+name] = b
+	return nil
+}
+
+// sourceDigest hashes every recorded source in key order.
+func (cp *compiler) sourceDigest() string {
+	keys := make([]string, 0, len(cp.sources))
+	for k := range cp.sources {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		fmt.Fprintf(h, "%s\x00%s\x00", k, cp.sources[k])
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
 func (cp *compiler) run(ctx context.Context) error {
@@ -186,7 +221,7 @@ func (cp *compiler) run(ctx context.Context) error {
 		return nil
 	}
 	cp.approvals = tpl.ApprovalDefault
-	cp.spec.Catalog = tpl.Catalog
+	cp.spec.Catalog = aktisv1alpha2.Catalog{Description: tpl.Description, Input: tpl.Input, OrchestratorPrompt: tpl.OrchestratorPrompt}
 	cp.spec.OutputSchema = tpl.OutputSchema.DeepCopy()
 	cp.spec.MaxIterations = tpl.MaxIterations
 	cp.spec.ApprovalTimeoutSeconds = tpl.ApprovalTimeoutSeconds
@@ -241,6 +276,16 @@ func (cp *compiler) run(ctx context.Context) error {
 			cp.report.refs("EgressPolicyNotFound", "EgressPolicy %q not found", ref.Name)
 		}
 	}
+	// MCP servers are reached only through the workflow, never from the pod
+	// (docs/adr/0065 §5): the proxy removes their origins from the run's
+	// allowlist, so one the run needs for itself can't be bound as well.
+	for o := range cp.denied {
+		if cp.origins[o] {
+			cp.report.compat("EgressOriginConflict", "origin %s is both required by the agent (its model endpoint) and a bound MCP server's, which the pod may not reach directly", o)
+		}
+		cp.spec.Egress.DeniedOrigins = append(cp.spec.Egress.DeniedOrigins, o)
+	}
+	sort.Strings(cp.spec.Egress.DeniedOrigins)
 	for o := range cp.origins {
 		cp.spec.Egress.Origins = append(cp.spec.Egress.Origins, o)
 	}
@@ -253,7 +298,10 @@ func (cp *compiler) run(ctx context.Context) error {
 	return nil
 }
 
-// get reads obj; found=false on NotFound.
+// get reads obj; found=false on NotFound. It records the object's spec (and
+// an MCPServer's discovered tools) for sourceDigest. A sub-agent is the one
+// object it reads that it doesn't record: that Agent runs from its own
+// revision, and only its description, which is compiled in, matters here.
 func (cp *compiler) get(ctx context.Context, key types.NamespacedName, obj client.Object) (bool, error) {
 	if err := cp.c.Get(ctx, key, obj); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -261,7 +309,32 @@ func (cp *compiler) get(ctx context.Context, key types.NamespacedName, obj clien
 		}
 		return false, err
 	}
-	return true, nil
+	var kind string
+	var src any
+	switch o := obj.(type) {
+	case *aktisv1alpha2.Agent:
+		return true, nil
+	case *aktisv1alpha2.AgentRuntime:
+		kind, src = "AgentRuntime", o.Spec
+	case *aktisv1alpha2.AgentTemplate:
+		kind, src = "AgentTemplate", o.Spec
+	case *aktisv1alpha2.ModelConfig:
+		kind, src = "ModelConfig", o.Spec
+	case *aktisv1alpha2.Tool:
+		kind, src = "Tool", o.Spec
+	case *aktisv1alpha2.Skill:
+		kind, src = "Skill", o.Spec
+	case *aktisv1alpha2.EgressPolicy:
+		kind, src = "EgressPolicy", o.Spec
+	case *aktisv1alpha2.MCPServer:
+		kind, src = "MCPServer", struct {
+			Spec       aktisv1alpha2.MCPServerSpec       `json:"spec"`
+			Discovered []aktisv1alpha2.MCPDiscoveredTool `json:"discoveredTools"`
+		}{o.Spec, o.Status.DiscoveredTools}
+	default:
+		return false, fmt.Errorf("compile: unexpected object type %T", obj)
+	}
+	return true, cp.addSource(kind, key.Namespace, key.Name, src)
 }
 
 // configMapKey reads one ConfigMap key through the uncached reader.
@@ -326,14 +399,21 @@ var defaultModelEndpoint = map[aktisv1alpha2.ModelProvider]string{
 }
 
 func (cp *compiler) addOrigin(raw string) {
+	if o := originOf(raw); o != "" {
+		cp.origins[o] = true
+	}
+}
+
+// originOf is raw's scheme://host[:port], lowercased; "" if it has none.
+func originOf(raw string) string {
 	if raw == "" {
-		return
+		return ""
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return
+		return ""
 	}
-	cp.origins[strings.ToLower(u.Scheme+"://"+u.Host)] = true
+	return strings.ToLower(u.Scheme + "://" + u.Host)
 }
 
 // bind resolves one tool binding made from namespace refNS.
@@ -366,11 +446,20 @@ func (cp *compiler) bind(ctx context.Context, b aktisv1alpha2.ToolBinding, refNS
 		if approval == "" {
 			approval = cp.approvals
 		}
+		var agentName string
+		if t.Spec.Kind == aktisv1alpha2.ToolExecutionAgent && t.Spec.AgentRef != nil {
+			agentName = t.Spec.AgentRef.Name
+			if ns == cp.agent.Namespace && agentName == cp.agent.Name {
+				cp.report.notAccepted = append(cp.report.notAccepted, problem{"SelfSubAgent", fmt.Sprintf("Tool %s/%s calls this agent itself", ns, t.Name)})
+				return nil
+			}
+		}
 		cp.addTool(aktisv1alpha2.RevisionTool{
 			Name:        t.Name,
 			Kind:        aktisv1alpha2.ToolKindTool,
 			Target:      aktisv1alpha2.ObjectReference{Name: t.Name, Namespace: ns},
 			Execution:   t.Spec.Kind,
+			Agent:       agentName,
 			Description: t.Spec.Description,
 			Input:       t.Spec.Input,
 			InputSchema: t.Spec.InputSchema.DeepCopy(),
@@ -407,7 +496,9 @@ func (cp *compiler) bindMCP(ctx context.Context, b aktisv1alpha2.ToolBinding, ns
 	if bad, msg := isFalse(s.Status.Conditions, aktisv1alpha2.ConditionAccepted); bad {
 		cp.report.refs("MCPServerNotAccepted", "MCPServer %s/%s is not Accepted: %s", ns, s.Name, msg)
 	}
-	cp.addOrigin(s.Spec.URL)
+	if o := originOf(s.Spec.URL); o != "" {
+		cp.denied[o] = true
+	}
 
 	policy := map[string]aktisv1alpha2.MCPToolPolicy{}
 	for _, p := range s.Spec.Tools {
@@ -529,19 +620,17 @@ func mcpToolName(server, tool string) string {
 	return name[:55] + "_" + hex.EncodeToString(sum[:])[:8]
 }
 
+// skill resolves a Skill binding. Skill refs are same-namespace only
+// (docs/adr/0065 §1), so the Skill is in the agent's namespace.
 func (cp *compiler) skill(ctx context.Context, sb aktisv1alpha2.SkillBinding) error {
-	ns := refNamespace(sb.SkillRef.Namespace, cp.tplNS)
+	ns := cp.tplNS
 	var sk aktisv1alpha2.Skill
 	found, err := cp.get(ctx, types.NamespacedName{Namespace: ns, Name: sb.SkillRef.Name}, &sk)
 	if err != nil {
 		return err
 	}
-	switch {
-	case !found:
+	if !found {
 		cp.report.refs("SkillNotFound", "Skill %s/%s not found", ns, sb.SkillRef.Name)
-		return nil
-	case !sk.Spec.AllowedNamespaces.Permits(ns, cp.agent.Namespace):
-		cp.report.refs("RefNotPermitted", "Skill %s/%s does not allow namespace %q", ns, sk.Name, cp.agent.Namespace)
 		return nil
 	}
 	for _, prev := range cp.spec.Skills {
@@ -640,10 +729,6 @@ func (cp *compiler) skill(ctx context.Context, sb aktisv1alpha2.SkillBinding) er
 		}
 	}
 	for _, sa := range sk.Spec.SubAgents {
-		if ns != cp.agent.Namespace {
-			cp.report.refs("RefNotPermitted", "Skill %s/%s binds sub-agent %q, but sub-agents must be in the agent's namespace %q", ns, sk.Name, sa.AgentRef.Name, cp.agent.Namespace)
-			continue
-		}
 		if err := cp.subAgent(ctx, sa, grantedBy); err != nil {
 			return err
 		}
@@ -703,10 +788,12 @@ func (cp *compiler) subAgent(ctx context.Context, sa aktisv1alpha2.SubAgentBindi
 			desc = sub.Spec.Template.Inline.Description
 		} else if ref := sub.Spec.Template.Ref; ref != nil {
 			var t aktisv1alpha2.AgentTemplate
-			if found, err := cp.get(ctx, types.NamespacedName{Namespace: cp.agent.Namespace, Name: ref.Name}, &t); err != nil {
-				return err
-			} else if found {
+			// Read directly, not through get: the sub-agent's template is
+			// not a source of this revision beyond its description.
+			if err := cp.c.Get(ctx, types.NamespacedName{Namespace: cp.agent.Namespace, Name: ref.Name}, &t); err == nil {
 				desc = t.Spec.Description
+			} else if !apierrors.IsNotFound(err) {
+				return err
 			}
 		}
 	}

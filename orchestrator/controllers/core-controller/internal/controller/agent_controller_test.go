@@ -65,7 +65,7 @@ var _ = Describe("Agent Controller", func() {
 			client.MatchingLabels{aktisv1alpha2.AgentRevisionAgentUIDLabel: string(a.UID)})).To(Succeed())
 		DeferCleanup(func() {
 			for i := range revs.Items {
-				_ = k8sClient.Delete(ctx, &revs.Items[i])
+				deleteRevision(ctx, &revs.Items[i])
 			}
 		})
 		return revs.Items
@@ -74,8 +74,14 @@ var _ = Describe("Agent Controller", func() {
 		GinkgoHelper()
 		var rev aktisv1alpha2.AgentRevision
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: name}, &rev)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, &rev) })
+		DeferCleanup(func() { deleteRevision(ctx, &rev) })
 		return &rev
+	}
+	reconcileRevision := func(name string) {
+		GinkgoHelper()
+		r := &AgentRevisionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: "default", Name: name}})
+		Expect(err).NotTo(HaveOccurred())
 	}
 
 	It("compiles a claudeCode agent into a Ready, owned revision", func() {
@@ -112,7 +118,7 @@ var _ = Describe("Agent Controller", func() {
 		create(ctx, skill)
 
 		agent := testAgent("compile-agent", "cc", aktisv1alpha2.AgentTemplateSpec{
-			Catalog:          aktisv1alpha2.Catalog{Description: "reviews PRs"},
+			Description:      "reviews PRs",
 			SystemPromptFrom: &aktisv1alpha2.SystemPromptSource{ConfigMapKeyRef: aktisv1alpha2.ConfigMapKeySelector{Name: "compile-prompt", Key: "prompt"}},
 			ModelConfigRef:   &aktisv1alpha2.ObjectReference{Name: "sonnet"},
 			MaxIterations:    20,
@@ -120,7 +126,7 @@ var _ = Describe("Agent Controller", func() {
 				{ToolRef: aktisv1alpha2.ToolRef{Kind: aktisv1alpha2.ToolKindTool, Name: "gh"}},
 				{ToolRef: aktisv1alpha2.ToolRef{Kind: aktisv1alpha2.ToolKindMCPServer, Name: "github"}, RequireApproval: []string{}},
 			},
-			Skills: []aktisv1alpha2.SkillBinding{{SkillRef: aktisv1alpha2.ObjectReference{Name: "review"}}},
+			Skills: []aktisv1alpha2.SkillBinding{{SkillRef: aktisv1alpha2.LocalObjectReference{Name: "review"}}},
 		})
 		agent.Spec.Template.Inline.Tools[1].Tools = []string{"get_issue", "create_pr"}
 		agent.Spec.Template.Inline.Tools[1].RequireApproval = []string{"create_pr"}
@@ -146,7 +152,10 @@ var _ = Describe("Agent Controller", func() {
 		Expect(s.SystemPrompt).To(Equal("You review code."))
 		Expect(s.Model.Provider).To(Equal(aktisv1alpha2.ModelProviderAnthropic))
 		Expect(s.MaxIterations).To(Equal(int32(20)))
-		Expect(s.Egress.Origins).To(ContainElement("https://mcp.example.com"))
+		Expect(s.Egress.Origins).To(Equal([]string{"https://api.anthropic.com"}), "an MCP server is never an allowed origin")
+		Expect(s.Egress.DeniedOrigins).To(Equal([]string{"https://mcp.example.com"}))
+		Expect(s.SourceDigest).To(HavePrefix("sha256:"))
+		Expect(rev.Finalizers).To(ContainElement(aktisv1alpha2.AgentRevisionInUseFinalizer))
 
 		byName := map[string]aktisv1alpha2.RevisionTool{}
 		for _, t := range s.Tools {
@@ -309,35 +318,47 @@ var _ = Describe("Agent Controller", func() {
 	})
 
 	It("requires a Tool bound through a Skill to allow the agent's namespace", func() {
-		for _, n := range []string{"skill-xns", "tool-yns"} {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: n}}
-			if err := k8sClient.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
-				Expect(err).NotTo(HaveOccurred())
-			}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tool-yns"}}
+		if err := k8sClient.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
+			Expect(err).NotTo(HaveOccurred())
 		}
 		tool := testJobTool("transitive", "transitive")
 		tool.Namespace = "tool-yns"
-		tool.Spec.AllowedNamespaces = aktisv1alpha2.AllowedNamespaces{"skill-xns"}
+		tool.Spec.AllowedNamespaces = aktisv1alpha2.AllowedNamespaces{"elsewhere"}
 		create(ctx, tool)
 		skill := testSkill("transitive", "Use the tool.")
-		skill.Namespace = "skill-xns"
-		skill.Spec.AllowedNamespaces = aktisv1alpha2.AllowedNamespaces{"default"}
 		skill.Spec.Tools = []aktisv1alpha2.ToolBinding{{ToolRef: aktisv1alpha2.ToolRef{Kind: aktisv1alpha2.ToolKindTool, Name: "transitive", Namespace: "tool-yns"}}}
 		create(ctx, skill)
 		create(ctx, testRuntime("transitive-rt", aktisv1alpha2.RuntimeTypeOpencode, "opencode"))
 		agent := testAgent("transitive-agent", "transitive-rt", aktisv1alpha2.AgentTemplateSpec{
-			Skills: []aktisv1alpha2.SkillBinding{{SkillRef: aktisv1alpha2.ObjectReference{Name: "transitive", Namespace: "skill-xns"}}},
+			Skills: []aktisv1alpha2.SkillBinding{{SkillRef: aktisv1alpha2.LocalObjectReference{Name: "transitive"}}},
 		})
 		create(ctx, agent)
 		got := reconcileAgent(agent, 0)
 		Expect(cond(got, aktisv1alpha2.ConditionResolvedRefs).Reason).To(Equal("RefNotPermitted"))
 		Expect(got.Status.LatestRevision).To(BeEmpty())
 
-		tool.Spec.AllowedNamespaces = aktisv1alpha2.AllowedNamespaces{"skill-xns", "default"}
+		tool.Spec.AllowedNamespaces = aktisv1alpha2.AllowedNamespaces{"elsewhere", "default"}
 		Expect(k8sClient.Update(ctx, tool)).To(Succeed())
 		got = reconcileAgent(agent, 0)
 		Expect(cond(got, aktisv1alpha2.ConditionResolvedRefs).Status).To(Equal(metav1.ConditionTrue))
 		Expect(getRevision(got.Status.LatestRevision).Spec.Tools).To(HaveLen(1))
+	})
+
+	It("looks Skills up in the agent's own namespace only", func() {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "skill-other"}}
+		if err := k8sClient.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
+			Expect(err).NotTo(HaveOccurred())
+		}
+		skill := testSkill("elsewhere-only", "Not here.")
+		skill.Namespace = "skill-other"
+		create(ctx, skill)
+		create(ctx, testRuntime("skillns-rt", aktisv1alpha2.RuntimeTypeOpencode, "opencode"))
+		agent := testAgent("skillns-agent", "skillns-rt", aktisv1alpha2.AgentTemplateSpec{
+			Skills: []aktisv1alpha2.SkillBinding{{SkillRef: aktisv1alpha2.LocalObjectReference{Name: "elsewhere-only"}}},
+		})
+		create(ctx, agent)
+		Expect(cond(reconcileAgent(agent, 0), aktisv1alpha2.ConditionResolvedRefs).Reason).To(Equal("SkillNotFound"))
 	})
 
 	It("refuses a ConfigMap skill whose source has no content", func() {
@@ -358,7 +379,7 @@ var _ = Describe("Agent Controller", func() {
 		create(ctx, testRuntime("empty-skill-rt", aktisv1alpha2.RuntimeTypeOpencode, "opencode"))
 		for _, name := range []string{"no-data", "empty-key"} {
 			agent := testAgent("empty-skill-"+name, "empty-skill-rt", aktisv1alpha2.AgentTemplateSpec{
-				Skills: []aktisv1alpha2.SkillBinding{{SkillRef: aktisv1alpha2.ObjectReference{Name: name}}},
+				Skills: []aktisv1alpha2.SkillBinding{{SkillRef: aktisv1alpha2.LocalObjectReference{Name: name}}},
 			})
 			create(ctx, agent)
 			got := reconcileAgent(agent, 0)
@@ -371,7 +392,7 @@ var _ = Describe("Agent Controller", func() {
 		create(ctx, testRuntime("squat-rt", aktisv1alpha2.RuntimeTypeOpencode, "opencode"))
 		create(ctx, testSkill("squat-skill", "Be careful."))
 		agent := testAgent("squat-agent", "squat-rt", aktisv1alpha2.AgentTemplateSpec{
-			Skills: []aktisv1alpha2.SkillBinding{{SkillRef: aktisv1alpha2.ObjectReference{Name: "squat-skill"}}},
+			Skills: []aktisv1alpha2.SkillBinding{{SkillRef: aktisv1alpha2.LocalObjectReference{Name: "squat-skill"}}},
 		})
 		create(ctx, agent)
 		spec, _, report, err := compileAgent(ctx, k8sClient, k8sClient, agent)
@@ -402,8 +423,8 @@ var _ = Describe("Agent Controller", func() {
 		create(ctx, testSkill("big-b", huge))
 		agent := testAgent("big-agent", "big-rt", aktisv1alpha2.AgentTemplateSpec{
 			Skills: []aktisv1alpha2.SkillBinding{
-				{SkillRef: aktisv1alpha2.ObjectReference{Name: "big-a"}},
-				{SkillRef: aktisv1alpha2.ObjectReference{Name: "big-b"}},
+				{SkillRef: aktisv1alpha2.LocalObjectReference{Name: "big-a"}},
+				{SkillRef: aktisv1alpha2.LocalObjectReference{Name: "big-b"}},
 			},
 		})
 		create(ctx, agent)
@@ -434,11 +455,132 @@ var _ = Describe("Agent Controller", func() {
 			Expect(k8sClient.Update(ctx, a)).To(Succeed())
 			a = reconcileAgent(a, 1)
 		}
+		// Retention deleted v2; its finalizer comes off as nothing runs on it.
+		for _, r := range revisionsOf(a) {
+			reconcileRevision(r.Name)
+		}
 		names := []string{}
 		for _, r := range revisionsOf(a) {
 			names = append(names, r.Name)
 		}
 		Expect(names).To(ConsistOf(first, a.Status.LatestRevision), "v2 collected; v1 kept for its live run")
+	})
+
+	It("holds a deleted revision until no live run uses it", func() {
+		create(ctx, testRuntime("hold-rt", aktisv1alpha2.RuntimeTypeOpencode, "opencode"))
+		agent := testAgent("hold-agent", "hold-rt", aktisv1alpha2.AgentTemplateSpec{SystemPrompt: "hold"})
+		create(ctx, agent)
+		name := reconcileAgent(agent, 0).Status.LatestRevision
+		rev := getRevision(name)
+		run := &aktisv1alpha2.AgentRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "hold-live-run", Namespace: "default"},
+			Spec:       aktisv1alpha2.AgentRunSpec{AgentRef: "hold-agent", RevisionRef: name, Goal: "g", Callback: testAgentCallback()},
+		}
+		create(ctx, run)
+
+		Expect(k8sClient.Delete(ctx, rev)).To(Succeed())
+		reconcileRevision(name)
+		held := getRevision(name)
+		Expect(held.DeletionTimestamp.IsZero()).To(BeFalse())
+		Expect(held.Finalizers).To(ContainElement(aktisv1alpha2.AgentRevisionInUseFinalizer), "a live run still uses it")
+
+		// A run that has not started yet is refused rather than started on
+		// a revision on its way out.
+		late := &aktisv1alpha2.AgentRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "hold-late-run", Namespace: "default"},
+			Spec:       aktisv1alpha2.AgentRunSpec{AgentRef: "hold-agent", RevisionRef: name, Goal: "g", Callback: testAgentCallback()},
+		}
+		create(ctx, late)
+		rr := &AgentRunReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		for range 2 {
+			_, err := rr.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(late)})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(late), late)).To(Succeed())
+		Expect(late.Status.Phase).To(Equal(aktisv1alpha2.AgentRunPhaseFailed))
+
+		run.Status.Phase = aktisv1alpha2.AgentRunPhaseSucceeded
+		Expect(k8sClient.Status().Update(ctx, run)).To(Succeed())
+		reconcileRevision(name)
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: name}, &aktisv1alpha2.AgentRevision{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "released once its last run finished")
+	})
+
+	It("compiles a kind agent Tool into a manifest entry that names its Agent", func() {
+		create(ctx, testRuntime("agenttool-rt", aktisv1alpha2.RuntimeTypeOpencode, "opencode"))
+		tool := &aktisv1alpha2.Tool{
+			ObjectMeta: metav1.ObjectMeta{Name: "ask-reviewer", Namespace: "default"},
+			Spec: aktisv1alpha2.ToolSpec{
+				Kind:     aktisv1alpha2.ToolExecutionAgent,
+				Catalog:  aktisv1alpha2.Catalog{Description: "ask the reviewer agent"},
+				Access:   testAccess(),
+				AgentRef: &aktisv1alpha2.LocalObjectReference{Name: "reviewer"},
+			},
+		}
+		create(ctx, tool)
+		agent := testAgent("agenttool-agent", "agenttool-rt", aktisv1alpha2.AgentTemplateSpec{
+			Tools: []aktisv1alpha2.ToolBinding{{ToolRef: aktisv1alpha2.ToolRef{Kind: aktisv1alpha2.ToolKindTool, Name: "ask-reviewer"}}},
+		})
+		create(ctx, agent)
+		got := reconcileAgent(agent, 0)
+		Expect(cond(got, aktisv1alpha2.ConditionReady).Reason).To(Equal("Serving"))
+		tools := getRevision(got.Status.LatestRevision).Spec.Tools
+		Expect(tools).To(HaveLen(1))
+		Expect(tools[0].Execution).To(Equal(aktisv1alpha2.ToolExecutionAgent))
+		Expect(tools[0].Agent).To(Equal("reviewer"))
+
+		self := tool.DeepCopy()
+		self.ObjectMeta = metav1.ObjectMeta{Name: "ask-myself", Namespace: "default"}
+		self.Spec.AgentRef = &aktisv1alpha2.LocalObjectReference{Name: "agenttool-self"}
+		create(ctx, self)
+		selfAgent := testAgent("agenttool-self", "agenttool-rt", aktisv1alpha2.AgentTemplateSpec{
+			Tools: []aktisv1alpha2.ToolBinding{{ToolRef: aktisv1alpha2.ToolRef{Kind: aktisv1alpha2.ToolKindTool, Name: "ask-myself"}}},
+		})
+		create(ctx, selfAgent)
+		Expect(cond(reconcileAgent(selfAgent, 0), aktisv1alpha2.ConditionAccepted).Reason).To(Equal("SelfSubAgent"))
+	})
+
+	It("recompiles when a referenced spec changes outside the compiled config", func() {
+		create(ctx, testRuntime("digest-rt", aktisv1alpha2.RuntimeTypeOpencode, "opencode"))
+		tool := testJobTool("digest-tool", "digest")
+		create(ctx, tool)
+		agent := testAgent("digest-agent", "digest-rt", aktisv1alpha2.AgentTemplateSpec{
+			Tools: []aktisv1alpha2.ToolBinding{{ToolRef: aktisv1alpha2.ToolRef{Kind: aktisv1alpha2.ToolKindTool, Name: "digest-tool"}}},
+		})
+		create(ctx, agent)
+		first := reconcileAgent(agent, 0).Status.LatestRevision
+		Expect(first).NotTo(BeEmpty())
+
+		// The Tool's image is not part of the manifest, only of its spec.
+		tool.Spec.Job.Image = "example.com/tool:v2"
+		Expect(k8sClient.Update(ctx, tool)).To(Succeed())
+		got := reconcileAgent(agent, 0)
+		Expect(got.Status.LatestRevision).NotTo(Equal(first))
+		Expect(getRevision(got.Status.LatestRevision).Spec.Tools).To(Equal(getRevision(first).Spec.Tools))
+	})
+
+	It("refuses an MCP server on an origin the agent needs for itself", func() {
+		mc := &aktisv1alpha2.ModelConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "egress-model", Namespace: "default"},
+			Spec:       aktisv1alpha2.ModelConfigSpec{Provider: aktisv1alpha2.ModelProviderOpenAI, Model: "m", Endpoint: "https://llm.example.com/v1"},
+		}
+		create(ctx, mc)
+		server := &aktisv1alpha2.MCPServer{
+			ObjectMeta: metav1.ObjectMeta{Name: "same-origin", Namespace: "default"},
+			Spec: aktisv1alpha2.MCPServerSpec{
+				Transport: "streamable-http",
+				Access:    testAccess(),
+				URL:       "https://llm.example.com/mcp",
+			},
+		}
+		create(ctx, server)
+		create(ctx, testRuntime("egress-rt", aktisv1alpha2.RuntimeTypeOpencode, "opencode"))
+		agent := testAgent("egress-agent", "egress-rt", aktisv1alpha2.AgentTemplateSpec{
+			ModelConfigRef: &aktisv1alpha2.ObjectReference{Name: "egress-model"},
+			Tools:          []aktisv1alpha2.ToolBinding{{ToolRef: aktisv1alpha2.ToolRef{Kind: aktisv1alpha2.ToolKindMCPServer, Name: "same-origin"}}},
+		})
+		create(ctx, agent)
+		Expect(cond(reconcileAgent(agent, 0), aktisv1alpha2.ConditionCompatible).Reason).To(Equal("EgressOriginConflict"))
 	})
 
 	It("names revisions by content within label limits", func() {
@@ -492,6 +634,17 @@ var _ = Describe("v1alpha2 admission rules", func() {
 		t := testJobTool("cel-tool", "sa")
 		t.Spec.Kind = aktisv1alpha2.ToolExecutionLocal
 		expectRejected(t, "local")
+		withJob := testJobTool("cel-agent-tool", "sa")
+		withJob.Spec.Kind = aktisv1alpha2.ToolExecutionAgent
+		expectRejected(withJob, "agentRef")
+		noRef := &aktisv1alpha2.Tool{ObjectMeta: om("cel-agent-tool2"), Spec: aktisv1alpha2.ToolSpec{
+			Kind: aktisv1alpha2.ToolExecutionAgent, Catalog: aktisv1alpha2.Catalog{Description: "d"}, Access: testAccess(),
+		}}
+		expectRejected(noRef, "agentRef")
+		timed := noRef.DeepCopy()
+		timed.Spec.AgentRef = &aktisv1alpha2.LocalObjectReference{Name: "a"}
+		timed.Spec.TimeoutSeconds = 30
+		expectRejected(timed, "timeoutSeconds")
 	})
 
 	It("limits per-tool MCP fields to MCPServer bindings", func() {

@@ -83,10 +83,11 @@ type ToolBinding struct {
 	Approval Approval `json:"approval,omitempty"`
 }
 
-// SkillBinding grants a Skill.
+// SkillBinding grants a Skill in the referrer's namespace. Skill refs are
+// same-namespace only (docs/adr/0065 §1).
 type SkillBinding struct {
 	// +required
-	SkillRef ObjectReference `json:"skillRef"`
+	SkillRef LocalObjectReference `json:"skillRef"`
 }
 
 // SubAgentBinding lets an agent delegate to another Agent (in the same
@@ -110,11 +111,29 @@ type SystemPromptSource struct {
 }
 
 // AgentTemplateSpec is what an agent does, portable across runtimes
-// (docs/adr/0065 §1): the catalog block, prompt, model, tools, skills and
-// sub-agents. An Agent pairs one with an AgentRuntime, inline or by ref.
+// (docs/adr/0065 §1): description and input, prompt, model, tools, skills
+// and sub-agents. An Agent pairs one with an AgentRuntime, inline or by ref.
 // +kubebuilder:validation:XValidation:rule="!(has(self.systemPrompt) && has(self.systemPromptFrom))",message="set at most one of systemPrompt or systemPromptFrom"
 type AgentTemplateSpec struct {
-	Catalog `json:",inline"`
+	// description is fed to the orchestrator's embedder for retrieval and is
+	// the description a parent model sees when it may delegate here.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	Description string `json:"description"`
+
+	// input describes, in plain language, what a caller passes.
+	// +optional
+	Input string `json:"input,omitempty"`
+
+	// orchestratorPrompt is guidance for the PARENT planner on when and how
+	// to use this agent (what to pass, how to read its replies). It never
+	// reaches the agent's own loop. Trusted, catalog-authored.
+	// +optional
+	OrchestratorPrompt string `json:"orchestratorPrompt,omitempty"`
+
+	// A template has no output (outputSchema replaces it), no access fields
+	// (set on the Agent) and no approval (set by approvalDefault and the
+	// bindings), so there is one source for each setting (docs/adr/0065 §1).
 
 	// systemPrompt is the agent's own system prompt (appended to the
 	// runtime's, if it has one).
