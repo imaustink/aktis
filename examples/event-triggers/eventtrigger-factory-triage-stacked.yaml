@@ -3,7 +3,7 @@
 # so the work branches from #N's branch and its PR targets that branch. When
 # #N merges, GitHub retargets the stacked PR to #N's base; if that leaves a
 # conflict, the conflict sweep (factory-resync) resolves it.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata:
   name: factory-triage-stacked

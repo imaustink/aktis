@@ -1,7 +1,7 @@
 community-components ({{ .Chart.Version }}) has been deployed.
 
-This chart requires the aktis chart's CRDs (Tool/Skill/Agent/
-ToolRun/AgentRun/LocalTool) to already exist in the cluster.
+This chart requires the aktis chart's core.aktis.ai/v1alpha2 CRDs to already
+exist in the cluster.
 
 Installed components:
 {{- if .Values.recipeScraper.enabled }}
@@ -14,7 +14,10 @@ Installed components:
   - Skill recipe-refining-skill
 {{- end }}
 {{- if .Values.opencodeSweAgent.enabled }}
-  - Agent opencode-swe-agent
+  - AgentRuntime + Agent opencode-swe-agent
+{{- end }}
+{{- if .Values.claudeCodeSweAgent.enabled }}
+  - AgentRuntime + Agent claude-code-swe-agent
 {{- end }}
 
-kubectl -n {{ .Release.Namespace }} get tools,skills,agents
+kubectl -n {{ .Release.Namespace }} get tools,skills,agentruntimes,modelconfigs,agents,agentrevisions

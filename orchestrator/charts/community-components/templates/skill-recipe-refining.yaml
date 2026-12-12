@@ -1,5 +1,5 @@
 {{- if .Values.skills.recipeRefining.enabled }}
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: Skill
 metadata:
   name: recipe-refining-skill
@@ -26,10 +26,10 @@ spec:
     published/updated recipe Markdown plus a Mealie link once published.
   # No allowedRoles here (ADR 0011): a Skill carries no RBAC of its own.
   # Who can retrieve this skill is derived as the intersection of its
-  # toolRefs' Tool.spec.allowedRoles (here: recipe-scraper ∩ recipe-publisher).
-  toolRefs:
-    - recipe-scraper
-    - recipe-publisher
+  # tools' Tool.spec.access.allowedRoles (here: recipe-scraper ∩ recipe-publisher).
+  tools:
+    - toolRef: { kind: Tool, name: recipe-scraper }
+    - toolRef: { kind: Tool, name: recipe-publisher }
   markdown: |
     # Recipe Refining
 

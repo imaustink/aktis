@@ -21,172 +21,127 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/types"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
+// conditionAfter reconciles obj with r and returns its condition typ.
+func conditionAfter(ctx context.Context, r reconcile.Reconciler, obj client.Object, typ string, conds func() []metav1.Condition) *metav1.Condition {
+	GinkgoHelper()
+	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+	c := meta.FindStatusCondition(conds(), typ)
+	Expect(c).NotTo(BeNil(), "condition %s", typ)
+	return c
+}
+
 var _ = Describe("Tool Controller", func() {
-	Context("When reconciling a resource", func() {
-		const resourceName = "test-resource"
+	ctx := context.Background()
+	r := func() reconcile.Reconciler { return &ToolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()} }
 
-		ctx := context.Background()
+	It("needs a job Tool's ServiceAccount", func() {
+		tool := testJobTool("tool-nosa", "tool-nosa-sa")
+		create(ctx, tool)
+		c := conditionAfter(ctx, r(), tool, "Ready", func() []metav1.Condition { return tool.Status.Conditions })
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal("ServiceAccountMissing"))
 
-		typeNamespacedName := types.NamespacedName{
-			Name:      resourceName,
-			Namespace: "default", // TODO(user):Modify as needed
-		}
-		tool := &toolv1alpha1.Tool{}
-
-		BeforeEach(func() {
-			By("creating the custom resource for the Kind Tool")
-			err := k8sClient.Get(ctx, typeNamespacedName, tool)
-			if err != nil && errors.IsNotFound(err) {
-				resource := &toolv1alpha1.Tool{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      resourceName,
-						Namespace: "default",
-					},
-					Spec: toolv1alpha1.ToolSpec{
-						Description:        "test tool",
-						Input:              "a URL",
-						Output:             "a recipe JSON envelope",
-						AllowedRoles:       []string{"reader"},
-						Image:              "example.com/recipe-scraper:latest",
-						ServiceAccountName: "recipe-scraper",
-					},
-				}
-				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
-			}
-		})
-
-		AfterEach(func() {
-			// TODO(user): Cleanup logic after each test, like removing the resource instance.
-			resource := &toolv1alpha1.Tool{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			Expect(err).NotTo(HaveOccurred())
-
-			By("Cleanup the specific resource instance Tool")
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-		})
-		It("should successfully reconcile the resource", func() {
-			By("Reconciling the created resource")
-			controllerReconciler := &ToolReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
-
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			By("reporting a Degraded Ready condition since the referenced ServiceAccount does not exist")
-			var updated toolv1alpha1.Tool
-			Expect(k8sClient.Get(ctx, typeNamespacedName, &updated)).To(Succeed())
-			cond := meta.FindStatusCondition(updated.Status.Conditions, "Ready")
-			Expect(cond).NotTo(BeNil())
-			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-			Expect(cond.Reason).To(Equal("ServiceAccountMissing"))
-		})
+		create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "tool-nosa-sa", Namespace: "default"}})
+		c = conditionAfter(ctx, r(), tool, "Ready", func() []metav1.Condition { return tool.Status.Conditions })
+		Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		Expect(tool.Status.Warnings).To(ContainElement(ContainSubstring("digest")))
 	})
 
-	Context("When reconciling an agent-backed Tool", func() {
-		const resourceName = "test-agent-backed-tool"
-
-		ctx := context.Background()
-
-		typeNamespacedName := types.NamespacedName{
-			Name:      resourceName,
-			Namespace: "default",
+	It("accepts a local Tool", func() {
+		tool := &aktisv1alpha2.Tool{
+			ObjectMeta: metav1.ObjectMeta{Name: "tool-local", Namespace: "default"},
+			Spec: aktisv1alpha2.ToolSpec{
+				Kind:    aktisv1alpha2.ToolExecutionLocal,
+				Catalog: aktisv1alpha2.Catalog{Description: "fetch a page"},
+				Access:  testAccess(),
+				Local:   &aktisv1alpha2.LocalToolPackage{Runtime: "node", Package: "@x/fetch", Version: "1.0.0"},
+			},
 		}
+		create(ctx, tool)
+		c := conditionAfter(ctx, r(), tool, "Ready", func() []metav1.Condition { return tool.Status.Conditions })
+		Expect(c.Status).To(Equal(metav1.ConditionTrue), c.Message)
 
-		BeforeEach(func() {
-			resource := &toolv1alpha1.Tool{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      resourceName,
-					Namespace: "default",
-				},
-				Spec: toolv1alpha1.ToolSpec{
-					Description:  "test agent-backed tool",
-					Input:        "a goal",
-					Output:       "a final reply",
-					AllowedRoles: []string{"writer"},
-					AgentRef:     "nonexistent-agent",
-				},
-			}
-			Expect(k8sClient.Create(ctx, resource)).To(Succeed())
-		})
+		bad := tool.DeepCopy()
+		bad.ObjectMeta = metav1.ObjectMeta{Name: "tool-local-bad", Namespace: "default"}
+		bad.Spec.Local = &aktisv1alpha2.LocalToolPackage{Runtime: "shell"}
+		Expect(k8sClient.Create(ctx, bad)).NotTo(Succeed())
+	})
+})
 
-		AfterEach(func() {
-			resource := &toolv1alpha1.Tool{}
-			Expect(k8sClient.Get(ctx, typeNamespacedName, resource)).To(Succeed())
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-		})
+var _ = Describe("AgentRuntime, ModelConfig and MCPServer controllers", func() {
+	ctx := context.Background()
 
-		It("should report Degraded when the referenced Agent does not exist", func() {
-			controllerReconciler := &ToolReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
+	It("sets an AgentRuntime Ready from its workload and references", func() {
+		rr := &AgentRuntimeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		rt := testRuntime("rt-status", aktisv1alpha2.RuntimeTypeOpencode, "rt-status-sa")
+		create(ctx, rt)
+		c := conditionAfter(ctx, rr, rt, "Ready", func() []metav1.Condition { return rt.Status.Conditions })
+		Expect(c.Reason).To(Equal("ServiceAccountMissing"))
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
+		create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "rt-status-sa", Namespace: "default"}})
+		c = conditionAfter(ctx, rr, rt, "Ready", func() []metav1.Condition { return rt.Status.Conditions })
+		Expect(c.Status).To(Equal(metav1.ConditionTrue), c.Message)
+		Expect(rt.Status.Image).To(Equal("example.com/runtime:latest"))
 
-			var updated toolv1alpha1.Tool
-			Expect(k8sClient.Get(ctx, typeNamespacedName, &updated)).To(Succeed())
-			cond := meta.FindStatusCondition(updated.Status.Conditions, "Ready")
-			Expect(cond).NotTo(BeNil())
-			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-			Expect(cond.Reason).To(Equal("AgentRefMissing"))
-		})
+		rt.Spec.EgressPolicyRefs = []aktisv1alpha2.LocalObjectReference{{Name: "absent"}}
+		Expect(k8sClient.Update(ctx, rt)).To(Succeed())
+		c = conditionAfter(ctx, rr, rt, "Ready", func() []metav1.Condition { return rt.Status.Conditions })
+		Expect(c.Reason).To(Equal("EgressPolicyMissing"))
 
-		It("should report Ready when the referenced Agent exists", func() {
-			agent := &toolv1alpha1.Agent{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "existing-agent",
-					Namespace: "default",
-				},
-				Spec: toolv1alpha1.AgentSpec{
-					Description:        "test agent",
-					Input:              "a goal",
-					Output:             "a final reply",
-					AllowedRoles:       []string{"writer"},
-					Image:              "example.com/agent:latest",
-					ServiceAccountName: "agent-sa",
-				},
-			}
-			Expect(k8sClient.Create(ctx, agent)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, agent) }()
+		builtin := testRuntime("rt-builtin", aktisv1alpha2.RuntimeTypeBuiltin, "")
+		create(ctx, builtin)
+		c = conditionAfter(ctx, rr, builtin, "Ready", func() []metav1.Condition { return builtin.Status.Conditions })
+		Expect(c.Status).To(Equal(metav1.ConditionTrue))
+	})
 
-			var tool toolv1alpha1.Tool
-			Expect(k8sClient.Get(ctx, typeNamespacedName, &tool)).To(Succeed())
-			tool.Spec.AgentRef = "existing-agent"
-			Expect(k8sClient.Update(ctx, &tool)).To(Succeed())
+	It("sets a ModelConfig Ready when its credential provider exists", func() {
+		mr := &ModelConfigReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		mc := &aktisv1alpha2.ModelConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "mc-status", Namespace: "default"},
+			Spec: aktisv1alpha2.ModelConfigSpec{
+				Provider: aktisv1alpha2.ModelProviderAnthropic, Model: "claude-sonnet",
+				Credential: &aktisv1alpha2.ModelCredential{IdentityProvider: "mc-claude"},
+			},
+		}
+		create(ctx, mc)
+		c := conditionAfter(ctx, mr, mc, "Ready", func() []metav1.Condition { return mc.Status.Conditions })
+		Expect(c.Reason).To(Equal("IdentityProviderMissing"))
 
-			controllerReconciler := &ToolReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
+		bad := mc.DeepCopy()
+		bad.ObjectMeta = metav1.ObjectMeta{Name: "mc-both", Namespace: "default"}
+		bad.Spec.Credential.SecretKeyRef = &aktisv1alpha2.SecretKeySelector{Name: "s", Key: "k"}
+		Expect(k8sClient.Create(ctx, bad)).NotTo(Succeed())
+	})
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
+	It("sets only Accepted on an MCPServer, leaving the broker's status alone", func() {
+		sr := &MCPServerReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		s := &aktisv1alpha2.MCPServer{
+			ObjectMeta: metav1.ObjectMeta{Name: "mcp-status", Namespace: "default"},
+			Spec: aktisv1alpha2.MCPServerSpec{
+				Transport: "streamable-http", URL: "https://mcp.example.com/mcp", Access: testAccess(),
+				Identity: &aktisv1alpha2.ToolIdentity{IdentityProviders: []string{"mcp-gh"}},
+			},
+		}
+		create(ctx, s)
+		s.Status.DiscoveredTools = []aktisv1alpha2.MCPDiscoveredTool{{Name: "t", InputSchema: &runtime.RawExtension{Raw: []byte(`{"type":"object"}`)}}}
+		meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Discovered"})
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
 
-			var updated toolv1alpha1.Tool
-			Expect(k8sClient.Get(ctx, typeNamespacedName, &updated)).To(Succeed())
-			cond := meta.FindStatusCondition(updated.Status.Conditions, "Ready")
-			Expect(cond).NotTo(BeNil())
-			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-			Expect(cond.Reason).To(Equal("AgentRefFound"))
-		})
+		c := conditionAfter(ctx, sr, s, aktisv1alpha2.ConditionAccepted, func() []metav1.Condition { return s.Status.Conditions })
+		Expect(c.Reason).To(Equal("IdentityProviderMissing"))
+		Expect(s.Status.DiscoveredTools).To(HaveLen(1))
+		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, "Ready")).To(BeTrue())
 	})
 })

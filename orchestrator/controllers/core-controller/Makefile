@@ -58,6 +58,7 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 .PHONY: sync-crds
 sync-crds: ## Copy generated CRDs into the core-controller Helm subchart's crds/ dir.
 	mkdir -p "$(CHART_CRDS_DIR)"
+	rm -f "$(CHART_CRDS_DIR)"/*.yaml
 	cp config/crd/bases/*.yaml "$(CHART_CRDS_DIR)/"
 
 .PHONY: generate

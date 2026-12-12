@@ -4,7 +4,7 @@
 # kind "run" event on it and feeds it through the same matching path as a
 # webhook. No Secret, no CronJob and no sender block -- the event carries the
 # chain's originating human, re-verified by the gateway on every hop.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventSource
 metadata:
   name: runs

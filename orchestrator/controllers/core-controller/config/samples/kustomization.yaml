@@ -1,14 +1,16 @@
 ## Append samples of your project ##
 resources:
-- tool_v1alpha1_tool.yaml
-- tool_v1alpha1_skill.yaml
-- tool_v1alpha1_toolrun.yaml
-- tool_v1alpha1_agent.yaml
-- tool_v1alpha1_agentrun.yaml
-- core_v1alpha1_connection.yaml
-- core_v1alpha1_knowledgebase.yaml
-- core_v1alpha1_mcpserver.yaml
-- core_v1alpha1_mcptool.yaml
-- core_v1alpha1_eventsource.yaml
-- core_v1alpha1_eventtrigger.yaml
+- core_v1alpha2_agentruntime.yaml
+- core_v1alpha2_modelconfig.yaml
+- core_v1alpha2_agenttemplate.yaml
+- core_v1alpha2_agent.yaml
+- core_v1alpha2_tool.yaml
+- core_v1alpha2_tool_local.yaml
+- core_v1alpha2_skill.yaml
+- core_v1alpha2_mcpserver.yaml
+- core_v1alpha2_egresspolicy.yaml
+- core_v1alpha2_agentrun.yaml
+- core_v1alpha2_toolrun.yaml
+- core_v1alpha2_connection.yaml
+- core_v1alpha2_knowledgebase.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

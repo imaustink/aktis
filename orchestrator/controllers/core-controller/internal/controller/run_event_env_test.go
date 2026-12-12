@@ -27,7 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 // A ToolRun's event-trigger fields reach its container as env
@@ -37,10 +37,8 @@ import (
 var _ = Describe("Run event env", func() {
 	ctx := context.Background()
 
-	callback := toolv1alpha1.ToolRunCallback{
-		URL:       "http://callback.test:8080/callback/wf/run",
-		SecretRef: toolv1alpha1.SecretKeySelector{Name: "callback-secret", Key: "secret"},
-	}
+	callback := testAgentCallback()
+	toolCallback := testToolCallback()
 
 	envOf := func(job *batchv1.Job) map[string]string {
 		out := map[string]string{}
@@ -62,23 +60,13 @@ var _ = Describe("Run event env", func() {
 
 	Context("an AgentRun", func() {
 		const agentName = "event-env-agent"
+		const revName = "event-env-agent-0123456789"
 
 		BeforeEach(func() {
-			agent := &toolv1alpha1.Agent{
-				ObjectMeta: metav1.ObjectMeta{Name: agentName, Namespace: "default"},
-				Spec: toolv1alpha1.AgentSpec{
-					Description:  "event env agent",
-					Input:        "a goal",
-					Output:       "a result",
-					AllowedRoles: []string{"reader"},
-					Image:        "example.com/agent:latest",
-				},
-			}
-			Expect(k8sClient.Create(ctx, agent)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, agent) })
+			createReadyRevision(ctx, revName, agentName, nil)
 		})
 
-		reconcileRun := func(run *toolv1alpha1.AgentRun) map[string]string {
+		reconcileRun := func(run *aktisv1alpha2.AgentRun) map[string]string {
 			Expect(k8sClient.Create(ctx, run)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, run) })
 
@@ -93,21 +81,22 @@ var _ = Describe("Run event env", func() {
 		// settings reach the agent in its workflow's `config`, and the goal as
 		// the first `prompt`; they stay on the AgentRun as a record.
 		It("keeps the run's settings out of the env", func() {
-			env := reconcileRun(&toolv1alpha1.AgentRun{
+			env := reconcileRun(&aktisv1alpha2.AgentRun{
 				ObjectMeta: metav1.ObjectMeta{Name: "agentrun-event-env", Namespace: "default"},
-				Spec: toolv1alpha1.AgentRunSpec{
+				Spec: aktisv1alpha2.AgentRunSpec{
 					AgentRef:       agentName,
+					RevisionRef:    revName,
 					Goal:           "review the pull request",
 					Callback:       callback,
 					ReadOnly:       true,
 					Params:         map[string]string{"repo": "o/r", "number": "7"},
-					Outcome:        toolv1alpha1.RunOutcomeCoordination,
-					IdentityMode:   toolv1alpha1.IdentityModeHybrid,
+					Outcome:        aktisv1alpha2.RunOutcomeCoordination,
+					IdentityMode:   aktisv1alpha2.IdentityModeHybrid,
 					ContentCapture: "content",
-					Launch: &toolv1alpha1.AgentRunLaunch{
+					Launch: &aktisv1alpha2.AgentRunLaunch{
 						EntryPoint: "chat",
 						LaunchedBy: "openwebui:abc",
-						Credentials: []toolv1alpha1.LaunchCredential{
+						Credentials: []aktisv1alpha2.LaunchCredential{
 							{Provider: "github", Read: "caller", Write: "agent"},
 						},
 					},
@@ -123,30 +112,32 @@ var _ = Describe("Run event env", func() {
 			Expect(env).To(HaveKeyWithValue("AKTIS_CALLBACK_URL", callback.URL))
 			Expect(env).To(HaveKey("AKTIS_CALLBACK_SECRET"))
 			Expect(env).To(HaveKeyWithValue("AKTIS_RUN_ID", "agentrun-event-env"))
+			Expect(env).To(HaveKeyWithValue("AKTIS_REVISION", revName))
 			Expect(env).NotTo(HaveKey("OTEL_EXPORTER_OTLP_ENDPOINT"), "no telemetry unless the engine set it")
 		})
 
 		It("admits spec.outcome plan (docs/adr/0055)", func() {
-			reconcileRun(&toolv1alpha1.AgentRun{
+			reconcileRun(&aktisv1alpha2.AgentRun{
 				ObjectMeta: metav1.ObjectMeta{Name: "agentrun-outcome-plan", Namespace: "default"},
-				Spec: toolv1alpha1.AgentRunSpec{
-					AgentRef: agentName,
-					Goal:     "plan the issue",
-					Callback: callback,
-					ReadOnly: true,
-					Outcome:  toolv1alpha1.RunOutcomePlan,
+				Spec: aktisv1alpha2.AgentRunSpec{
+					AgentRef:    agentName,
+					RevisionRef: revName,
+					Goal:        "plan the issue",
+					Callback:    callback,
+					ReadOnly:    true,
+					Outcome:     aktisv1alpha2.RunOutcomePlan,
 				},
 			})
 		})
 
 		It("exports the run's telemetry into the launching turn's trace (docs/adr/0050 §3c)", func() {
 			const tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-			run := &toolv1alpha1.AgentRun{
+			run := &aktisv1alpha2.AgentRun{
 				ObjectMeta: metav1.ObjectMeta{Name: "agentrun-telemetry", Namespace: "default"},
-				Spec: toolv1alpha1.AgentRunSpec{
-					AgentRef: agentName, Goal: "g", Callback: callback,
-					Telemetry: &toolv1alpha1.AgentRunTelemetry{OTLPEndpoint: "http://t-otel-collector:4318"},
-					Launch:    &toolv1alpha1.AgentRunLaunch{Traceparent: tp, TraceID: "4bf92f3577b34da6a3ce929d0e0e4736"},
+				Spec: aktisv1alpha2.AgentRunSpec{
+					AgentRef: agentName, RevisionRef: revName, Goal: "g", Callback: callback,
+					Telemetry: &aktisv1alpha2.AgentRunTelemetry{OTLPEndpoint: "http://t-otel-collector:4318"},
+					Launch:    &aktisv1alpha2.AgentRunLaunch{Traceparent: tp, TraceID: "4bf92f3577b34da6a3ce929d0e0e4736"},
 				},
 			}
 			Expect(k8sClient.Create(ctx, run)).To(Succeed())
@@ -160,17 +151,18 @@ var _ = Describe("Run event env", func() {
 			Expect(env).To(HaveKeyWithValue("TRACEPARENT", tp))
 			// opencode ignores TRACEPARENT; the resource attributes still join it.
 			Expect(env).To(HaveKeyWithValue("OTEL_RESOURCE_ATTRIBUTES",
-				"aktis.agent="+agentName+",aktis.agent_run=agentrun-telemetry,aktis.trace_id=4bf92f3577b34da6a3ce929d0e0e4736"))
+				"aktis.agent="+agentName+",aktis.agent_run=agentrun-telemetry,aktis.revision="+revName+",aktis.trace_id=4bf92f3577b34da6a3ce929d0e0e4736"))
 		})
 
 		It("refuses to change spec.launch once set", func() {
-			run := &toolv1alpha1.AgentRun{
+			run := &aktisv1alpha2.AgentRun{
 				ObjectMeta: metav1.ObjectMeta{Name: "agentrun-launch-immutable", Namespace: "default"},
-				Spec: toolv1alpha1.AgentRunSpec{
-					AgentRef: agentName,
-					Goal:     "review the pull request",
-					Callback: callback,
-					Launch:   &toolv1alpha1.AgentRunLaunch{LaunchedBy: "openwebui:abc"},
+				Spec: aktisv1alpha2.AgentRunSpec{
+					AgentRef:    agentName,
+					RevisionRef: revName,
+					Goal:        "review the pull request",
+					Callback:    callback,
+					Launch:      &aktisv1alpha2.AgentRunLaunch{LaunchedBy: "openwebui:abc"},
 				},
 			}
 			Expect(k8sClient.Create(ctx, run)).To(Succeed())
@@ -187,28 +179,18 @@ var _ = Describe("Run event env", func() {
 		const toolName = "event-env-tool"
 
 		BeforeEach(func() {
-			tool := &toolv1alpha1.Tool{
-				ObjectMeta: metav1.ObjectMeta{Name: toolName, Namespace: "default"},
-				Spec: toolv1alpha1.ToolSpec{
-					Description:        "event env tool",
-					Input:              "params",
-					Output:             "a result",
-					AllowedRoles:       []string{"reader"},
-					Image:              "example.com/tool:latest",
-					ServiceAccountName: "tool",
-					Env:                []toolv1alpha1.EnvVar{{Name: "STATIC", Value: "kept"}},
-				},
-			}
+			tool := testJobTool(toolName, "tool")
+			tool.Spec.Job.Env = []aktisv1alpha2.EnvVar{{Name: "STATIC", Value: "kept"}}
 			Expect(k8sClient.Create(ctx, tool)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tool) })
 		})
 
 		launch := func(name string, readOnly bool) map[string]string {
-			run := &toolv1alpha1.ToolRun{
+			run := &aktisv1alpha2.ToolRun{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-				Spec: toolv1alpha1.ToolRunSpec{
+				Spec: aktisv1alpha2.ToolRunSpec{
 					ToolRef:  toolName,
-					Callback: callback,
+					Callback: toolCallback,
 					ReadOnly: readOnly,
 				},
 			}

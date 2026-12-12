@@ -2,17 +2,23 @@
 # since it depends on service name and namespace that are out of this kustomize package.
 # It should be run by config/default
 resources:
-- bases/core.aktis.ai_tools.yaml
-- bases/core.aktis.ai_skills.yaml
-- bases/core.aktis.ai_toolruns.yaml
-- bases/core.aktis.ai_agents.yaml
+- bases/core.aktis.ai_agentrevisions.yaml
 - bases/core.aktis.ai_agentruns.yaml
+- bases/core.aktis.ai_agentruntimes.yaml
+- bases/core.aktis.ai_agents.yaml
+- bases/core.aktis.ai_agenttemplates.yaml
 - bases/core.aktis.ai_connections.yaml
-- bases/core.aktis.ai_knowledgebases.yaml
-- bases/core.aktis.ai_mcpservers.yaml
-- bases/core.aktis.ai_mcptools.yaml
+- bases/core.aktis.ai_corpora.yaml
+- bases/core.aktis.ai_egresspolicies.yaml
 - bases/core.aktis.ai_eventsources.yaml
 - bases/core.aktis.ai_eventtriggers.yaml
+- bases/core.aktis.ai_identityproviders.yaml
+- bases/core.aktis.ai_knowledgebases.yaml
+- bases/core.aktis.ai_mcpservers.yaml
+- bases/core.aktis.ai_modelconfigs.yaml
+- bases/core.aktis.ai_skills.yaml
+- bases/core.aktis.ai_toolruns.yaml
+- bases/core.aktis.ai_tools.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

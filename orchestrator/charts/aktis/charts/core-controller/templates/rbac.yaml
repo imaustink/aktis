@@ -55,14 +55,30 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["list"]
+  # The Agent controller reads a template's systemPromptFrom and a Skill's
+  # markdownFrom/source ConfigMaps (uncached get), watches ConfigMap metadata
+  # to recompile on change, and creates each AgentRevision's skills
+  # ConfigMap (docs/adr/0065 §3.5). Never update/delete: a revision's
+  # ConfigMap is immutable and goes with it by owner reference.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create", "get", "list", "watch"]
   - apiGroups: ["core.aktis.ai"]
-    resources: ["tools", "skills", "agents", "toolruns", "agentruns", "localtools", "eventsources", "eventtriggers", "identityproviders", "connections", "corpora", "knowledgebases"]
+    resources: ["agentrevisions", "agentruns", "connections", "corpora", "eventsources", "eventtriggers", "identityproviders", "knowledgebases", "toolruns"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  # Reconciled for status only: users (GitOps) own these specs.
   - apiGroups: ["core.aktis.ai"]
-    resources: ["tools/finalizers", "skills/finalizers", "agents/finalizers", "toolruns/finalizers", "agentruns/finalizers", "localtools/finalizers", "eventsources/finalizers", "eventtriggers/finalizers", "identityproviders/finalizers", "connections/finalizers", "corpora/finalizers", "knowledgebases/finalizers"]
+    resources: ["agentruntimes", "agents", "mcpservers", "modelconfigs", "skills", "tools"]
+    verbs: ["get", "list", "patch", "update", "watch"]
+  # Read only: compiled into AgentRevisions.
+  - apiGroups: ["core.aktis.ai"]
+    resources: ["agenttemplates", "egresspolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["core.aktis.ai"]
+    resources: ["agentrevisions/finalizers", "agentruns/finalizers", "agentruntimes/finalizers", "agents/finalizers", "connections/finalizers", "corpora/finalizers", "eventsources/finalizers", "eventtriggers/finalizers", "identityproviders/finalizers", "knowledgebases/finalizers", "mcpservers/finalizers", "modelconfigs/finalizers", "skills/finalizers", "toolruns/finalizers", "tools/finalizers"]
     verbs: ["update"]
   - apiGroups: ["core.aktis.ai"]
-    resources: ["tools/status", "skills/status", "agents/status", "toolruns/status", "agentruns/status", "localtools/status", "eventsources/status", "eventtriggers/status", "identityproviders/status", "connections/status", "corpora/status", "knowledgebases/status"]
+    resources: ["agentrevisions/status", "agentruns/status", "agentruntimes/status", "agents/status", "connections/status", "corpora/status", "eventsources/status", "eventtriggers/status", "identityproviders/status", "knowledgebases/status", "mcpservers/status", "modelconfigs/status", "skills/status", "toolruns/status", "tools/status"]
     verbs: ["get", "patch", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

@@ -1,164 +1,226 @@
 # Custom resource reference
 
 Every workload and every piece of catalog in this system is a Kubernetes custom
-resource in the group **`core.aktis.ai/v1alpha1`**. They are all
+resource in the group **`core.aktis.ai/v1alpha2`**. They are all
 **namespaced**. The CRD definitions ship in the `core-controller` chart's
-install-only `crds/` directory (generated from
-`orchestrator/controllers/core-controller/api/v1alpha1/*_types.go`), so installing that chart
-registers every kind below.
+`crds/` directory (generated from
+`orchestrator/controllers/core-controller/api/v1alpha2/*_types.go`), so installing that chart
+registers every kind below. `v1alpha2` replaced `v1alpha1` with no conversion
+([ADR 0065](adr/0065-agent-runtime-cr-hierarchy.md)); to move a cluster
+across, see [Migrating from v1alpha1](#migrating-from-v1alpha1).
 
 Two kinds of actor reconcile them:
 
 - **The `core-controller` operator** (`orchestrator/controllers/core-controller`) watches most
-  kinds. Only `ToolRun` and `AgentRun` create Kubernetes Jobs; a cron `EventSource` creates
-  a tick CronJob (a `Corpus` is synced by a Temporal workflow that the connection-broker's corpus-sync worker runs, docs/adr/0058, 0059); every other controller only validates the spec and sets a `Ready`
-  condition.
+  kinds. It compiles each `Agent` into an immutable `AgentRevision`; only
+  `ToolRun` and `AgentRun` create Kubernetes Jobs; a cron `EventSource` creates
+  a tick CronJob (a `Corpus` is synced by a Temporal workflow that the connection-broker's corpus-sync worker runs, docs/adr/0058, 0059); every other controller only validates the spec and sets conditions.
 - **Out-of-cluster brokers.** The `connection-broker` reads `Connection`/`Corpus`
   for ingestion and retrieval, and its `corpus-sync` worker reads `Corpus` and
-  writes its sync status; the `mcp-broker` owns `MCPServer`/`MCPTool`
-  entirely (there is **no** in-cluster controller for those two — see
-  [ADR 0045](adr/0045-mcp-server-proxied-tools.md)); `integration-gateway` reads
-  `EventSource`s to serve webhooks. The `agent-orchestrator` and
-  the Temporal `catalog-sync` process read the catalog kinds into a vector store
-  for RAG retrieval.
+  writes its sync status; the `mcp-broker` discovers each `MCPServer`'s tools
+  into its status and proxies calls to them ([ADR 0045](adr/0045-mcp-server-proxied-tools.md));
+  `integration-gateway` reads `EventSource`s to serve webhooks. The Temporal
+  engine reads `AgentRevision`s to run agents, and its `catalog-sync` process
+  reads the catalog kinds into a vector store for RAG retrieval.
 
-Most kinds are **operator-authored** (hand-deployed catalog / gitops). Three are
-**system-written**: `ToolRun` and `AgentRun` (one per invocation, created by the
-orchestrator) and `MCPTool` (derived and owned by the `mcp-broker`). `Skill` is
-usually operator-authored but is also **derived** from each `KnowledgeBase`.
+Most kinds are **operator-authored** (hand-deployed catalog / GitOps). Three are
+**system-written**: `AgentRevision` (one per compiled Agent generation, by
+core-controller) and `ToolRun` and `AgentRun` (one per invocation, by the
+engine). `Skill` is usually operator-authored but is also **derived** from each
+`KnowledgeBase`.
+
+## Validation: admission and conditions
+
+Shape rules run at admission as CEL: unions ("exactly one of"), formats,
+`self == oldSelf` on an AgentRevision's spec and on an AgentRun's
+`revisionRef`. Rules that depend on another object run in the controller and
+show as conditions, because admission can't see a referenced object's current
+state. An Agent whose refs don't resolve, or whose runtime can't honour a
+binding, gets `ResolvedRefs=False` or `Compatible=False`, no new revision is
+compiled, and the last good revision keeps serving. An AgentRun is started
+only from a `Ready` revision of its own Agent.
+
+Conditions used across kinds: `Ready` (usable), `Accepted` (spec valid in
+context), `ResolvedRefs`, `Compatible`. Each carries `observedGeneration`.
+
+Cross-namespace references (to a `ModelConfig`, `Tool`, `MCPServer` or
+`Skill`) need the target's `spec.allowedNamespaces` to list the referrer's
+namespace, or `"*"`. Everything else is same-namespace.
 
 ## At a glance
 
-| Kind | Purpose | Authored by | Acted on by | Defining ADR |
+| Kind | Purpose | Authored by | Acted on by | ADR |
 | --- | --- | --- | --- | --- |
-| [Tool](#tool) | A catalog capability: a container Job or an agent-backed tool | operator | tool_controller + orchestrator | [0010](adr/0010-crd-catalog-and-tool-controller.md) |
-| [LocalTool](#localtool) | A catalog tool run as packaged code in an in-pod sidecar | operator | localtool_controller + orchestrator | [0014](adr/0014-local-tool-sidecar-execution.md) |
-| [ToolRun](#toolrun) | One tool invocation → a Job | system (orchestrator) | toolrun_controller | [0010](adr/0010-crd-catalog-and-tool-controller.md) |
-| [Agent](#agent) | A full agent loop launched as a Job | operator | agent_controller + orchestrator | [0036](adr/0036-temporal-execution-engine.md) |
-| [AgentRun](#agentrun) | One agent invocation → a Job | system (orchestrator) | agentrun_controller | [0021](adr/0021-skill-agent-refs.md) |
-| [Skill](#skill) | Trusted markdown + an allowed tool/agent set | operator (or derived) | skill_controller + orchestrator | [0008](adr/0008-skill-mediated-tool-retrieval.md) |
-| [Connection](#connection) | An authenticated route to one external system | operator | connection_controller + connection-broker | [0043](adr/0043-connection-corpus-knowledgebase.md) |
-| [Corpus](#corpus) | One scoped subset of a Connection, indexed for RAG | operator | corpus_controller + connection-broker | [0043](adr/0043-connection-corpus-knowledgebase.md) |
-| [KnowledgeBase](#knowledgebase) | A queryable composition of Corpora | operator | knowledgebase_controller + orchestrator | [0039](adr/0039-knowledgebase-crd-composed-corpora.md) |
-| [MCPServer](#mcpserver) | An authenticated route to one MCP server | operator | **mcp-broker** (no in-cluster controller) | [0045](adr/0045-mcp-server-proxied-tools.md) |
-| [MCPTool](#mcptool) | A proxied MCP tool, materialized into the catalog | **system (mcp-broker)** | **mcp-broker** (no in-cluster controller) | [0045](adr/0045-mcp-server-proxied-tools.md) |
-| [EventSource](#eventsource) | How events arrive (verified webhook or cron) and how far they are trusted | operator | eventsource_controller + integration-gateway | [0048](adr/0048-generic-event-triggers.md) |
-| [EventTrigger](#eventtrigger) | CEL match on an event → orchestrator / Skill / Agent / Tool, with params + replies | operator | eventtrigger_controller + orchestrator (both engines) | [0048](adr/0048-generic-event-triggers.md) |
-| [IdentityProvider](#identityprovider) | How a per-user credential is resolved and injected | operator | identityprovider_controller + orchestrator | [0032](adr/0032-tool-level-identity-delegation-and-github-cli-tool.md) |
+| [AgentRuntime](#agentruntime) | How agents run: `builtin`, `claudeCode`, `opencode` or `byo`, and the pod workload | operator | agentruntime controller | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
+| [ModelConfig](#modelconfig) | A model, its endpoint and credential | operator | modelconfig controller + engine | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
+| [EgressPolicy](#egresspolicy) | Extra origins agent pods may reach, with injected auth | operator | (declarative until ADR 0065 phase 4) | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
+| [AgentTemplate](#agenttemplate) | What an agent does: catalog entry, prompt, model, tools, skills, sub-agents | operator | compiled by agent controller | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
+| [Agent](#agent) | Pairs a runtime with a template, plus access and identity | operator | agent controller | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
+| [AgentRevision](#agentrevision) | One Agent generation compiled and frozen | **system (core-controller)** | engine + agentrun controller | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
+| [AgentRun](#agentrun) | One agent invocation → a Job | system (engine) | agentrun controller | [0065](adr/0065-agent-runtime-cr-hierarchy.md) |
+| [Tool](#tool) | A catalog tool run as a Job or as packaged code in a sidecar | operator | tool controller + engine | [0010](adr/0010-crd-catalog-and-tool-controller.md), [0014](adr/0014-local-tool-sidecar-execution.md) |
+| [ToolRun](#toolrun) | One `job` Tool invocation → a Job | system (engine) | toolrun controller | [0010](adr/0010-crd-catalog-and-tool-controller.md) |
+| [Skill](#skill) | Instructions plus the tools and sub-agents they need | operator (or derived) | skill controller + agent controller | [0008](adr/0008-skill-mediated-tool-retrieval.md) |
+| [MCPServer](#mcpserver) | An authenticated route to one MCP server, with per-tool policy | operator | mcp-broker (discovery, Ready) + core-controller (Accepted) | [0045](adr/0045-mcp-server-proxied-tools.md) |
+| [Connection](#connection) | An authenticated route to one external system | operator | connection controller + connection-broker | [0043](adr/0043-connection-corpus-knowledgebase.md) |
+| [Corpus](#corpus) | One scoped subset of a Connection, indexed for RAG | operator | corpus controller + connection-broker | [0043](adr/0043-connection-corpus-knowledgebase.md) |
+| [KnowledgeBase](#knowledgebase) | A queryable composition of Corpora | operator | knowledgebase controller + engine | [0039](adr/0039-knowledgebase-crd-composed-corpora.md) |
+| [EventSource](#eventsource) | How events arrive (verified webhook or cron) and how far they are trusted | operator | eventsource controller + integration-gateway | [0048](adr/0048-generic-event-triggers.md) |
+| [EventTrigger](#eventtrigger) | CEL match on an event → orchestrator / Skill / Agent / Tool | operator | eventtrigger controller + engine | [0048](adr/0048-generic-event-triggers.md) |
+| [IdentityProvider](#identityprovider) | How a per-user credential is resolved and injected | operator | identityprovider controller + engine | [0032](adr/0032-tool-level-identity-delegation-and-github-cli-tool.md) |
 
 ## How they relate
 
-![The custom resources by group (tools and agents, knowledge base, MCP, events) and the references between them; Tool, Agent, Connection and MCPServer all reference IdentityProvider](diagrams/crds-light.svg#gh-light-mode-only)
-![The custom resources by group (tools and agents, knowledge base, MCP, events) and the references between them; Tool, Agent, Connection and MCPServer all reference IdentityProvider](diagrams/crds-dark.svg#gh-dark-mode-only)
+```
+Agent ──runtimeRef──▶ AgentRuntime ──egressPolicyRefs──▶ EgressPolicy
+  │  └─template.ref──▶ AgentTemplate ──modelConfigRef──▶ ModelConfig
+  │                       ├─tools[].toolRef──▶ Tool | MCPServer
+  │                       ├─skills[].skillRef──▶ Skill ──tools[]/subAgents[]──▶ …
+  │                       └─subAgents[].agentRef──▶ Agent
+  └─(compiled)──▶ AgentRevision ◀──revisionRef── AgentRun ──▶ Job
+Tool ◀──toolRef── ToolRun ──▶ Job
+Tool, MCPServer, Agent, AgentRuntime, ModelConfig, Connection ──▶ IdentityProvider
+KnowledgeBase ──corpusRefs──▶ Corpus ──connectionRef──▶ Connection
+EventTrigger ──sourceRef──▶ EventSource;  target ──▶ Agent | Skill | Tool
+```
+
+### Shared blocks
+
+Defined once and reused:
+
+- **Catalog** (inlined in AgentTemplate, Tool, Skill): `description`
+  (**required**, embedded for RAG), `input`, `output`, `orchestratorPrompt`.
+- **Access** (`access` on Agent, Tool, MCPServer and MCPServer `tools[]`):
+  `allowedRoles` (**required**, ≥1), `allowedPrincipals` ([ADR 0060](adr/0060-user-scoped-private-resources.md)), `tier`.
+- **Workload** (AgentRuntime `workload`, Tool `job`): `image` (pin by digest;
+  a tag is a warning), `command`, `args`, `serviceAccountName` (**required**),
+  `resources`, `env` (literal), `secretEnv` (`{name, secretRef{name, key}}`),
+  `initContainers`.
+- **Approval**: `never` | `always` | `auto`. Bindings only tighten it: a tool's
+  effective approval is the strictest of its own, its binding's and (for an
+  MCP tool named in `requireApproval`) `always`.
+- **ToolBinding** (AgentTemplate and Skill `tools[]`): `toolRef{kind: Tool|MCPServer, name, namespace}`;
+  for an MCPServer, `tools` (subset; omitted = all it exposes) and
+  `requireApproval` (⊆ `tools`); `approval`. **CEL:** `tools`/`requireApproval` only for MCPServer.
 
 ---
 
-## Tools & execution
+## Runtimes and models
 
-### Tool
+### AgentRuntime
 
-A catalog entry for an invokable capability — either a **container tool**
-(`image` + `serviceAccountName`, launched as a `ToolRun` Job) or an
-**agent-backed tool** (`agentRef`, dispatched as an `AgentRun`). Supersedes the
-former JS `manifest.json` ([ADR 0009](adr/0009-static-build-time-tool-manifests.md),
-[0010](adr/0010-crd-catalog-and-tool-controller.md)).
+How an agent runs. One runtime serves every agent of its type.
 
-- **Authored by:** operator.
 - **Key spec fields:**
-  - `description` (string, **required**) — embedded for RAG tool retrieval.
-  - `input` / `output` (string, required) — the argv/stdin contract and result shape.
-  - `allowedRoles` ([]string, **required**, ≥1) — RBAC retrieval filter; the caller needs at least one.
-  - `allowedPrincipals` ([]string, optional) — privately scopes it to named callers on top of `allowedRoles` ([ADR 0060](adr/0060-user-scoped-private-resources.md)); unset means public.
-  - `tier` (string) — cost/trust class.
-  - `agentRef` (string) — names an `Agent` this tool wraps.
-  - `image` + `serviceAccountName` (string) — container launch target (the SA must pre-exist).
-  - `args` / `env` / `secretEnv` / `resources` / `timeoutSeconds` — Job container config; `secretEnv` sources from Secret keys, never literals.
-  - `identityProviders` ([]string) — `IdentityProvider` CRs the caller must have linked.
-  - `defaultIdentity` (enum `agent;delegated`, default `delegated`) — whose credential a call presents on its resource providers: the caller's link, or each provider's `agentCredential` ([ADR 0049](adr/0049-configurable-agent-identity-mode.md) step 5).
-  - **CEL:** exactly one of `agentRef` **or** (`image` **and** `serviceAccountName`); `defaultIdentity` not with `agentRef`.
-- **Status:** `Ready` condition.
-- **Referenced by:** `Skill.toolRefs`, `Agent.toolRefs`, `EventTrigger.target.toolRef`, `ToolRun.toolRef`.
-- **Acted on by:** `tool_controller.go` (validates the launch target, and in `agent` identity that every resource provider has an `agentCredential`); orchestrator (retrieval + dispatch).
-- **Sample:** `config/samples/tool_v1alpha1_tool.yaml`.
+  - `type` (**required**, enum `builtin;claudeCode;opencode;byo`). `builtin` is the engine-hosted loop with no pod.
+  - `workload` (Workload) — the pod. **CEL:** required for every type but `builtin`, forbidden for `builtin`.
+  - `identityProviders` — providers the runtime itself needs (e.g. `claude`).
+  - `egressPolicyRefs` — default EgressPolicies for its agents.
+- **Status:** `image`, `warnings` (e.g. image not pinned by digest), `Ready` (ServiceAccount exists, resources parse, IdentityProviders and EgressPolicies exist).
+- **Sample:** `config/samples/core_v1alpha2_agentruntime.yaml`.
 
-### LocalTool
+### ModelConfig
 
-Like a `Tool`, but it points at **packaged code pulled from a language registry at
-runtime** and run by a per-language executor **sidecar** in the orchestrator pod —
-never a Job ([ADR 0014](adr/0014-local-tool-sidecar-execution.md)). Creating one
-is **privileged** (it fetches and runs third-party code): gate it with k8s RBAC.
+The only place a model is named.
 
-- **Authored by:** operator (privileged).
-- **Key spec fields:**
-  - `description` / `input` / `output` / `allowedRoles` (≥1) / `allowedPrincipals` / `tier` — same catalog semantics as `Tool`.
-  - `runtime` (string, **required**, enum `node;python;go;shell`) — selects the executor sidecar.
-  - `package` + `version` — registry coordinate and **exact** pinned version (ranges/tags are rejected fail-closed); required for node/python/go.
-  - `entry` — module/console-script/binary when it differs from the package default.
-  - `sourceURL` + `checksum` — required for `shell` (no registry); sha256 verified before run.
-  - `env` / `secretEnv` (orchestrator resolves secrets and passes them over the pod-local unix socket), `resources`, `timeoutSeconds`.
-  - `network` (bool, default false) — opt-in egress; otherwise the sidecar unshares the network namespace.
-- **Status:** `Ready` condition (spec validity only).
-- **Acted on by:** `localtool_controller.go` (validates cross-field packaging constraints); the orchestrator's per-language sidecars execute it.
-- **Sample:** none.
+- **Key spec fields:** `provider` (**required**, enum `anthropic;openai;openai-compatible`), `model` (**required**), `endpoint` (`^https?://`; **CEL:** required for `openai-compatible`), `credential` (exactly one of `secretKeyRef` or `identityProvider`; optional), `allowedNamespaces`.
+- **Status:** `Ready` (credential IdentityProvider exists).
+- The model endpoint's origin (or the provider's default API origin) joins the revision's egress origins.
+- **Sample:** `config/samples/core_v1alpha2_modelconfig.yaml`.
 
-### ToolRun
+### EgressPolicy
 
-**One tool invocation.** The orchestrator creates a `ToolRun` instead of a Job
-directly, so the controller owns all Job creation and RBAC
-([ADR 0010](adr/0010-crd-catalog-and-tool-controller.md)).
+Origins agent pods may reach beyond those a revision implies. Enforcement (the
+egress proxy, per-run NetworkPolicy) is phase 4 of ADR 0065; until then the
+policy is recorded on revisions but not enforced.
 
-- **Authored by:** system — created by the orchestrator per invocation.
-- **Key spec fields:**
-  - `toolRef` (string, **required**) — the `Tool` to launch.
-  - `args` ([]string) — appended after the Tool's static args.
-  - `callback` (**required**) — the HTTP event callback: `url` plus the HMAC `secretRef`. `natsSubject` and `natsUrl` are deprecated and stay in the schema only so old objects decode; a run that sets either fails with reason `NATSTransportRemoved` and gets no Job ([ADR 0064](adr/0064-remove-nats-and-redis.md)).
-  - `secretEnv` ([]SecretEnvVar) — per-invocation secrets, merged over the Tool's (run entry wins on a name clash) — e.g. a per-user token.
-  - `timeoutSeconds` (int32, default 300).
-- **Status:** `phase` (enum `Pending;Running;Succeeded;Failed`, derived from the owned Job), `jobName`, `startTime`, `completionTime`, `message`, `conditions`.
-- **Acted on by:** `toolrun_controller.go` (owns a `batch/v1` Job).
-- **Sample:** `config/samples/tool_v1alpha1_toolrun.yaml`.
+- **Key spec fields:** `destinations[]` (**required**, ≥1, keyed by `origin`): `origin` (`scheme://host[:port]`, lowercase, optional leading `*.`, no path), `auth` (`header`, `prefix`, exactly one of `secretKeyRef` / `identityProvider`).
+- **Status:** none.
+- **Sample:** `config/samples/core_v1alpha2_egresspolicy.yaml`.
 
 ---
 
 ## Agents
 
+### AgentTemplate
+
+What an agent does, portable across runtimes. Referenced by Agents
+(`template.ref`) or written inline (`template.inline`, same shape).
+
+- **Key spec fields:**
+  - Catalog (`description` **required**, `input`, `output`, `orchestratorPrompt`).
+  - `systemPrompt` or `systemPromptFrom.configMapKeyRef` (**CEL:** not both).
+  - `modelConfigRef` (`{name, namespace}`), `outputSchema` (JSON Schema), `maxIterations`.
+  - `approvalDefault` (Approval, for tools that set none), `approvalTimeoutSeconds`.
+  - `tools[]` (ToolBinding, ≤128), `skills[]` (`skillRef{name, namespace}`, ≤64), `subAgents[]` (`agentRef{name}`, `description`, ≤64).
+- **Status:** none; problems show on the Agents that use it.
+- **Sample:** `config/samples/core_v1alpha2_agenttemplate.yaml`.
+
 ### Agent
 
-A full agent loop launched as a one-shot Job — same execution architecture as a
-`Tool`, but given a natural-language goal at runtime and iterating internally
-before reporting a final answer over the callback protocol. Its catalog half
-mirrors `Tool` so agents join the same RBAC-scoped retrieval
-([ADR 0002](adr/0002-langgraph-agent-loop.md), [0021](adr/0021-skill-agent-refs.md)).
+A deployable agent: a runtime, a template and who may use it.
 
-- **Authored by:** operator.
 - **Key spec fields:**
-  - `description` / `input` / `output` / `allowedRoles` (≥1) / `allowedPrincipals` / `tier` — catalog fields.
-  - `image` + `serviceAccountName` (**required**; SA must pre-exist).
-  - `orchestratorPrompt` — guidance for the **parent** planner about when to delegate here.
-  - `agentPrompt` — the system prompt the **sub-agent's** own loop runs with.
-  - `skillRefs` ([]string) — `Skill` CRs this agent may load.
-  - `toolRefs` ([]string) — `Tool` CRs this agent's own loop may call ([ADR 0028](adr/0028-agent-tool-refs-sub-agent-tool-calls.md)).
-  - `skills` ([]`{name, configMapName, files[]}`) — file-based engine skills (e.g. Claude Code `SKILL.md` dirs), each a ConfigMap mounted read-only at `/etc/aktis/skills/<name>` in the run container; the run's `config` lists each name and path ([ADR 0065](adr/0065-agent-runtime-cr-hierarchy.md) §3). Not `Skill` CRs — see [ADR 0051](adr/0051-file-based-agent-skills.md).
-  - `model` (advisory), `maxIterations`, `env` / `secretEnv` / `resources`, `initContainers`.
-  - `identityProviders` ([]string) — providers this agent can use on the caller's behalf.
-  - `defaultIdentity` (`agent` | `delegated` | `hybrid`) — whose credential the agent reads and writes with on its resource providers; unset infers `hybrid` when `github` is declared, else `agent`. `allowedIdentities` limits which modes an `EventTrigger` may override to; CEL requires `defaultIdentity ∈ allowedIdentities` ([ADR 0049](adr/0049-configurable-agent-identity-mode.md)). Temporal engine only.
-  - `observability.capture` (`metadata` | `content`) — opt this agent's runs in to recording prompt/output text on traces, up to the deployment ceiling; forced to `metadata` for caller-credentialed runs and agents that reach a KB, MCP or identity-declaring tool ([ADR 0050](adr/0050-agent-observability-with-langfuse.md) §5).
-- **Status:** `Ready` condition.
-- **Referenced by:** `Tool.agentRef`, `Skill.agentRefs`, `EventTrigger.target.agentRef`, `AgentRun.agentRef`.
-- **Acted on by:** `agent_controller.go`; launched via `AgentRun` by the orchestrator.
-- **Sample:** `config/samples/tool_v1alpha1_agent.yaml`.
+  - `runtimeRef` (**required**), `template` (**CEL:** exactly one of `inline` / `ref`).
+  - `access` (**required**, Access).
+  - `identity`: `identityProviders`, `defaultIdentity` (`agent;delegated;hybrid`), `allowedIdentities` (**CEL:** must include `defaultIdentity`); [ADR 0049](adr/0049-configurable-agent-identity-mode.md).
+  - `observability.capture` (`metadata;content`), `egressPolicyRefs`.
+- **Status:** `observedGeneration`, `latestRevision` (newest compiled), `servingRevision` (newest Ready; what new runs use), `warnings`, conditions `Accepted`, `ResolvedRefs`, `Compatible`, `Ready` (`Serving`, or why not, "still serving X" when an older revision is).
+- **Acted on by:** `agent_controller.go`: compiles on any change to the Agent or anything it references (field indexes over template, skill and tool refs, plus ConfigMap metadata), creates the revision, keeps the newest 10 plus the serving revision and any a live AgentRun uses.
+- **Sample:** `config/samples/core_v1alpha2_agent.yaml`.
+
+### AgentRevision
+
+The compiled, immutable config for one Agent generation, written by
+core-controller and owned by the Agent. Its name is `<agent>-<10 hex>`, a
+hash of its content, so recompiling an unchanged Agent reuses it. Labelled
+`core.aktis.ai/agent-uid`. **Do not write these by hand.**
+
+- **Spec (CEL: immutable):**
+  - `agent` (`name`, `uid`, `generation`), `runtime` (`name`, `type`, `workload`, `identityProviders`).
+  - `catalog`, `systemPrompt` (resolved from `systemPromptFrom`), `model` (`configRef`, `provider`, `model`, `endpoint`, `credential`).
+  - `tools[]`, sorted: `name` (`<tool>`, or `<server>__<tool>` for an MCP tool, ≤64 chars), `kind`, `target`, `execution` (`job;local`), `remoteName`, `description`, `input`, `inputSchema`, effective `approval`, effective `access`, `identity`, `grantedBy` (`template` or `skill:<ns>/<name>`).
+  - `skills[]`: `name`, `skillRef`, `description`, `markdown` (inline skills), `files` (bundle paths), `ociReference`, `digest`, `path` (`/etc/aktis/skills/<name>`), `allowCallerTools`.
+  - `subAgents[]` (`name`, `description`, `grantedBy`), `outputSchema`, `maxIterations`, `approvalTimeoutSeconds`, `access`, `identity`, `observability`, `egress` (`origins` implied by the model endpoint and MCP servers; `policyRefs` from runtime and Agent).
+- **Status:** `skillsConfigMap` (`<revision>-skills`, owned by the revision; holds every file-based skill's files for pod runtimes), `Ready`.
+- **Read by:** the engine (the run's `config` message) and `agentrun_controller.go` (the Job).
 
 ### AgentRun
 
-**One agent invocation** — the `ToolRun` pattern, but the payload is a
-natural-language `goal` and the target is an `Agent`.
+One agent invocation. Created by the engine; its Job is built from the
+revision's runtime workload.
 
-- **Authored by:** system — created by the orchestrator (or another caller).
-- **Key spec fields:** `agentRef` (**required**), `goal` (string, **required**), `callback` (**required**, the ToolRun HMAC callback; the agent also uses its URL and secret as its two-way channel to the workflow, [messaging.md](messaging.md#agents-in-a-cluster)), `secretEnv` (merged over the Agent's), `timeoutSeconds`, `readOnly`, `params`, `outcome`, `identityMode` (the mode the engine decided, describing the credentials actually given), `contentCapture` (`metadata` | `content`; ADR 0050 §5), `launch` (immutable launch audit record: entry point, launcher, sender, trigger, requested mode and source, per-provider read/write credential owner, target repository, and the `traceId`/`traceparent` of the launching turn; [ADR 0049](adr/0049-configurable-agent-identity-mode.md) §3, [ADR 0050](adr/0050-agent-observability-with-langfuse.md) §1).
-- **Pod env:** bootstrap only (runtime contract v2, [ADR 0065](adr/0065-agent-runtime-cr-hierarchy.md) §3): `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET`, `AKTIS_RUN_ID`, telemetry (`OTEL_*`, `TRACEPARENT`), the Agent's `env`/`secretEnv` and the run's `secretEnv`. `goal`, `readOnly`, `params`, `outcome`, `identityMode` and `contentCapture` are a record of the run; the agent receives them in the `config` and first `prompt` its workflow sends after `ready`.
-- **Status:** same shape as `ToolRun` — `phase`, `jobName`, timings, `message`, `conditions`.
-- **Acted on by:** `agentrun_controller.go` (owns a `batch/v1` Job).
-- **Sample:** `config/samples/tool_v1alpha1_agentrun.yaml`.
+- **Key spec fields:** `agentRef`, `revisionRef` (**required**, immutable; must name a `Ready` revision of `agentRef`), `goal`, `callback` (`url` **required** `^https?://`, `secretRef` **required**), `secretEnv` (merged over the workload's by name), `readOnly`, `params`, `outcome` (`verdict;coordination;plan`), `identityMode`, `contentCapture`, `launch` (immutable once set), `telemetry`, `timeoutSeconds`.
+- **Job env (bootstrap only):** `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET`, `AKTIS_RUN_ID`, `AKTIS_REVISION`, telemetry. Everything else reaches the agent in the `config` message.
+- **Status:** `phase` (`Pending;Running;Succeeded;Failed`), `jobName`, `startTime`, `completionTime`, `message`, `Ready`. A run whose revision is missing (`RevisionNotFound`), belongs to another Agent (`RevisionAgentMismatch`) or is `builtin` (`NoPodRuntime`) fails without a Job; one whose revision isn't Ready yet waits.
+- **Sample:** `config/samples/core_v1alpha2_agentrun.yaml`.
+
+---
+
+## Tools
+
+### Tool
+
+A catalog tool. `kind: job` runs a container Job per call; `kind: local` runs
+packaged code in an executor sidecar of the engine pod ([ADR 0014](adr/0014-local-tool-sidecar-execution.md)).
+
+- **Key spec fields:**
+  - `kind` (**required**, `job;local`); **CEL:** `job` needs `job` and no `local`, and the reverse.
+  - Catalog; `inputSchema`; `access` (**required**); `approval`; `timeoutSeconds`.
+  - `identity`: `identityProviders`, `defaultIdentity` (`agent;delegated`).
+  - `job` (Workload).
+  - `local`: `runtime` (`node;python;go;shell`), `package` + `version` (or, for `shell`, `sourceURL` + `checksum`; **CEL**), `entry`, `env`, `secretEnv`, `network`, `resources`. Creating a local Tool runs third-party code: gate it with RBAC.
+  - `allowedNamespaces`.
+- **Status:** `warnings`, `Ready` (job: ServiceAccount exists, resources parse; `agent` identity: every resource provider has an `agentCredential`).
+- **Samples:** `config/samples/core_v1alpha2_tool.yaml`, `core_v1alpha2_tool_local.yaml`.
+
+### ToolRun
+
+One invocation of a `job` Tool. Created by the engine.
+
+- **Key spec fields:** `toolRef`, `args`, `callback` (`url`, `secretRef`, both **required**), `secretEnv`, `readOnly` (→ `TOOL_READ_ONLY`), `timeoutSeconds`.
+- **Status:** `phase`, `jobName`, times, `message`, `Ready`. A ToolRun of a `local` Tool fails (`ToolNotJob`).
+- **Sample:** `config/samples/core_v1alpha2_toolrun.yaml`.
 
 ---
 
@@ -166,26 +228,55 @@ natural-language `goal` and the target is an `Agent`.
 
 ### Skill
 
-Hand-authored, **trusted** markdown plus an allowed tool/agent set
-([ADR 0008](adr/0008-skill-mediated-tool-retrieval.md)). A Skill is never run as a
-pod; its markdown is injected as system-prompt context. It deliberately has **no
-`allowedRoles`** — its audience is **derived** as the intersection of its
-referenced tools' and agents' roles ([ADR 0011](adr/0011-skill-access-derived-from-tools.md)).
-It may carry its own `allowedPrincipals`, which is intersected with those of
-every private tool/agent it references, so it can narrow but never widen a
-private tool's audience ([ADR 0060](adr/0060-user-scoped-private-resources.md)).
+Instructions an agent loads on demand, plus the tools and sub-agents they need.
+Binding a Skill grants its tools and sub-agents too (`grantedBy: skill:<ns>/<name>`).
 
-- **Authored by:** operator — and also **derived** from each `KnowledgeBase` ([ADR 0039](adr/0039-knowledgebase-crd-composed-corpora.md) §2).
 - **Key spec fields:**
-  - `description` (**required**) — RAG retrieval.
-  - `markdown` (string, **required**) — trusted system-prompt content.
-  - `toolRefs` / `agentRefs` ([]string) — the tools it may invoke and agents it may delegate to; the planner's choice is re-validated against these.
-  - `allowedPrincipals` ([]string, optional) — owner-intent private scope, intersected with private refs' ([ADR 0060](adr/0060-user-scoped-private-resources.md)).
-  - `allowCallerTools` (*bool) — governs caller-supplied tools ([ADR 0035](adr/0035-caller-supplied-tools-via-openai-facade.md)); **unset means allowed** (the OpenAI wire-contract default).
-- **Status:** `Ready` condition.
-- **Referenced by:** `Agent.skillRefs`, `EventTrigger.target.skillRef`.
-- **Acted on by:** `skill_controller.go` (validates refs); the planner consumes the markdown.
-- **Sample:** `config/samples/tool_v1alpha1_skill.yaml`.
+  - Catalog.
+  - Content, **CEL:** exactly one of `markdown`, `markdownFrom.configMapKeyRef`, or `source`: `configMap{name, files[]{key, path}}` (a bundle; paths relative, no `..`) or `oci.reference` (pinned `repo@sha256:…`, mounted as an image volume).
+  - `tools[]` (ToolBinding), `subAgents[]` (`agentRef`, same namespace only), `allowedPrincipals`, `allowCallerTools`, `allowedNamespaces`.
+- **Status:** `Ready` (content ConfigMap and keys exist, same-namespace refs exist).
+- **In a revision:** markdown becomes a `SKILL.md` with generated frontmatter; ConfigMap files are copied into the revision's skills ConfigMap, so a later edit to the source needs a recompile (automatic) and never changes a running agent's files.
+- **Sample:** `config/samples/core_v1alpha2_skill.yaml`.
+
+---
+
+## MCP
+
+### MCPServer
+
+An authenticated route to one MCP server. **Privileged:** it introduces an
+externally controlled call path reachable by agents. The `mcp-broker` is the
+only component that speaks MCP; MCPTool is gone, and agents bind a server's
+tools directly through a ToolBinding.
+
+- **Key spec fields:**
+  - `transport` (**required**, `streamable-http`), `url` (**required**, `^https?://`), `displayName`.
+  - `secretEnv` — the shared **discovery** credential (`tools/list` only).
+  - `identity` (`identityProviders`, `defaultIdentity` `agent;delegated`) — the **invocation** credential, per call; fails closed, never falls back to the discovery credential.
+  - `access` (**required**), `approval` — server-wide defaults.
+  - `tools[]` (keyed by `name`, the remote name) — the **allowlist; exposure is default-deny**. A discovered tool not listed is not exposed and can't be bound (`ResolvedRefs=False`, `ToolNotExposed`; a binding that names no tools gets only exposed ones). Each entry: `disabled` (withdraws it, keeping the policy on record), `access`, `approval`, `hidden`.
+  - `exposeUnlistedTools` (bool, default `false`) — opt in to exposing every discovered tool not in `tools[]`, with the server's `access` and `approval`. `disabled` entries stay withdrawn.
+  - `allowedNamespaces`.
+- **Status:** `discoveredTools[]` (`name`, `description`, `inputSchema`) and `Ready`/`Degraded`, written by the mcp-broker; `Accepted` (invocation IdentityProviders exist and, for `agent` identity, have credentials), written by core-controller.
+- **Sample:** `config/samples/core_v1alpha2_mcpserver.yaml`.
+
+---
+
+## Runtime compatibility
+
+The agent controller checks these at compile time (`Compatible=False` with the
+reason shown):
+
+| | `builtin` | `claudeCode` | `opencode` | `byo` |
+| --- | --- | --- | --- | --- |
+| Workload | none (forbidden) | required | required | required |
+| `modelConfigRef` | **required** (`ModelRequired`) | optional (image default) | optional | optional |
+| Model provider | `openai`, `openai-compatible` (`ProviderUnsupported`) | `anthropic` (`ProviderUnsupported`) | any | any |
+| Skills | `markdown`/`markdownFrom` only (`SkillSourceUnsupported`) | any (files under `/etc/aktis/skills`) | any | any |
+| Tools, MCP tools, sub-agents | yes | yes (MCP shim) | yes (MCP shim) | yes, if it implements contract v2 |
+| `outputSchema`, approval | enforced by the workflow | same | same | same |
+| `maxIterations` | loop limit | passed in `config` | passed in `config` | passed in `config` |
 
 ---
 
@@ -218,7 +309,7 @@ address and ingestion credential.
 - **Status:** `corpora` (count of referencing Corpora — makes deletion refusable), `observedGeneration`, `Ready` condition.
 - **Referenced by:** `Corpus.connectionRef`.
 - **Acted on by:** `connection_controller.go` (ref-counts Corpora, blocks deletion while any remain); `connection-broker`.
-- **Sample:** `config/samples/core_v1alpha1_connection.yaml` (+ `_slack`, `_gdrive`).
+- **Sample:** `config/samples/core_v1alpha2_connection.yaml` (+ `_slack`, `_gdrive`).
 
 ### Corpus
 
@@ -239,7 +330,7 @@ collection, stamped with the Corpus's roles at ingest.
 - **Status:** `provider` + `identityProviders` (copied from the Connection), `collection`, `resources` (indexed count), `lastSyncTime`, `lastReconcileTime`, `indexVersion` (indexer version and embedding model the last full pass ran under; when it is not the running worker's, `corpus-sync` re-indexes the Corpus, [ADR 0063 §3](adr/0063-rest-of-orchestrator-in-go.md)), `webhook`, `Ready` + `Synced` conditions.
 - **Referenced by:** `KnowledgeBase.corpusRefs`.
 - **Acted on by:** `corpus_controller.go` (collection, inherited fields; deletes a legacy sync CronJob); `connection-broker`, and its Go `corpus-sync` worker, whose per-Corpus `CorpusSync` Temporal workflow runs every pass and writes `resources`/`lastSyncTime`/`lastReconcileTime`/`indexVersion` (docs/adr/0058, 0059, 0063).
-- **Sample:** `config/samples/core_v1alpha1_corpus.yaml` (+ `_slack`, `_gdrive`).
+- **Sample:** `config/samples/core_v1alpha2_corpus.yaml` (+ `_slack`, `_gdrive`).
 
 ### KnowledgeBase
 
@@ -260,57 +351,14 @@ re-checks each member ([ADR 0060](adr/0060-user-scoped-private-resources.md)).
   - `disclosePartialVisibility` (*bool, default true) — report how many members were withheld by role.
   - **CEL:** `chunk.overlap < chunk.maxTokens`.
 - **Status:** `documents` (total), `perCorpus` (per-member counts + sync times), `staleCorpora`, `missingCorpora` (dangling refs), `Ready` condition.
-- **Acted on by:** `knowledgebase_controller.go` (aggregates counts/staleness); the indexer/orchestrator consume the derived Skill.
-- **Sample:** `config/samples/core_v1alpha1_knowledgebase.yaml`.
-
----
-
-## MCP
-
-MCP support ([ADR 0045](adr/0045-mcp-server-proxied-tools.md)) exposes a Model
-Context Protocol server's tools **without ever giving the agent loop an MCP
-client**. The `mcp-broker` is the only component that speaks MCP: it discovers a
-server's tools and materializes the exposed ones as ordinary catalog tools. These
-two kinds have **no in-cluster controller** — the broker reconciles them.
-
-### MCPServer
-
-An authenticated route to one MCP server. **Operator-authored and privileged:**
-it introduces an externally-controlled call path reachable by agents.
-
-- **Authored by:** operator (privileged); `status` is written by the `mcp-broker`.
-- **Key spec fields:**
-  - `transport` (string, **required**, enum `streamable-http`).
-  - `url` (string, **required**, `^https?://`) — the broker's endpoint; `https` for an external server, `http` permitted for a cluster-internal one.
-  - `secretEnv` — the shared-service **discovery** credential (for `tools/list`).
-  - `identityProviders` ([]string) — the per-user **invocation** credential, presented on `tools/call`; fails **closed**, never falling back to the discovery credential.
-  - `defaultIdentity` (enum `agent;delegated`) — `agent` presents the providers' `agentCredential` instead of the caller's link (ADR 0049 step 5); copied onto each `MCPTool`.
-  - `exposure` ([]MCPToolExposure, default-**deny**, keyed by `remoteToolName`) — each entry: `remoteToolName` (**required**), `expose` (*bool, default true), `allowedRoles` (**required**, ≥1), `allowedPrincipals` (optional, ADR 0060), `toolID` (optional, must be a DNS-1123 name), `hidden`, `tier`.
-- **Status:** `discoveredTools` (the full advertised inventory, each marked `exposed`), `exposedTools` (count), `Ready`/Degraded conditions.
-- **Owns:** the derived `MCPTool` CRs (via `ownerReferences`, so deletion cascades).
-- **Acted on by:** the **`mcp-broker`** — there is no in-cluster controller.
-- **Sample:** `config/samples/core_v1alpha1_mcpserver.yaml`.
-
-### MCPTool
-
-The catalog record a remote MCP tool becomes — an ordinary tool whose dispatch
-kind is `mcpExec`, carrying what the broker needs to proxy one `tools/call`.
-**Derived — do not edit:** the `mcp-broker` writes and owns these from an
-`MCPServer`'s exposure map and reconciles any hand-edit back.
-
-- **Authored by:** system — the `mcp-broker` (owner-referenced to its `MCPServer`).
-- **Key spec fields:** `serverRef` (**required**), `remoteToolName` (**required**), `description` (**required**, RAG), `inputSchema` (the remote JSON Schema, verbatim), `allowedRoles` (**required**, ≥1, copied from the exposure entry), `allowedPrincipals` (copied likewise), `hidden`, `tier`, `identityProviders` and `defaultIdentity` (copied from the server).
-- **Status:** `Ready` condition (the owning server still advertises this remote tool; the broker deletes it otherwise — the §6 existence rule).
-- **Referenced by:** `Skill.toolRefs` / `Agent.toolRefs`, by its catalog id (like any tool).
-- **Acted on by:** the **`mcp-broker`** — no in-cluster controller.
-- **Sample:** `config/samples/core_v1alpha1_mcptool.yaml`.
+- **Acted on by:** `knowledgebase_controller.go` (aggregates counts/staleness); the engine consumes the derived Skill.
+- **Sample:** `config/samples/core_v1alpha2_knowledgebase.yaml`.
 
 ---
 
 ## Events & identity
 
-Event-driven dispatch is two kinds split by trust, like `MCPServer`/`MCPTool`
-and `Connection`/`Corpus`: the privileged, credential-bearing **source** and
+Event-driven dispatch is two kinds split by trust, like `Connection`/`Corpus`: the privileged, credential-bearing **source** and
 the many cheap **triggers** that read from it
 ([ADR 0048](adr/0048-generic-event-triggers.md)). The implementation contract —
 envelope, CEL subset, matching, `/invoke` shape, gateway endpoints, cron — is
@@ -333,10 +381,10 @@ a cron source becomes a core-controller-owned `CronJob` that ticks
   - `sender` (webhook only) — `provider: github`, CEL `loginFrom` / `isBotFrom` / `repositoryFrom` / `accountIdFrom` (the immutable account id, e.g. `body.sender.id`, resolved to the subject the sender linked under; [ADR 0049](adr/0049-configurable-agent-identity-mode.md) §5), `dropBots` (default `true`). A login is only forwarded as the turn's principal after the provider verifies it; a source without `sender` runs as the gateway's service identity.
 - **Status:** `Ready` condition; cron sources also `status.cronJobName` (`eventsource-<name>`). A cron source is `Ready=False` (`TickNotConfigured`) when core-controller has no `EVENT_TICK_URL`.
 - **Acted on by:** `eventsource_controller.go` (validates, owns the cron `CronJob`); `integration-gateway` serves and verifies webhooks from it.
-- **Sample:** `config/samples/core_v1alpha1_eventsource.yaml`.
+- **Examples:** `examples/event-triggers/eventsource-*.yaml`.
 
 ```yaml
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventSource
 metadata: { name: github }              # POST /webhooks/github
 spec:
@@ -353,7 +401,7 @@ spec:
     isBotFrom: body.sender.type == "Bot"
     repositoryFrom: body.repository.full_name
 ---
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventSource
 metadata: { name: nightly-sweep }
 spec:
@@ -375,14 +423,14 @@ fallback.
   - `match.cel` — a `bool` CEL expression over the envelope (absent = every event from `sourceRef`). A compile failure is `Ready=False`; an evaluation error is a non-match.
   - `params` — name → CEL, evaluated to typed values; rendered into every `{{name}}` template.
   - `sessionKey` — template for the turn's session id (else `event:<source>:<id>`).
-  - `target` — **CEL:** exactly one of `orchestrator: {}` (ordinary conversational turn), `skillRef`, `agentRef`, `toolRef` (runs the Tool once with `params` as its input, skipping the planner); `promptTemplate` (required unless `toolRef`); `readOnly` — the deterministic write gate, carried onto every `AgentRun`/`ToolRun` the turn launches; `identity` (`agent` | `delegated` | `hybrid`) — identity-mode override for every agent the turn authorizes, must be in the target Agent's `allowedIdentities` (`IdentityNotAllowed` otherwise), invalid with `toolRef`, signed-dispatch only ([ADR 0049](adr/0049-configurable-agent-identity-mode.md)).
+  - `target` — **CEL:** exactly one of `orchestrator: {}` (ordinary conversational turn), `skillRef`, `agentRef`, `toolRef` (runs the Tool once with `params` as its input, skipping the planner); `promptTemplate` (required unless `toolRef`); `readOnly` — the deterministic write gate, carried onto every `AgentRun`/`ToolRun` the turn launches; `identity` (`agent` | `delegated` | `hybrid`) — identity-mode override for every agent the turn authorizes, must be in the target Agent's `identity.allowedIdentities` (`IdentityNotAllowed` otherwise), invalid with `toolRef`, signed-dispatch only ([ADR 0049](adr/0049-configurable-agent-identity-mode.md)).
   - `reply.github` — `repository`, `issueNumber`, `ack` (+ `sessionPage`), `result`, `removeLabel` (on every outcome, durably), `onIdentityError` (post the printable message of an identity `403` as a comment; ADR 0049 §6). `reply.http` — a **literal** `url` (never templated) + optional signing `secretRef`. Executed by `integration-gateway`.
 - **Status:** `Ready` condition (CEL compiles, refs resolve).
 - **Acted on by:** `eventtrigger_controller.go` (compile + ref check); agent-orchestrator and the Temporal gateway match and dispatch.
-- **Sample:** `config/samples/core_v1alpha1_eventtrigger.yaml`; the shipped examples are bare manifests in `examples/event-triggers/` (not part of any chart).
+- **Examples:** bare manifests in `examples/event-triggers/` (not part of any chart).
 
 ```yaml
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata: { name: github-pr-review }
 spec:
@@ -422,22 +470,85 @@ orchestrator so this is cluster config, watched like the catalog kinds
   - `label` (string, **required**) — human-facing name in link prompts; unique per namespace.
   - `flow` (enum `oauth;claude-cli-setup-token;claude-remote-login`, default `oauth`) — which link flow backs it ([ADR 0027](adr/0027-per-user-claude-oauth-setup-token-delegation.md)).
   - `crossEntryPoint` (bool) — key the credential by principal vs raw entry-point subject ([ADR 0030](adr/0030-authorization-preflight-outside-the-llm.md) §6).
-  - `agentCredential.secretRef` ({name, key}) — the operator's own credential for the provider, used by `agent`-identity Tools/MCPTools ([ADR 0049](adr/0049-configurable-agent-identity-mode.md) step 5). The Secret must be labelled `core.aktis.ai/agent-credential=true`, so an IdentityProvider alone cannot point the engine at an unrelated Secret.
+  - `agentCredential.secretRef` ({name, key}) — the operator's own credential for the provider, used by `agent`-identity Tools and MCPServers ([ADR 0049](adr/0049-configurable-agent-identity-mode.md) step 5). The Secret must be labelled `core.aktis.ai/agent-credential=true`, so an IdentityProvider alone cannot point the engine at an unrelated Secret.
 - **Status:** `conditions`.
-- **Referenced by:** `Tool`, `Agent`, `Connection`, `MCPServer`, `MCPTool` — all via `identityProviders`.
+- **Referenced by:** `identityProviders` on `Agent.identity`, `Tool.identity`, `MCPServer.identity`, `AgentRuntime`, `Connection`; `ModelConfig.credential.identityProvider`; `EgressPolicy` `auth.identityProvider`.
 - **Acted on by:** `identityprovider_controller.go` (uniqueness, and the `agentCredential` Secret's existence, key and opt-in label); the orchestrator reads it, and the Temporal worker reads `agentCredential` per agent-identity tool call.
 - **Sample:** none.
 
 ---
 
+## Migrating from v1alpha1
+
+`v1alpha2` is a clean break: no conversion webhook, no compatibility fields.
+The CRDs keep `v1alpha1` only as an unserved, non-storage placeholder (any
+fields), because the API server refuses a CRD update that drops a version
+still listed in `status.storedVersions`. Nothing can read or write
+`v1alpha1`.
+
+1. **Drain runs.** Let running AgentRuns and ToolRuns finish. A `v1alpha1`
+   AgentRun has no `revisionRef` and can't be relaunched.
+2. **Rewrite your manifests** to `v1alpha2` (table below) and commit them with
+   the chart upgrade, so one sync applies both.
+3. **Upgrade the chart.** Argo CD applies the new CRDs from `crds/`. With plain
+   Helm, which never upgrades CRDs, apply them first:
+   `kubectl apply --server-side -f orchestrator/charts/aktis/charts/core-controller/crds/`.
+   From then on every stored object reads as `v1alpha2`; fields the new schema
+   doesn't have are dropped on read, so an object you haven't rewritten shows
+   up incomplete until your new manifest is applied.
+4. **The `migrate-aktis` hook** (Helm post-upgrade, Argo PostSync) rewrites
+   every `core.aktis.ai` object unchanged, which stores it as `v1alpha2`, then
+   sets each CRD's `status.storedVersions` to `[v1alpha2]`. An object that
+   doesn't validate as `v1alpha2` (one not yet rewritten) is skipped and named
+   in the Job's log, and its CRD keeps `v1alpha1` in `storedVersions`. Fix or
+   delete the object; the next sync finishes the job. The hook is idempotent.
+5. **Removed kinds.** The `localtools` and `mcptools` CRDs are no longer in the
+   chart, but neither Helm nor Argo CD (chart CRDs carry `Prune=false`) deletes
+   them. Once LocalTools are rewritten as `Tool` `kind: local`, delete them by
+   hand; deleting a CRD deletes every object of that kind:
+   `kubectl delete crd localtools.core.aktis.ai mcptools.core.aktis.ai`.
+
+A later release drops the `v1alpha1` placeholder; before upgrading to it,
+check every `core.aktis.ai` CRD has `status.storedVersions: [v1alpha2]`.
+
+| v1alpha1 | v1alpha2 |
+| --- | --- |
+| `Agent` `description`, `input`, `output`, `orchestratorPrompt` | `AgentTemplate` (or `Agent.template.inline`) catalog fields |
+| `Agent` `image`, `command`, `args`, `serviceAccountName`, `resources`, `env`, `secretEnv`, `initContainers` | `AgentRuntime.workload`; `Agent.runtimeRef` |
+| `durable-agents.dev/bridged`, `…/step-tool` annotations | `AgentRuntime.type` |
+| `Agent.agentPrompt` | `template.systemPrompt` / `systemPromptFrom` |
+| `Agent.model`, engine-wide `OPENAI_MODEL`, `CLAUDE_CODE_MODEL`, `OPENCODE_MODEL` | `ModelConfig`; `template.modelConfigRef` |
+| `Agent.toolRefs`, `skillRefs` (strings) | `template.tools[]` (`toolRef{kind, name}`), `template.skills[]` |
+| `Agent.skills[]` (ConfigMap bundles) | a `Skill` with `source.configMap`, bound in `template.skills[]` |
+| `Agent.maxIterations`, `approvalDefault`, `approvalTimeoutSeconds` | the template |
+| `Agent.allowedRoles`, `allowedPrincipals`, `tier` | `Agent.access` |
+| `Agent.identityProviders`, `defaultIdentity`, `allowedIdentities` | `Agent.identity` |
+| `Tool` `image` … `serviceAccountName` | `kind: job` + `job` (Workload) |
+| `Tool.agentRef` (agent-backed tool) | removed: bind the agent in `subAgents[]` |
+| `Tool` `allowedRoles`, `allowedPrincipals`, `tier` / `identityProviders`, `defaultIdentity` | `access` / `identity` |
+| `LocalTool` | `Tool` `kind: local` + `local` |
+| `MCPServer.exposure[]` (default deny) | `tools[]`, still a default-deny allowlist: `remoteToolName` → `name`, `expose: false` → `disabled: true`, `allowedRoles`/`allowedPrincipals`/`tier` → `access` (optional; the server's `access` otherwise). `toolID` is gone. `exposeUnlistedTools: true` opts in to the rest. Bind a subset with `ToolBinding.tools` |
+| `MCPServer.identityProviders`, `defaultIdentity` | `MCPServer.identity` |
+| `MCPTool` (derived) | removed: the revision's tool manifest lists MCP tools as `<server>__<tool>` |
+| `Skill.toolRefs`, `agentRefs` (strings) | `Skill.tools[]` (ToolBinding), `Skill.subAgents[]` |
+| `AgentRun.callback` (`ToolRunCallback`, NATS fields) | `AgentRunCallback{url, secretRef}`, both required; plus `revisionRef` |
+| `ToolRun.callback` NATS fields | removed |
+| `AgentRun`/`ToolRun` `status.phase` type `ToolRunPhase` | `AgentRunPhase` / `ToolRunPhase` (same values) |
+| `Connection`, `Corpus`, `KnowledgeBase`, `EventSource`, `EventTrigger`, `IdentityProvider` | unchanged but for `apiVersion` |
+
 ## Adding or changing a CRD
 
-1. Edit the Go type in `orchestrator/controllers/core-controller/api/v1alpha1/<kind>_types.go`
+1. Edit the Go type in `orchestrator/controllers/core-controller/api/v1alpha2/<kind>_types.go`
    (the doc comments on each field are the source of truth for this reference).
+   Keep CEL rules cheap: bound every list and string a rule walks
+   (`MaxItems`, `MaxLength`), or the API server rejects the CRD for exceeding
+   its cost budget; prefer `Pattern` to `matches()`.
 2. Run `make manifests generate` in `orchestrator/controllers/core-controller` — this
-   regenerates the CRD YAML, the deepcopy methods, and **syncs the CRD into the
-   chart's `crds/`** automatically.
+   regenerates the CRD YAML, the deepcopy methods, and **syncs the CRDs into the
+   chart's `crds/`** automatically. The controller tests apply every
+   `config/samples` and `examples/` manifest against the CRDs.
 3. The chart's hand-maintained RBAC (`charts/.../rbac.yaml` for each process that
-   watches the kind) is **not** generated — update it in the same change, and
+   watches the kind) is **not** generated — update it in the same change
+   (`e2e/specs/rbac-parity.e2e.ts` checks core-controller's), and
    bump the umbrella `Chart.yaml` version so Argo re-renders.
 4. Keep this reference in step with the new or changed fields.

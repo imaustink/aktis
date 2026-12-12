@@ -20,9 +20,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,9 +33,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 // AgentRunReconciler reconciles a AgentRun object
@@ -54,21 +58,19 @@ type AgentRunReconciler struct {
 // +kubebuilder:rbac:groups=core.aktis.ai,resources=agentruns,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core.aktis.ai,resources=agentruns/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=core.aktis.ai,resources=agentruns/finalizers,verbs=update
-// +kubebuilder:rbac:groups=core.aktis.ai,resources=agents,verbs=get;list;watch
+// +kubebuilder:rbac:groups=core.aktis.ai,resources=agentrevisions,verbs=get;list;watch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs/status,verbs=get
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 
-// Reconcile mirrors ToolRunReconciler exactly, but for Agent invocations:
-// resolves the referenced Agent, launches the same hardened one-shot Job
-// (shared buildRunJob), with the run's natural-language `goal` as the
-// container argument instead of tool args, and mirrors the Job's status
-// onto AgentRun.status. Result payloads flow over the same callback
-// protocol (ADR 0006/0010).
+// Reconcile launches an agent invocation as the same hardened one-shot Job a
+// ToolRun gets (shared buildRunJob), built from the AgentRevision the run
+// names (docs/adr/0065 §2) and never from the live Agent, and mirrors the
+// Job's status onto AgentRun.status. Results flow over the callback.
 func (r *AgentRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	var run toolv1alpha1.AgentRun
+	var run aktisv1alpha2.AgentRun
 	if err := r.Get(ctx, req.NamespacedName, &run); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
@@ -88,7 +90,7 @@ func (r *AgentRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	//
 	// Deleting the CR cascades to the Secret through its ownerReference, so
 	// this single delete reclaims both.
-	if run.Status.Phase == toolv1alpha1.ToolRunPhaseSucceeded || run.Status.Phase == toolv1alpha1.ToolRunPhaseFailed {
+	if run.Status.Phase == aktisv1alpha2.AgentRunPhaseSucceeded || run.Status.Phase == aktisv1alpha2.AgentRunPhaseFailed {
 		retention := r.retention()
 		// A run whose completion time was never recorded (older CRs predate the
 		// field) falls back to its creation time -- reclaiming late is fine,
@@ -131,53 +133,63 @@ func (r *AgentRunReconciler) retention() time.Duration {
 	return DefaultAgentRunRetention
 }
 
-func (r *AgentRunReconciler) createJob(ctx context.Context, run *toolv1alpha1.AgentRun) (ctrl.Result, error) {
-	var agent toolv1alpha1.Agent
-	agentKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Spec.AgentRef}
-	if err := r.Get(ctx, agentKey, &agent); err != nil {
+func (r *AgentRunReconciler) createJob(ctx context.Context, run *aktisv1alpha2.AgentRun) (ctrl.Result, error) {
+	var rev aktisv1alpha2.AgentRevision
+	revKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Spec.RevisionRef}
+	if err := r.Get(ctx, revKey, &rev); err != nil {
 		if apierrors.IsNotFound(err) {
-			return r.markFailed(ctx, run, "AgentNotFound", fmt.Sprintf("referenced Agent %q not found", run.Spec.AgentRef))
+			return r.markFailed(ctx, run, "RevisionNotFound", fmt.Sprintf("AgentRevision %q not found", run.Spec.RevisionRef))
 		}
 		return ctrl.Result{}, err
+	}
+	if rev.Spec.Agent.Name != run.Spec.AgentRef {
+		return r.markFailed(ctx, run, "RevisionAgentMismatch", fmt.Sprintf("AgentRevision %q belongs to Agent %q, not %q", rev.Name, rev.Spec.Agent.Name, run.Spec.AgentRef))
+	}
+	if !meta.IsStatusConditionTrue(rev.Status.Conditions, aktisv1alpha2.ConditionReady) {
+		// Not terminal: a revision the Agent controller has just created
+		// becomes Ready once its skills ConfigMap exists. Watched, so no
+		// requeue is needed.
+		return ctrl.Result{}, nil
+	}
+	w := rev.Spec.Runtime.Workload
+	if rev.Spec.Runtime.Type == aktisv1alpha2.RuntimeTypeBuiltin || w == nil {
+		return r.markFailed(ctx, run, "NoPodRuntime", fmt.Sprintf("AgentRevision %q is for runtime type %q, which runs in the engine and has no pod", rev.Name, rev.Spec.Runtime.Type))
 	}
 
 	job, err := buildRunJob(runJobParams{
 		// run.Name IS the Job name directly, not "agentrun-"+run.Name: the
-		// Temporal engine (orchestrator/engines/temporal's BridgedAgentWorkflow) names
-		// AgentRun CRs "agentrun-<agentId>-<uuid>" itself, so prepending this
-		// prefix again produced a Job name (and therefore the API server's
-		// auto-added spec.template.labels["job-name"], which reuses the Job's
-		// own name verbatim with no truncation) exceeding the 63-byte label
-		// limit -- the exact failure mode this fixes. Job lookup is by owner
-		// reference (`.Owns(&batchv1.Job{})` below), never by reconstructing
-		// this name, so dropping the prefix changes nothing else.
+		// engine names AgentRuns "agentrun-<agentId>-<uuid>" itself, and a
+		// prefix pushed the auto-added job-name pod label past 63 bytes.
+		// Job lookup is by owner reference, never by this name.
 		jobName:     run.Name,
 		namespace:   run.Namespace,
 		annotations: sessionIDAnnotations(run.Annotations),
 		labels: map[string]string{
-			"core.aktis.ai/agentrun": run.Name,
-			"core.aktis.ai/agent":    agent.Name,
+			"core.aktis.ai/agentrun":         run.Name,
+			"core.aktis.ai/agent":            truncateLabel(run.Spec.AgentRef),
+			aktisv1alpha2.AgentRevisionLabel: truncateLabel(rev.Name),
 		},
-		image:              agent.Spec.Image,
-		serviceAccountName: agent.Spec.ServiceAccountName,
-		// The env is bootstrap only (docs/adr/0065 §3): the callback and run
-		// id (buildRunJob, from agentRunID), telemetry, and the Agent's own
-		// env. The goal, read-only gate, params, outcome, identity mode and
-		// content capture reach the agent in its workflow's `config` and
-		// first `prompt`; spec.goal and friends stay on the AgentRun as a
-		// record of the run.
-		args:           nil,
-		staticEnv:      slices.Concat(agent.Spec.Env, agentTelemetryEnv(run.Name, run.Spec)),
-		secretEnv:      mergeSecretEnv(agent.Spec.SecretEnv, run.Spec.SecretEnv),
-		resources:      agent.Spec.Resources,
-		initContainers: agent.Spec.InitContainers,
-		skills:         agent.Spec.Skills,
-		callback:       run.Spec.Callback,
+		image:              w.Image,
+		serviceAccountName: w.ServiceAccountName,
+		command:            w.Command,
+		args:               w.Args,
+		// The env is bootstrap only (docs/adr/0065 §3): the callback, run id
+		// and revision (buildRunJob), telemetry, and the runtime workload's
+		// own env. Everything else reaches the agent in its workflow's
+		// `config` and first `prompt`.
+		staticEnv:      slices.Concat(w.Env, agentTelemetryEnv(run.Name, run.Spec)),
+		secretEnv:      mergeSecretEnv(w.SecretEnv, run.Spec.SecretEnv),
+		resources:      w.Resources,
+		initContainers: w.InitContainers,
+		skills:         revisionSkillMounts(&rev),
+		callbackURL:    run.Spec.Callback.URL,
+		callbackSecret: run.Spec.Callback.SecretRef,
 		timeoutSeconds: run.Spec.TimeoutSeconds,
 		agentRunID:     run.Name,
+		revision:       rev.Name,
 	})
 	if err != nil {
-		return r.markFailed(ctx, run, invalidRunReason(err, "InvalidAgentRun"), err.Error())
+		return r.markFailed(ctx, run, "InvalidAgentRun", err.Error())
 	}
 
 	if err := controllerutil.SetControllerReference(run, job, r.Scheme); err != nil {
@@ -190,7 +202,7 @@ func (r *AgentRunReconciler) createJob(ctx context.Context, run *toolv1alpha1.Ag
 		}
 	}
 
-	run.Status.Phase = toolv1alpha1.ToolRunPhasePending
+	run.Status.Phase = aktisv1alpha2.AgentRunPhasePending
 	run.Status.JobName = job.Name
 	if err := r.Status().Update(ctx, run); err != nil {
 		return ctrl.Result{}, err
@@ -199,7 +211,7 @@ func (r *AgentRunReconciler) createJob(ctx context.Context, run *toolv1alpha1.Ag
 	return ctrl.Result{}, nil
 }
 
-func (r *AgentRunReconciler) syncJobStatus(ctx context.Context, run *toolv1alpha1.AgentRun) (ctrl.Result, error) {
+func (r *AgentRunReconciler) syncJobStatus(ctx context.Context, run *aktisv1alpha2.AgentRun) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 	var job batchv1.Job
 	jobKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Status.JobName}
@@ -212,10 +224,11 @@ func (r *AgentRunReconciler) syncJobStatus(ctx context.Context, run *toolv1alpha
 		return ctrl.Result{}, err
 	}
 
-	phase, message := jobPhase(&job, run.Status.Message)
-	if phase == toolv1alpha1.ToolRunPhaseFailed {
+	toolPhase, message := jobPhase(&job, run.Status.Message)
+	phase := aktisv1alpha2.AgentRunPhase(toolPhase)
+	if phase == aktisv1alpha2.AgentRunPhaseFailed {
 		var err error
-		if message, err = failedRunMessage(ctx, r.PodReader, &job, run.Status.Phase, run.Status.Message); err != nil {
+		if message, err = failedRunMessage(ctx, r.PodReader, &job, run.Status.Phase == aktisv1alpha2.AgentRunPhaseFailed, run.Status.Message); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -240,8 +253,8 @@ func (r *AgentRunReconciler) syncJobStatus(ctx context.Context, run *toolv1alpha
 	return ctrl.Result{}, nil
 }
 
-func (r *AgentRunReconciler) markFailed(ctx context.Context, run *toolv1alpha1.AgentRun, reason, message string) (ctrl.Result, error) {
-	run.Status.Phase = toolv1alpha1.ToolRunPhaseFailed
+func (r *AgentRunReconciler) markFailed(ctx context.Context, run *aktisv1alpha2.AgentRun, reason, message string) (ctrl.Result, error) {
+	run.Status.Phase = aktisv1alpha2.AgentRunPhaseFailed
 	run.Status.Message = message
 	// meta.SetStatusCondition, not append: it stamps LastTransitionTime (which
 	// the CRD schema REQUIRES, so a hand-built condition without it is rejected
@@ -273,9 +286,63 @@ func (r *AgentRunReconciler) markFailed(ctx context.Context, run *toolv1alpha1.A
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *AgentRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &aktisv1alpha2.AgentRun{}, agentRunRevisionIndex, func(o client.Object) []string {
+		return []string{o.(*aktisv1alpha2.AgentRun).Spec.RevisionRef}
+	}); err != nil {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&toolv1alpha1.AgentRun{}).
+		For(&aktisv1alpha2.AgentRun{}).
 		Owns(&batchv1.Job{}).
+		// A run waiting on a revision that is not Ready yet starts when it is.
+		Watches(&aktisv1alpha2.AgentRevision{}, handler.EnqueueRequestsFromMapFunc(r.runsForRevision)).
 		Named("agentrun").
 		Complete(r)
+}
+
+// agentRunRevisionIndex indexes AgentRuns by spec.revisionRef: to start runs
+// waiting on a revision, and so revision GC can spare one a live run uses.
+const agentRunRevisionIndex = "spec.revisionRef"
+
+func (r *AgentRunReconciler) runsForRevision(ctx context.Context, o client.Object) []reconcile.Request {
+	var runs aktisv1alpha2.AgentRunList
+	if err := r.List(ctx, &runs, client.InNamespace(o.GetNamespace()), client.MatchingFields{agentRunRevisionIndex: o.GetName()}); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for _, run := range runs.Items {
+		if run.Status.JobName == "" && run.Status.Phase == "" {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&run)})
+		}
+	}
+	return reqs
+}
+
+// revisionSkillMounts is where a revision's skills appear in the pod: the
+// markdown and configMap skills from the revision's skills ConfigMap (one
+// volume each, with that skill's keys), oci skills as image volumes.
+func revisionSkillMounts(rev *aktisv1alpha2.AgentRevision) []skillMount {
+	var out []skillMount
+	for i, sk := range rev.Spec.Skills {
+		if sk.OCIReference != "" {
+			out = append(out, skillMount{name: sk.Name, ociRef: sk.OCIReference})
+			continue
+		}
+		files := skillFilePaths(sk)
+		items := make([]corev1.KeyToPath, 0, len(files))
+		for j, f := range files {
+			items = append(items, corev1.KeyToPath{Key: skillFileKey(i, j), Path: f})
+		}
+		out = append(out, skillMount{name: sk.Name, configMap: rev.Status.SkillsConfigMap, items: items})
+	}
+	return out
+}
+
+// truncateLabel keeps a label value within 63 characters (names can be up
+// to 253). Labels are for humans and selectors; lookups use names.
+func truncateLabel(v string) string {
+	if len(v) <= 63 {
+		return v
+	}
+	return strings.TrimRight(v[:63], "-.")
 }

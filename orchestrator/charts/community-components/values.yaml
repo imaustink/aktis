@@ -1,17 +1,17 @@
-# The community Tool/Skill/Agent catalog custom resources. Each entry can be
-# toggled off.
+# The community catalog custom resources (core.aktis.ai/v1alpha2, docs/adr/0065):
+# Tools, Skills, and for each pod agent an AgentRuntime (how it runs), an
+# Agent (what it does, inline template) and, where it names a model, a
+# ModelConfig. Each entry can be toggled off.
 #
 # These are normal Helm-managed resources -- install this chart AFTER the
-# aktis chart (which owns the Tool/Skill/Agent/ToolRun/AgentRun/
-# LocalTool CRDs, from orchestrator/charts/aktis/charts/core-controller/crds/).
+# aktis chart (which owns the CRDs, from
+# orchestrator/charts/aktis/charts/core-controller/crds/).
 # `helm uninstall` on this release cleanly removes every CR it created.
 
 enabled: true
 
-# apiVersion of the Tool/Skill/Agent/IdentityProvider CRDs. Must match what the
-# aktis chart's core-controller subchart installs
-# (config.crdGroup/crdVersion on the orchestrator side too).
-crdApiVersion: core.aktis.ai/v1alpha1
+# (crdApiVersion is gone: every CR is core.aktis.ai/v1alpha2, fixed by the
+# templates. A crdApiVersion left in a values file is ignored.)
 
 # The three IdentityProvider CRs (github, claude, claude-remote) agent-
 # orchestrator's dynamic catalog needs for every built-in identityLink path
@@ -329,14 +329,17 @@ claudeCodeSweAgent:
   #     key: credential.json
   extraSecretEnv: []
   githubAppSlug: ""
-  # Claude Code model id/alias (e.g. "sonnet", "claude-opus-5-5"). Empty uses
-  # the CLI's own default. claude-opus-5-5 needs the image's CLI >= 2.1.280.
+  # Claude Code model id/alias (e.g. "sonnet", "claude-opus-5-5"), rendered as
+  # the ModelConfig `claude-code-swe-agent` (provider anthropic) the Agent
+  # references. Empty renders no ModelConfig and uses the CLI's own default.
+  # claude-opus-5-5 needs the image's CLI >= 2.1.280.
   model: "claude-opus-5-5"
   # Claude Code skills (ADR 0051). Each name is a directory vendored under this
   # chart's skills/claude-code/ (see the README there for provenance); the
-  # chart renders it into a ConfigMap, the core-controller mounts it read-only
-  # into the run pod (Agent spec.skills), and the agent copies it into
-  # ~/.claude/skills at startup. An unknown name fails the render. Start a
+  # chart renders it into a ConfigMap plus a Skill of the same name
+  # (source.configMap) that the Agent binds; the core-controller mounts it
+  # read-only into the run pod at /etc/aktis/skills/<name>, and the agent
+  # copies it into ~/.claude/skills at startup. An unknown name fails the render. Start a
   # request with `/<skill> ...` to invoke one, e.g. "/implement the spec in
   # acme/widgets#42"; `implement` can ONLY be invoked that way (it sets
   # disable-model-invocation), and it calls tdd and code-review itself, so
@@ -345,10 +348,11 @@ claudeCodeSweAgent:
     - implement
     - tdd
     - code-review
-  # Skills from ConfigMaps managed outside this chart (same namespace), as raw
-  # Agent spec.skills entries: {name, configMapName, files: [{key, path}]}.
-  # `files` is needed only for nested paths, since ConfigMap keys can't hold
-  # "/". Use this for org-specific skills without forking the chart.
+  # Skills from ConfigMaps managed outside this chart (same namespace):
+  # {name, configMapName, files: [{key, path}], description}. The chart renders
+  # a Skill named `name` (source.configMap) and binds it. `files` is needed
+  # only for nested paths, since ConfigMap keys can't hold "/"; `description`
+  # is optional. Use this for org-specific skills without forking the chart.
   extraSkills: []
   # The run pod's resources. Memory is the binding constraint: the limit covers
   # the agent, the `claude` CLI, AND every build/test/lint process Claude runs
@@ -685,7 +689,7 @@ skills:
   # follow up with web-fetch to read a promising result's full page (see
   # webSearch and webFetch Tools above). Enable both webSearch.enabled=true
   # and webFetch.enabled=true for its derived audience (ADR 0011) to be
-  # non-empty -- the skill's toolRefs lists both.
+  # non-empty -- the skill's tools list both.
   webSearch:
     enabled: false
   # cluster-debug: read-only kubectl + SigNoz-query triage skill. Enable both

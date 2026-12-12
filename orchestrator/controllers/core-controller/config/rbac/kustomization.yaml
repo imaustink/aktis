@@ -28,9 +28,6 @@ resources:
 - eventsource_admin_role.yaml
 - eventsource_editor_role.yaml
 - eventsource_viewer_role.yaml
-- mcptool_admin_role.yaml
-- mcptool_editor_role.yaml
-- mcptool_viewer_role.yaml
 - mcpserver_admin_role.yaml
 - mcpserver_editor_role.yaml
 - mcpserver_viewer_role.yaml
@@ -55,4 +52,24 @@ resources:
 - tool_admin_role.yaml
 - tool_editor_role.yaml
 - tool_viewer_role.yaml
-
+- agentruntime_admin_role.yaml
+- agentruntime_editor_role.yaml
+- agentruntime_viewer_role.yaml
+- agenttemplate_admin_role.yaml
+- agenttemplate_editor_role.yaml
+- agenttemplate_viewer_role.yaml
+- agentrevision_admin_role.yaml
+- agentrevision_editor_role.yaml
+- agentrevision_viewer_role.yaml
+- modelconfig_admin_role.yaml
+- modelconfig_editor_role.yaml
+- modelconfig_viewer_role.yaml
+- egresspolicy_admin_role.yaml
+- egresspolicy_editor_role.yaml
+- egresspolicy_viewer_role.yaml
+- corpus_admin_role.yaml
+- corpus_editor_role.yaml
+- corpus_viewer_role.yaml
+- identityprovider_admin_role.yaml
+- identityprovider_editor_role.yaml
+- identityprovider_viewer_role.yaml

@@ -1,0 +1,19 @@
+# How an agent runs (docs/adr/0065 §2). Pod runtimes (claudeCode, opencode,
+# byo) carry the workload; builtin runs in the engine and has none.
+apiVersion: core.aktis.ai/v1alpha2
+kind: AgentRuntime
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: claude-code
+spec:
+  type: claudeCode
+  workload:
+    image: ghcr.io/aktisai/claude-code-agent@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    serviceAccountName: claude-code
+    resources:
+      limits:
+        memory: 2Gi
+  identityProviders:
+    - claude

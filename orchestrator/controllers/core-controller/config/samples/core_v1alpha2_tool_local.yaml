@@ -1,0 +1,18 @@
+# A local Tool: code fetched from a language registry and run by an executor
+# sidecar. Creating one is privileged; gate it with RBAC.
+apiVersion: core.aktis.ai/v1alpha2
+kind: Tool
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: json-query
+spec:
+  kind: local
+  description: Runs a jq expression over JSON.
+  access:
+    allowedRoles: [engineering]
+  local:
+    runtime: node
+    package: "@example/json-query"
+    version: 1.2.0

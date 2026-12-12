@@ -17,7 +17,7 @@
 # waits per chain (`counts`); past that factory-triage proceeds anyway. The
 # chain's depth restarts after a wait that really blocked, so a long wait
 # doesn't eat the review loop's depth budget.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata:
   name: factory-park

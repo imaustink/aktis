@@ -32,7 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 const (
@@ -74,7 +74,7 @@ type ToolRunReconciler struct {
 // status is only for lifecycle (Pending/Running/Succeeded/Failed), per the
 // hybrid decision in ADR 0010.
 func (r *ToolRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var run toolv1alpha1.ToolRun
+	var run aktisv1alpha2.ToolRun
 	if err := r.Get(ctx, req.NamespacedName, &run); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
@@ -83,7 +83,7 @@ func (r *ToolRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	// Already terminal — nothing left to reconcile for lifecycle purposes.
-	if run.Status.Phase == toolv1alpha1.ToolRunPhaseSucceeded || run.Status.Phase == toolv1alpha1.ToolRunPhaseFailed {
+	if run.Status.Phase == aktisv1alpha2.ToolRunPhaseSucceeded || run.Status.Phase == aktisv1alpha2.ToolRunPhaseFailed {
 		return ctrl.Result{}, nil
 	}
 
@@ -94,8 +94,8 @@ func (r *ToolRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	return r.syncJobStatus(ctx, &run)
 }
 
-func (r *ToolRunReconciler) createJob(ctx context.Context, run *toolv1alpha1.ToolRun) (ctrl.Result, error) {
-	var tool toolv1alpha1.Tool
+func (r *ToolRunReconciler) createJob(ctx context.Context, run *aktisv1alpha2.ToolRun) (ctrl.Result, error) {
+	var tool aktisv1alpha2.Tool
 	toolKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Spec.ToolRef}
 	if err := r.Get(ctx, toolKey, &tool); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -104,9 +104,13 @@ func (r *ToolRunReconciler) createJob(ctx context.Context, run *toolv1alpha1.Too
 		return ctrl.Result{}, err
 	}
 
+	if tool.Spec.Kind != aktisv1alpha2.ToolExecutionJob || tool.Spec.Job == nil {
+		return r.markFailed(ctx, run, "ToolNotJob", fmt.Sprintf("Tool %q is kind %q; only a job Tool runs as a ToolRun", tool.Name, tool.Spec.Kind))
+	}
+
 	job, err := buildJob(run, &tool)
 	if err != nil {
-		return r.markFailed(ctx, run, invalidRunReason(err, "InvalidToolRun"), err.Error())
+		return r.markFailed(ctx, run, "InvalidToolRun", err.Error())
 	}
 
 	if err := controllerutil.SetControllerReference(run, job, r.Scheme); err != nil {
@@ -119,7 +123,7 @@ func (r *ToolRunReconciler) createJob(ctx context.Context, run *toolv1alpha1.Too
 		}
 	}
 
-	run.Status.Phase = toolv1alpha1.ToolRunPhasePending
+	run.Status.Phase = aktisv1alpha2.ToolRunPhasePending
 	run.Status.JobName = job.Name
 	if err := r.Status().Update(ctx, run); err != nil {
 		return ctrl.Result{}, err
@@ -128,7 +132,7 @@ func (r *ToolRunReconciler) createJob(ctx context.Context, run *toolv1alpha1.Too
 	return ctrl.Result{}, nil
 }
 
-func (r *ToolRunReconciler) syncJobStatus(ctx context.Context, run *toolv1alpha1.ToolRun) (ctrl.Result, error) {
+func (r *ToolRunReconciler) syncJobStatus(ctx context.Context, run *aktisv1alpha2.ToolRun) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 	var job batchv1.Job
 	jobKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Status.JobName}
@@ -142,9 +146,9 @@ func (r *ToolRunReconciler) syncJobStatus(ctx context.Context, run *toolv1alpha1
 	}
 
 	phase, message := jobPhase(&job, run.Status.Message)
-	if phase == toolv1alpha1.ToolRunPhaseFailed {
+	if phase == aktisv1alpha2.ToolRunPhaseFailed {
 		var err error
-		if message, err = failedRunMessage(ctx, r.PodReader, &job, run.Status.Phase, run.Status.Message); err != nil {
+		if message, err = failedRunMessage(ctx, r.PodReader, &job, run.Status.Phase == aktisv1alpha2.ToolRunPhaseFailed, run.Status.Message); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -169,8 +173,8 @@ func (r *ToolRunReconciler) syncJobStatus(ctx context.Context, run *toolv1alpha1
 	return ctrl.Result{}, nil
 }
 
-func (r *ToolRunReconciler) markFailed(ctx context.Context, run *toolv1alpha1.ToolRun, reason, message string) (ctrl.Result, error) {
-	run.Status.Phase = toolv1alpha1.ToolRunPhaseFailed
+func (r *ToolRunReconciler) markFailed(ctx context.Context, run *aktisv1alpha2.ToolRun, reason, message string) (ctrl.Result, error) {
+	run.Status.Phase = aktisv1alpha2.ToolRunPhaseFailed
 	run.Status.Message = message
 	// meta.SetStatusCondition, not append: it stamps LastTransitionTime (which
 	// the CRD schema REQUIRES, so a hand-built condition without it is rejected
@@ -207,8 +211,9 @@ func (r *ToolRunReconciler) markFailed(ctx context.Context, run *toolv1alpha1.To
 // correct names here; (2) adds runAsUser/runAsGroup 10001 + seccompProfile
 // RuntimeDefault + an emptyDir /tmp mount, matching the Helm chart's pod
 // securityContext (which the JS launcher never carried).
-func buildJob(run *toolv1alpha1.ToolRun, tool *toolv1alpha1.Tool) (*batchv1.Job, error) {
-	args := tool.Spec.Args
+func buildJob(run *aktisv1alpha2.ToolRun, tool *aktisv1alpha2.Tool) (*batchv1.Job, error) {
+	w := tool.Spec.Job
+	args := w.Args
 	if len(run.Spec.Args) > 0 {
 		args = run.Spec.Args
 	}
@@ -229,18 +234,21 @@ func buildJob(run *toolv1alpha1.ToolRun, tool *toolv1alpha1.Tool) (*batchv1.Job,
 			"core.aktis.ai/toolrun": run.Name,
 			"core.aktis.ai/tool":    tool.Name,
 		},
-		image:              tool.Spec.Image,
-		serviceAccountName: tool.Spec.ServiceAccountName,
+		image:              w.Image,
+		serviceAccountName: w.ServiceAccountName,
+		command:            w.Command,
 		args:               args,
-		staticEnv:          slices.Concat(tool.Spec.Env, toolEventEnv(run.Spec)),
+		staticEnv:          slices.Concat(w.Env, toolEventEnv(run.Spec)),
 		// mergeSecretEnv lets a caller inject a per-invocation credential
 		// (e.g. a per-user GitHub identity-link token, ADR 0032) that
 		// overrides or adds to the Tool's baked-in static secretEnv for this
 		// one run only, without mutating the Tool CR -- same mechanism
 		// AgentRunReconciler already uses for Agent/AgentRun.
-		secretEnv:      mergeSecretEnv(tool.Spec.SecretEnv, run.Spec.SecretEnv),
-		resources:      tool.Spec.Resources,
-		callback:       run.Spec.Callback,
+		secretEnv:      mergeSecretEnv(w.SecretEnv, run.Spec.SecretEnv),
+		resources:      w.Resources,
+		initContainers: w.InitContainers,
+		callbackURL:    run.Spec.Callback.URL,
+		callbackSecret: run.Spec.Callback.SecretRef,
 		timeoutSeconds: timeoutSeconds,
 	})
 }
@@ -248,7 +256,7 @@ func buildJob(run *toolv1alpha1.ToolRun, tool *toolv1alpha1.Tool) (*batchv1.Job,
 // SetupWithManager sets up the controller with the Manager.
 func (r *ToolRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&toolv1alpha1.ToolRun{}).
+		For(&aktisv1alpha2.ToolRun{}).
 		Owns(&batchv1.Job{}).
 		Named("toolrun").
 		Complete(r)

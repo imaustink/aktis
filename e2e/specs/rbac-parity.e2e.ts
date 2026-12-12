@@ -53,6 +53,13 @@ describe("core-controller RBAC parity (no cluster)", () => {
     // A guard on the guard: a refactor that moved the markers or changed their
     // spelling would otherwise make every assertion below vacuously pass.
     for (const kind of [
+      // docs/adr/0065: the v1alpha2 kinds.
+      "agentrevisions",
+      "agentruntimes",
+      "agenttemplates",
+      "egresspolicies",
+      "mcpservers",
+      "modelconfigs",
       "agentruns",
       "agents",
       "connections",
@@ -64,7 +71,6 @@ describe("core-controller RBAC parity (no cluster)", () => {
       "eventtriggers",
       "identityproviders",
       "knowledgebases",
-      "localtools",
       "skills",
       "toolruns",
       "tools",

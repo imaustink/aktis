@@ -18,7 +18,8 @@ import (
 // runMigrateAktis is the `manager migrate-aktis` mode: the chart's
 // post-install/post-upgrade hook Job (templates/migrate-aktis.yaml) runs it so
 // a GitOps upgrade from the core.controller-agent.dev release completes with
-// no hand-applied steps. See internal/migrate for what it does and why.
+// no hand-applied steps, and moves stored core.aktis.ai objects to the current
+// storage version (v1alpha1 -> v1alpha2). See internal/migrate.
 func runMigrateAktis(args []string) int {
 	fs := flag.NewFlagSet("migrate-aktis", flag.ExitOnError)
 	namespaces := fs.String("namespaces", os.Getenv("POD_NAMESPACE"),
@@ -66,5 +67,13 @@ func runMigrateAktis(args []string) int {
 		return 1
 	}
 	fmt.Printf("finalizers: %d old-group object(s) released\n", n)
+
+	res, err := migrate.MigrateStorage(ctx, dyn, logf)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "migrate-aktis:", err)
+		return 1
+	}
+	fmt.Printf("storage: %d object(s) rewritten, %d stuck, storedVersions trimmed on %d CRD(s)\n",
+		res.Rewritten, len(res.Stuck), len(res.Trimmed))
 	return 0
 }

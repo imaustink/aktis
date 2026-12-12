@@ -1,11 +1,12 @@
 {{- if .Values.signozQuery.enabled }}
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: Tool
 metadata:
   name: signoz-query
   labels:
     {{- include "tools.labels" . | nindent 4 }}
 spec:
+  kind: job
   description: >-
     Queries SigNoz (logs, traces, or metrics) for a bounded time window to
     correlate application behavior with a cluster issue being debugged --
@@ -22,19 +23,21 @@ spec:
     The SigNoz query_range JSON response, wrapped in a fenced code block.
     For "metrics", each series value is a 60-second average (avg) of the
     metric, not a raw sample -- read latency/rate spikes accordingly.
-  allowedRoles:
-    - reader
-  tier: standard
-  image: {{ .Values.signozQuery.image | quote }}
-  serviceAccountName: {{ .Values.signozQuery.serviceAccountName | quote }}
-  env:
-    - name: SIGNOZ_BASE_URL
-      value: {{ .Values.signozQuery.baseUrl | quote }}
-  {{- if .Values.signozQuery.secretName }}
-  secretEnv:
-    - name: SIGNOZ_API_KEY
-      secretRef:
-        name: {{ .Values.signozQuery.secretName | quote }}
-        key: {{ .Values.signozQuery.secretKey | quote }}
-  {{- end }}
+  access:
+    allowedRoles:
+      - reader
+    tier: standard
+  job:
+    image: {{ .Values.signozQuery.image | quote }}
+    serviceAccountName: {{ .Values.signozQuery.serviceAccountName | quote }}
+    env:
+      - name: SIGNOZ_BASE_URL
+        value: {{ .Values.signozQuery.baseUrl | quote }}
+    {{- if .Values.signozQuery.secretName }}
+    secretEnv:
+      - name: SIGNOZ_API_KEY
+        secretRef:
+          name: {{ .Values.signozQuery.secretName | quote }}
+          key: {{ .Values.signozQuery.secretKey | quote }}
+    {{- end }}
 {{- end }}

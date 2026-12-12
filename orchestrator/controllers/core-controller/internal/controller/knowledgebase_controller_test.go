@@ -27,13 +27,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	corev1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
-func globexKnowledgeBase(name string) *corev1alpha1.KnowledgeBase {
-	return &corev1alpha1.KnowledgeBase{
+func globexKnowledgeBase(name string) *aktisv1alpha2.KnowledgeBase {
+	return &aktisv1alpha2.KnowledgeBase{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: corev1alpha1.KnowledgeBaseSpec{
+		Spec: aktisv1alpha2.KnowledgeBaseSpec{
 			DisplayName: "GLOBEX",
 			Description: "The GLOBEX client engagement: platform migration work, " +
 				"their Confluence space and the #globex-eng Slack channel.",
@@ -82,7 +82,7 @@ var _ = Describe("KnowledgeBase Controller", func() {
 			kb := globexKnowledgeBase("kb-disclosure-default")
 			Expect(k8sClient.Create(ctx, kb)).To(Succeed())
 
-			stored := &corev1alpha1.KnowledgeBase{}
+			stored := &aktisv1alpha2.KnowledgeBase{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
 				Name: kb.Name, Namespace: kb.Namespace,
 			}, stored)).To(Succeed())
@@ -97,10 +97,10 @@ var _ = Describe("KnowledgeBase Controller", func() {
 
 		It("applies chunking defaults", func() {
 			kb := globexKnowledgeBase("kb-chunk-default")
-			kb.Spec.Chunk = &corev1alpha1.KnowledgeBaseChunking{}
+			kb.Spec.Chunk = &aktisv1alpha2.KnowledgeBaseChunking{}
 			Expect(k8sClient.Create(ctx, kb)).To(Succeed())
 
-			stored := &corev1alpha1.KnowledgeBase{}
+			stored := &aktisv1alpha2.KnowledgeBase{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
 				Name: kb.Name, Namespace: kb.Namespace,
 			}, stored)).To(Succeed())
@@ -112,7 +112,7 @@ var _ = Describe("KnowledgeBase Controller", func() {
 
 		It("rejects an overlap that is not smaller than the chunk", func() {
 			kb := globexKnowledgeBase("kb-chunk-bad")
-			kb.Spec.Chunk = &corev1alpha1.KnowledgeBaseChunking{MaxTokens: 200, Overlap: 200}
+			kb.Spec.Chunk = &aktisv1alpha2.KnowledgeBaseChunking{MaxTokens: 200, Overlap: 200}
 			Expect(k8sClient.Create(ctx, kb)).To(
 				MatchError(ContainSubstring("chunk.overlap must be smaller than chunk.maxTokens")))
 		})
@@ -128,10 +128,10 @@ var _ = Describe("KnowledgeBase Controller", func() {
 		// createMember makes a synced Corpus and publishes the status a sync
 		// worker would have written, so the knowledge base has something real
 		// to aggregate.
-		createMember := func(name string, resources int64, lastReconcile *metav1.Time) *corev1alpha1.Corpus {
+		createMember := func(name string, resources int64, lastReconcile *metav1.Time) *aktisv1alpha2.Corpus {
 			corpus := corpusFor("kb-member-connection", name)
-			corpus.Spec.Sync = &corev1alpha1.CorpusSync{
-				Mode:              corev1alpha1.CorpusSyncPoll,
+			corpus.Spec.Sync = &aktisv1alpha2.CorpusSync{
+				Mode:              aktisv1alpha2.CorpusSyncPoll,
 				ReconcileInterval: &metav1.Duration{Duration: time.Hour},
 			}
 			Expect(k8sClient.Create(ctx, corpus)).To(Succeed())
@@ -143,12 +143,12 @@ var _ = Describe("KnowledgeBase Controller", func() {
 			return corpus
 		}
 
-		reconcileKB := func(kb *corev1alpha1.KnowledgeBase) *corev1alpha1.KnowledgeBase {
+		reconcileKB := func(kb *aktisv1alpha2.KnowledgeBase) *aktisv1alpha2.KnowledgeBase {
 			name := types.NamespacedName{Name: kb.Name, Namespace: kb.Namespace}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: name})
 			Expect(err).NotTo(HaveOccurred())
 
-			stored := &corev1alpha1.KnowledgeBase{}
+			stored := &aktisv1alpha2.KnowledgeBase{}
 			Expect(k8sClient.Get(ctx, name, stored)).To(Succeed())
 			return stored
 		}

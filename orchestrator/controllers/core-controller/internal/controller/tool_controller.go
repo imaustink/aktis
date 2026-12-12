@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -29,124 +30,93 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 const (
-	toolConditionReady  = "Ready"
+	toolConditionReady  = aktisv1alpha2.ConditionReady
 	toolRecheckInterval = 30 * time.Second
 )
 
-// ToolReconciler reconciles a Tool object
+// ToolReconciler reconciles a Tool object.
 type ToolReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 }
 
-// +kubebuilder:rbac:groups=core.aktis.ai,resources=tools,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=core.aktis.ai,resources=tools,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=core.aktis.ai,resources=tools/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=core.aktis.ai,resources=tools/finalizers,verbs=update
-// +kubebuilder:rbac:groups=core.aktis.ai,resources=agents,verbs=get;list;watch
+// +kubebuilder:rbac:groups=core.aktis.ai,resources=identityproviders,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch
 
-// Reconcile validates a Tool's launch target exists and sets a Ready
-// condition accordingly. A container Tool (image + serviceAccountName)
-// validates its ServiceAccount exists in the same namespace; an agent-backed
-// Tool (agentRef) validates the referenced Agent CR exists instead. Tool is
-// otherwise pure catalog metadata consumed by the JS orchestrator's own
-// informer/embedder \u2014 this controller does not create tool ServiceAccounts
-// or Agents, only reports whether the referenced one is missing.
+// Reconcile reports a Tool Ready when it can run: a job Tool's workload
+// checks out (see checkWorkload), and an agent-identity Tool's providers
+// have credentials to act with. A local Tool's packaging is checked by CEL
+// at admission. Nothing here creates anything.
 func (r *ToolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var tool toolv1alpha1.Tool
+	var tool aktisv1alpha2.Tool
 	if err := r.Get(ctx, req.NamespacedName, &tool); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, err
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	var condition metav1.Condition
-	if tool.Spec.AgentRef != "" {
-		condition = r.checkAgentRef(ctx, &tool)
-	} else {
-		condition = r.checkServiceAccount(ctx, &tool)
+	condition := metav1.Condition{Type: toolConditionReady, Status: metav1.ConditionTrue, Reason: "Ready", Message: "tool can run"}
+	var warnings []string
+	if tool.Spec.Kind == aktisv1alpha2.ToolExecutionJob && tool.Spec.Job != nil {
+		var err error
+		condition, warnings, err = checkWorkload(ctx, r.Client, tool.Namespace, tool.Spec.Job)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 	}
-	if condition.Status == metav1.ConditionTrue && tool.Spec.DefaultIdentity == toolv1alpha1.ToolIdentityModeAgent {
-		if c, bad := checkAgentIdentity(ctx, r.Client, tool.Namespace, tool.Spec.IdentityProviders); bad {
+	if condition.Status == metav1.ConditionTrue && tool.Spec.Identity != nil && tool.Spec.Identity.DefaultIdentity == aktisv1alpha2.ToolIdentityModeAgent {
+		if c, bad := checkAgentIdentity(ctx, r.Client, tool.Namespace, tool.Spec.Identity.IdentityProviders); bad {
 			condition = c
 		}
 	}
 	condition.ObservedGeneration = tool.Generation
 
 	meta.SetStatusCondition(&tool.Status.Conditions, condition)
+	tool.Status.ObservedGeneration = tool.Generation
+	tool.Status.Warnings = warnings
 	if err := r.Status().Update(ctx, &tool); err != nil {
 		return ctrl.Result{}, err
 	}
-
-	if condition.Status == metav1.ConditionFalse {
+	if condition.Status != metav1.ConditionTrue {
 		return ctrl.Result{RequeueAfter: toolRecheckInterval}, nil
 	}
 	return ctrl.Result{}, nil
 }
 
-func (r *ToolReconciler) checkServiceAccount(ctx context.Context, tool *toolv1alpha1.Tool) metav1.Condition {
-	log := logf.FromContext(ctx)
-	condition := metav1.Condition{
-		Type:    toolConditionReady,
-		Status:  metav1.ConditionTrue,
-		Reason:  "ServiceAccountFound",
-		Message: fmt.Sprintf("serviceAccount %q found", tool.Spec.ServiceAccountName),
+// checkWorkload validates a Workload for a run in namespace ns: its
+// ServiceAccount exists and its resource quantities parse. An image not
+// pinned by digest is a warning, not a failure.
+func checkWorkload(ctx context.Context, c client.Client, ns string, w *aktisv1alpha2.Workload) (metav1.Condition, []string, error) {
+	cond := metav1.Condition{Type: aktisv1alpha2.ConditionReady, Status: metav1.ConditionTrue, Reason: "Ready", Message: fmt.Sprintf("serviceAccount %q found", w.ServiceAccountName)}
+	var warnings []string
+	if !strings.Contains(w.Image, "@sha256:") {
+		warnings = append(warnings, fmt.Sprintf("image %q is not pinned by digest", w.Image))
 	}
-
+	if _, err := toCoreResourceRequirements(w.Resources); err != nil {
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, "InvalidResources", err.Error()
+		return cond, warnings, nil
+	}
 	var sa corev1.ServiceAccount
-	saKey := types.NamespacedName{Namespace: tool.Namespace, Name: tool.Spec.ServiceAccountName}
-	if err := r.Get(ctx, saKey, &sa); err != nil {
+	if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: w.ServiceAccountName}, &sa); err != nil {
 		if !apierrors.IsNotFound(err) {
-			condition.Status = metav1.ConditionUnknown
-			condition.Reason = "ServiceAccountLookupFailed"
-			condition.Message = err.Error()
-			return condition
+			return cond, warnings, err
 		}
-		condition.Status = metav1.ConditionFalse
-		condition.Reason = "ServiceAccountMissing"
-		condition.Message = fmt.Sprintf("serviceAccount %q not found in namespace %q \u2014 ToolRuns for this Tool will fail to launch", tool.Spec.ServiceAccountName, tool.Namespace)
-		log.Info("tool references missing service account", "tool", tool.Name, "serviceAccount", tool.Spec.ServiceAccountName)
+		cond.Status, cond.Reason = metav1.ConditionFalse, "ServiceAccountMissing"
+		cond.Message = fmt.Sprintf("serviceAccount %q not found in namespace %q; runs will fail to launch", w.ServiceAccountName, ns)
 	}
-	return condition
-}
-
-func (r *ToolReconciler) checkAgentRef(ctx context.Context, tool *toolv1alpha1.Tool) metav1.Condition {
-	log := logf.FromContext(ctx)
-	condition := metav1.Condition{
-		Type:    toolConditionReady,
-		Status:  metav1.ConditionTrue,
-		Reason:  "AgentRefFound",
-		Message: fmt.Sprintf("agent %q found", tool.Spec.AgentRef),
-	}
-
-	var agent toolv1alpha1.Agent
-	agentKey := types.NamespacedName{Namespace: tool.Namespace, Name: tool.Spec.AgentRef}
-	if err := r.Get(ctx, agentKey, &agent); err != nil {
-		if !apierrors.IsNotFound(err) {
-			condition.Status = metav1.ConditionUnknown
-			condition.Reason = "AgentRefLookupFailed"
-			condition.Message = err.Error()
-			return condition
-		}
-		condition.Status = metav1.ConditionFalse
-		condition.Reason = "AgentRefMissing"
-		condition.Message = fmt.Sprintf("agent %q not found in namespace %q \u2014 this Tool will fail to dispatch", tool.Spec.AgentRef, tool.Namespace)
-		log.Info("tool references missing agent", "tool", tool.Name, "agentRef", tool.Spec.AgentRef)
-	}
-	return condition
+	return cond, warnings, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ToolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&toolv1alpha1.Tool{}).
+		For(&aktisv1alpha2.Tool{}).
 		Named("tool").
 		Complete(r)
 }
@@ -158,7 +128,7 @@ func (r *ToolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func checkAgentIdentity(ctx context.Context, c client.Client, namespace string, providers []string) (metav1.Condition, bool) {
 	cond := metav1.Condition{Type: toolConditionReady, Status: metav1.ConditionFalse}
 	for _, name := range providers {
-		var idp toolv1alpha1.IdentityProvider
+		var idp aktisv1alpha2.IdentityProvider
 		if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &idp); err != nil {
 			if apierrors.IsNotFound(err) {
 				cond.Reason = "IdentityProviderMissing"
@@ -170,7 +140,7 @@ func checkAgentIdentity(ctx context.Context, c client.Client, namespace string, 
 			cond.Message = err.Error()
 			return cond, true
 		}
-		if idp.Spec.Flow != "" && idp.Spec.Flow != toolv1alpha1.IdentityProviderFlowOAuth {
+		if idp.Spec.Flow != "" && idp.Spec.Flow != aktisv1alpha2.IdentityProviderFlowOAuth {
 			continue
 		}
 		if idp.Spec.AgentCredential == nil {
@@ -185,4 +155,19 @@ func checkAgentIdentity(ctx context.Context, c client.Client, namespace string, 
 		}
 	}
 	return metav1.Condition{}, false
+}
+
+// checkIdentityProviders reports the first of names with no IdentityProvider
+// in ns ("" when all exist).
+func checkIdentityProviders(ctx context.Context, c client.Client, ns string, names []string) (string, error) {
+	for _, name := range names {
+		var idp aktisv1alpha2.IdentityProvider
+		if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &idp); err != nil {
+			if apierrors.IsNotFound(err) {
+				return name, nil
+			}
+			return "", err
+		}
+	}
+	return "", nil
 }

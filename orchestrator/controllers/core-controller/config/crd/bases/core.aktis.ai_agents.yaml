@@ -17,7 +17,7 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Agent is the Schema for the agents API
+        description: Agent is the unserved v1alpha1 placeholder; see the package comment.
         properties:
           apiVersion:
             description: |-
@@ -37,452 +37,449 @@ spec:
           metadata:
             type: object
           spec:
-            description: spec defines the desired state of Agent
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+        required:
+        - metadata
+        type: object
+    served: false
+    storage: false
+  - additionalPrinterColumns:
+    - jsonPath: .spec.runtimeRef.name
+      name: Runtime
+      type: string
+    - jsonPath: .status.servingRevision
+      name: Serving
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Agent pairs an AgentRuntime with an AgentTemplate (docs/adr/0065 §1). The
+          controller compiles each generation into an immutable AgentRevision.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              AgentSpec pairs a runtime (how) with a template (what), and says who may
+              call it and as whom. Nothing else (docs/adr/0065 §1).
             properties:
-              agentPrompt:
+              access:
+                description: access gates who may retrieve and call this agent.
+                properties:
+                  allowedPrincipals:
+                    description: |-
+                      allowedPrincipals privately scopes the thing to named callers on top
+                      of allowedRoles (ADR 0060). Empty means public: allowedRoles alone
+                      decides. A principal is a caller subject as the orchestrator resolves
+                      it (e.g. "openwebui:<user-id>").
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  allowedRoles:
+                    description: |-
+                      allowedRoles gates retrieval and calls (fail-closed): the caller needs
+                      at least one of these roles.
+                    items:
+                      type: string
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  tier:
+                    description: |-
+                      tier is an operator-defined cost/trust class (e.g. "standard",
+                      "privileged").
+                    type: string
+                required:
+                - allowedRoles
+                type: object
+              egressPolicyRefs:
                 description: |-
-                  agentPrompt is the system prompt the SUB-AGENT's own internal loop runs
-                  with (loaded by the agent process itself, not the orchestrator). Defines
-                  the agent's persona, method, and constraints. Optional: absent -> the
-                  agent image's built-in default prompt applies.
-                type: string
-              allowedIdentities:
-                description: |-
-                  allowedIdentities restricts which modes an EventTrigger's
-                  target.identity may select for this agent. Unset allows all three.
-                  Setting it lets an agent author forbid, e.g., a trigger downgrading a
-                  delegated agent to agent mode, which would widen what it can reach.
+                  egressPolicyRefs are EgressPolicies (in the Agent's namespace) its pods
+                  may reach, on top of the origins its revision implies and the
+                  runtime's policies (ADR 0065 §5; enforced from phase 4).
                 items:
-                  description: |-
-                    IdentityMode is the identity an agent run acts as on the external systems
-                    its resource providers reach (docs/adr/0049).
-                  enum:
-                  - agent
-                  - delegated
-                  - hybrid
-                  type: string
-                maxItems: 3
-                type: array
-                x-kubernetes-list-type: set
-              allowedPrincipals:
-                description: |-
-                  allowedPrincipals privately scopes this Agent to specific people, on
-                  top of allowedRoles (ADR 0060). Empty or unset means public: allowedRoles
-                  alone decides. Non-empty means a caller must ALSO be one of these
-                  principals, so it can only narrow what allowedRoles admits, never widen
-                  it. A principal is a caller subject as the orchestrator resolves it (for
-                  example "openwebui:<user-id>"); it matches a per-user caller's own
-                  subject, or the subject a verified webhook sender's account is linked
-                  under.
-                items:
-                  type: string
-                type: array
-              allowedRoles:
-                description: allowedRoles gates RAG retrieval (RBAC filter), same
-                  semantics as Tool.
-                items:
-                  type: string
-                minItems: 1
-                type: array
-              approvalDefault:
-                description: |-
-                  approvalDefault is the fallback tool-approval policy (ADR 0003) for tools
-                  this agent calls that do not set their own `approval`. "never" (and the
-                  empty default) runs tools silently; "always" requires human approval;
-                  "auto" consults an optional evaluator. A tool's own `approval` always wins
-                  over this default (most-specific-wins).
-                enum:
-                - never
-                - always
-                - auto
-                type: string
-              approvalTimeoutSeconds:
-                description: |-
-                  approvalTimeoutSeconds bounds how long this agent's tool calls wait for a
-                  human approval decision (ADR 0003) before degrading gracefully — a timed-out
-                  approval becomes a failed tool result the agent reasons over, never a hang.
-                  Zero (unset) uses the engine default (15 minutes).
-                format: int32
-                minimum: 1
-                type: integer
-              defaultIdentity:
-                description: |-
-                  defaultIdentity is the identity this agent acts as on the systems its
-                  resource providers (e.g. "github") reach (docs/adr/0049):
-                    - agent: the agent's own credential (e.g. the GitHub App) for reads
-                      and writes; the caller needs no provider link.
-                    - delegated: the caller's own linked credential for reads and writes.
-                    - hybrid: the caller's credential for reads, the agent's for writes
-                      (docs/adr/0041).
-                  Runtime providers (the model credential: "claude", "claude-remote")
-                  resolve the same way in every mode. Unset infers the pre-0049
-                  behaviour: hybrid when "github" is declared, agent otherwise. An
-                  EventTrigger's target.identity may override it within
-                  allowedIdentities.
-                enum:
-                - agent
-                - delegated
-                - hybrid
-                type: string
-              description:
-                description: description is fed to the orchestrator's embedder for
-                  RAG retrieval.
-                minLength: 1
-                type: string
-              env:
-                description: env are static, non-secret environment variables for
-                  the Job container.
-                items:
-                  description: |-
-                    EnvVar is a plain name/value pair injected into the tool's Job container.
-                    Values that must come from Secrets belong on `secretEnv` below (or the
-                    ToolRun's callback secretRef) — never a literal here.
+                  description: LocalObjectReference names an object in the referrer's
+                    namespace.
                   properties:
                     name:
-                      description: name of the environment variable.
-                      type: string
-                    value:
-                      description: value of the environment variable.
+                      minLength: 1
                       type: string
                   required:
                   - name
-                  - value
                   type: object
                 type: array
-              identityProviders:
+              identity:
+                description: identity is the identity its runs act as.
+                properties:
+                  allowedIdentities:
+                    description: |-
+                      allowedIdentities limits which modes an EventTrigger's
+                      target.identity may select. Unset allows all three.
+                    items:
+                      description: |-
+                        IdentityMode is the identity an agent run acts as on the systems its
+                        resource providers reach (docs/adr/0049).
+                      enum:
+                      - agent
+                      - delegated
+                      - hybrid
+                      type: string
+                    maxItems: 3
+                    type: array
+                    x-kubernetes-list-type: set
+                  defaultIdentity:
+                    description: |-
+                      defaultIdentity: agent (its own credential), delegated (the caller's),
+                      or hybrid (caller reads, agent writes). Unset infers hybrid when
+                      "github" is declared, agent otherwise. An EventTrigger may override it
+                      within allowedIdentities.
+                    enum:
+                    - agent
+                    - delegated
+                    - hybrid
+                    type: string
+                  identityProviders:
+                    description: |-
+                      identityProviders the agent can use on the caller's behalf (e.g.
+                      "github"); the caller must have linked them, depending on the mode.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
+                x-kubernetes-validations:
+                - message: defaultIdentity must be one of allowedIdentities
+                  rule: '!has(self.defaultIdentity) || !has(self.allowedIdentities)
+                    || self.defaultIdentity in self.allowedIdentities'
+              observability:
+                description: observability tunes this agent's traces.
+                properties:
+                  capture:
+                    default: metadata
+                    description: |-
+                      capture opts runs in to recording prompt and output text ("content"),
+                      up to the deployment's ceiling. Runs with a caller's credentials or
+                      that can reach a knowledge base or MCP tool are always "metadata".
+                    enum:
+                    - metadata
+                    - content
+                    type: string
+                type: object
+              runtimeRef:
+                description: runtimeRef names the AgentRuntime in the Agent's namespace.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              template:
                 description: |-
-                  identityProviders declares which external identity providers (e.g.
-                  "github") must be linked for the calling user before this Agent can be
-                  launched. This controller does not consume the field itself — it is
-                  read by the agent-orchestrator when deciding whether/how to launch an
-                  AgentRun for a given user (e.g. resolving and injecting a per-user
-                  token via AgentRunSpec.SecretEnv) — but it belongs on the CRD as the
-                  source of truth an operator deploys alongside the rest of the Agent
-                  catalog entry.
-                items:
-                  type: string
-                type: array
-              image:
-                description: |-
-                  image is the agent-loop container the AgentRun controller launches as a
-                  Job (e.g. the agent-orchestrator image running in scoped sub-agent mode).
-                type: string
-              initContainers:
-                description: |-
-                  initContainers are Job pod init containers run before the main "run"
-                  container starts (e.g. to seed a shared /tmp volume with a credential
-                  file a later phase's controller needs). Each gets the same tmp
-                  emptyDir mount the main container has, at /tmp, automatically -- no
-                  volume config needed on this struct itself.
-                items:
-                  description: |-
-                    InitContainer is a narrow, opt-in Job pod init container run before the
-                    main "run" container starts. Kept deliberately minimal (name/image/
-                    command/args/env) rather than importing corev1.Container wholesale --
-                    same narrow-mirror convention as EnvVar/SecretEnvVar/ResourceRequirements
-                    above. Always gets the same "tmp" emptyDir mounted at /tmp as the main
-                    container (buildRunJob wires the VolumeMount; there is nothing to
-                    configure here), so an init container can write into the same path the
-                    main container's HOME lives under (e.g. seeding a credentials file).
-                  properties:
-                    args:
-                      description: args are passed to the entrypoint/command.
-                      items:
-                        type: string
-                      type: array
-                    command:
-                      description: command overrides the image's entrypoint, if set.
-                      items:
-                        type: string
-                      type: array
-                    env:
-                      description: env are static, non-secret environment variables
-                        for the init container.
-                      items:
+                  template is the agent's AgentTemplateSpec, inline or by reference.
+                  The catalog block (description, input, output, orchestratorPrompt)
+                  comes from it.
+                properties:
+                  inline:
+                    description: |-
+                      AgentTemplateSpec is what an agent does, portable across runtimes
+                      (docs/adr/0065 §1): the catalog block, prompt, model, tools, skills and
+                      sub-agents. An Agent pairs one with an AgentRuntime, inline or by ref.
+                    properties:
+                      approvalDefault:
                         description: |-
-                          EnvVar is a plain name/value pair injected into the tool's Job container.
-                          Values that must come from Secrets belong on `secretEnv` below (or the
-                          ToolRun's callback secretRef) — never a literal here.
+                          approvalDefault is the approval for bound tools that set none of
+                          their own (most specific wins). Empty means "never".
+                        enum:
+                        - never
+                        - always
+                        - auto
+                        type: string
+                      approvalTimeoutSeconds:
+                        description: |-
+                          approvalTimeoutSeconds bounds how long a call waits for a human; a
+                          timed-out approval becomes a failed tool result. Zero is the engine's
+                          default (15 minutes).
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      description:
+                        description: |-
+                          description is fed to the orchestrator's embedder for retrieval and is
+                          the tool description a model sees.
+                        minLength: 1
+                        type: string
+                      input:
+                        description: |-
+                          input describes, in plain language, what a caller passes (a goal, an
+                          argv/stdin contract, ...).
+                        type: string
+                      maxIterations:
+                        description: maxIterations bounds the agent's own loop.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      modelConfigRef:
+                        description: |-
+                          modelConfigRef names the ModelConfig. Omitted means the runtime's
+                          default model; the builtin runtime requires one.
                         properties:
                           name:
-                            description: name of the environment variable.
+                            minLength: 1
                             type: string
-                          value:
-                            description: value of the environment variable.
+                          namespace:
+                            description: namespace of the target; empty means the
+                              referrer's own.
                             type: string
                         required:
                         - name
-                        - value
                         type: object
-                      type: array
-                    image:
-                      description: image the init container runs.
-                      type: string
-                    name:
-                      description: name of the init container.
-                      type: string
-                    secretEnv:
-                      description: |-
-                        secretEnv are environment variables sourced from Secret keys (same
-                        namespace), resolved via secretKeyRef at Job-build time — same
-                        discipline as AgentSpec.SecretEnv.
-                      items:
+                      orchestratorPrompt:
                         description: |-
-                          SecretEnvVar names a Job container environment variable whose value comes
-                          from a Secret key in the SAME namespace as the Tool/ToolRun, resolved via
-                          corev1.EnvVarSource.SecretKeyRef at Job-build time. Only the reference
-                          (secret name + key) lives in the Tool spec — never the secret value
-                          itself, same discipline as ToolRunCallback.SecretRef for the callback
-                          HMAC secret. Needed because ordinary tool containers (e.g. recipe-scraper's
-                          OPENAI_API_KEY, recipe-publisher's GITHUB_TOKEN) require real secrets that
-                          `env` (non-secret, catalog metadata) cannot carry.
+                          orchestratorPrompt is guidance for the PARENT planner on when and how
+                          to use this (what to pass, how to read replies). It never reaches the
+                          thing's own loop. Trusted, catalog-authored.
+                        type: string
+                      output:
+                        description: output describes, in plain language, what the
+                          caller gets back.
+                        type: string
+                      outputSchema:
+                        description: outputSchema is a JSON Schema the final reply's
+                          result must satisfy.
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                      skills:
+                        description: |-
+                          skills are the Skills the agent gets: their markdown, files, and the
+                          tools and sub-agents they bind.
+                        items:
+                          description: SkillBinding grants a Skill.
+                          properties:
+                            skillRef:
+                              description: |-
+                                ObjectReference names an object, by default in the referrer's namespace.
+                                A reference into another namespace needs the target's
+                                spec.allowedNamespaces to admit the referrer's namespace; the controller
+                                reports a refusal as a condition (ResolvedRefs=False, RefNotPermitted).
+                              properties:
+                                name:
+                                  minLength: 1
+                                  type: string
+                                namespace:
+                                  description: namespace of the target; empty means
+                                    the referrer's own.
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                          required:
+                          - skillRef
+                          type: object
+                        maxItems: 64
+                        type: array
+                      subAgents:
+                        description: subAgents are the Agents this one may delegate
+                          to.
+                        items:
+                          description: |-
+                            SubAgentBinding lets an agent delegate to another Agent (in the same
+                            namespace), which runs as its own AgentRun from its own serving revision.
+                          properties:
+                            agentRef:
+                              description: LocalObjectReference names an object in
+                                the referrer's namespace.
+                              properties:
+                                name:
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            description:
+                              description: |-
+                                description overrides the sub-agent's own catalog description for this
+                                parent: when to delegate to it.
+                              type: string
+                          required:
+                          - agentRef
+                          type: object
+                        maxItems: 64
+                        type: array
+                      systemPrompt:
+                        description: |-
+                          systemPrompt is the agent's own system prompt (appended to the
+                          runtime's, if it has one).
+                        type: string
+                      systemPromptFrom:
+                        description: |-
+                          systemPromptFrom reads the system prompt from a ConfigMap key. The
+                          text is copied into each AgentRevision, so a ConfigMap edit recompiles
+                          the Agent.
                         properties:
-                          name:
-                            description: name of the environment variable to set in
-                              the tool's Job container.
-                            type: string
-                          secretRef:
-                            description: secretRef selects the Secret key providing
-                              the value.
+                          configMapKeyRef:
+                            description: |-
+                              configMapKeyRef is a ConfigMap key in the template's namespace (for an
+                              inline template, the Agent's).
                             properties:
                               key:
-                                description: key within the Secret's data.
+                                minLength: 1
                                 type: string
                               name:
-                                description: name of the Secret.
+                                minLength: 1
                                 type: string
                             required:
                             - key
                             - name
                             type: object
                         required:
-                        - name
-                        - secretRef
+                        - configMapKeyRef
                         type: object
-                      type: array
-                  required:
-                  - image
-                  - name
-                  type: object
-                type: array
-              input:
-                description: input describes the goal contract this agent expects,
-                  in plain language.
-                type: string
-              maxIterations:
-                description: maxIterations bounds the agent's internal loop as a cost/runaway
-                  guard.
-                format: int32
-                minimum: 1
-                type: integer
-              model:
-                description: |-
-                  model is the LLM model id the agent loop should use (advisory; the
-                  agent image decides how to interpret it).
-                type: string
-              observability:
-                description: observability tunes this agent's traces (docs/adr/0050).
-                  Optional.
-                properties:
-                  capture:
-                    default: metadata
-                    description: |-
-                      capture opts this agent's runs in to recording prompt and output text
-                      on their traces ("content"), up to the deployment's ceiling. Default
-                      "metadata": structure, timing, model and token counts, no text. A run
-                      that acts with a caller's credentials (delegated/hybrid) or can reach a
-                      knowledge base or MCP tool is always metadata, whatever this says.
-                    enum:
-                    - metadata
-                    - content
-                    type: string
-                type: object
-              orchestratorPrompt:
-                description: |-
-                  orchestratorPrompt is guidance injected into the PARENT orchestrator's
-                  planner when this agent is a retrieval candidate — how and when to
-                  delegate to it, what to pass as the goal, how to interpret its replies.
-                  It shapes the orchestrator's behavior, NOT the sub-agent's own loop
-                  (that's agentPrompt below). Trusted, catalog-authored (same trust model
-                  as a Skill's markdown). Optional: absent -> the orchestrator relies on
-                  description/input/output alone.
-                type: string
-              output:
-                description: output describes the final response shape the agent reports.
-                type: string
-              resources:
-                description: resources are the Job container's compute resource requirements.
-                properties:
-                  limits:
-                    additionalProperties:
-                      type: string
+                      tools:
+                        description: tools are the Tools and MCP server tools the
+                          agent may call.
+                        items:
+                          description: "ToolBinding grants a Tool, or some or all
+                            of an MCPServer's tools.\n\n\ttools:\n\t  - toolRef: {
+                            kind: Tool, name: web-fetch }\n\t  - toolRef: { kind:
+                            MCPServer, name: signoz }\n\t    tools: [query_logs, query_traces]
+                            \  # subset; omitted = every tool the server exposes\n\t
+                            \   requireApproval: [query_traces]     # per MCP tool\n\nA
+                            binding can only tighten approval, never loosen it: the
+                            effective\napproval of each tool is the stricter of the
+                            target's own policy, the\nbinding's `approval`, and (for
+                            a tool named in requireApproval) \"always\"."
+                          properties:
+                            approval:
+                              description: approval applies to every tool this binding
+                                grants.
+                              enum:
+                              - never
+                              - always
+                              - auto
+                              type: string
+                            requireApproval:
+                              description: |-
+                                requireApproval, for an MCPServer, names tools whose every call needs
+                                a human's approval.
+                              items:
+                                maxLength: 128
+                                type: string
+                              maxItems: 128
+                              type: array
+                              x-kubernetes-list-type: set
+                            toolRef:
+                              description: ToolRef is a typed reference to a Tool
+                                or an MCPServer.
+                              properties:
+                                kind:
+                                  description: ToolKind is the kind a tool binding
+                                    points at.
+                                  enum:
+                                  - Tool
+                                  - MCPServer
+                                  type: string
+                                name:
+                                  minLength: 1
+                                  type: string
+                                namespace:
+                                  description: |-
+                                    namespace of the target; empty means the referrer's. Needs the
+                                    target's allowedNamespaces to admit the referrer.
+                                  type: string
+                              required:
+                              - kind
+                              - name
+                              type: object
+                            tools:
+                              description: |-
+                                tools, for an MCPServer, is the subset of its tools (names as the
+                                server reports them) to bind. Omitted means every tool the server
+                                exposes to this caller. A name the server does not expose is reported
+                                on the Agent (ResolvedRefs=False, ToolNotExposed).
+                              items:
+                                maxLength: 128
+                                type: string
+                              maxItems: 128
+                              type: array
+                              x-kubernetes-list-type: set
+                          required:
+                          - toolRef
+                          type: object
+                          x-kubernetes-validations:
+                          - message: tools and requireApproval are only for an MCPServer
+                              binding; set approval for a Tool
+                            rule: self.toolRef.kind == 'MCPServer' || (!has(self.tools)
+                              && !has(self.requireApproval))
+                          - message: every requireApproval entry must also be listed
+                              in tools
+                            rule: '!has(self.tools) || !has(self.requireApproval)
+                              || self.requireApproval.all(t, t in self.tools)'
+                        maxItems: 128
+                        type: array
+                    required:
+                    - description
                     type: object
-                  requests:
-                    additionalProperties:
-                      type: string
+                    x-kubernetes-validations:
+                    - message: set at most one of systemPrompt or systemPromptFrom
+                      rule: '!(has(self.systemPrompt) && has(self.systemPromptFrom))'
+                  ref:
+                    description: LocalObjectReference names an object in the referrer's
+                      namespace.
+                    properties:
+                      name:
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
                     type: object
                 type: object
-              secretEnv:
-                description: |-
-                  secretEnv are environment variables sourced from Secret keys (same
-                  namespace), resolved via secretKeyRef at Job-build time — same
-                  discipline as ToolSpec.SecretEnv (never a literal secret in the CR).
-                items:
-                  description: |-
-                    SecretEnvVar names a Job container environment variable whose value comes
-                    from a Secret key in the SAME namespace as the Tool/ToolRun, resolved via
-                    corev1.EnvVarSource.SecretKeyRef at Job-build time. Only the reference
-                    (secret name + key) lives in the Tool spec — never the secret value
-                    itself, same discipline as ToolRunCallback.SecretRef for the callback
-                    HMAC secret. Needed because ordinary tool containers (e.g. recipe-scraper's
-                    OPENAI_API_KEY, recipe-publisher's GITHUB_TOKEN) require real secrets that
-                    `env` (non-secret, catalog metadata) cannot carry.
-                  properties:
-                    name:
-                      description: name of the environment variable to set in the
-                        tool's Job container.
-                      type: string
-                    secretRef:
-                      description: secretRef selects the Secret key providing the
-                        value.
-                      properties:
-                        key:
-                          description: key within the Secret's data.
-                          type: string
-                        name:
-                          description: name of the Secret.
-                          type: string
-                      required:
-                      - key
-                      - name
-                      type: object
-                  required:
-                  - name
-                  - secretRef
-                  type: object
-                type: array
-              serviceAccountName:
-                description: serviceAccountName the Job pod runs as. Must already
-                  exist in-cluster.
-                type: string
-              skillRefs:
-                description: |-
-                  skillRefs are the names of Skill CRs this agent may load into its own
-                  loop (same trust model as the parent orchestrator's skill layer).
-                items:
-                  type: string
-                type: array
-              skills:
-                description: |-
-                  skills are file-based skill bundles (e.g. a Claude Code skill: a
-                  SKILL.md plus any files it references) mounted read-only into the run
-                  container, each from its own ConfigMap, at
-                  /etc/aktis/skills/<name>/ (docs/adr/0051); each skill's name and path
-                  reach the agent in its run's `config` (docs/adr/0065 §3). The agent image decides
-                  what to do with them (claude-code-swe-agent copies them into
-                  ~/.claude/skills at startup).
-
-                  Not to be confused with skillRefs: those name platform Skill CRs --
-                  planner prompt material plus toolRefs/agentRefs, resolved by the
-                  orchestrator. These are opaque files handed to the agent's own engine.
-                items:
-                  description: |-
-                    AgentSkill is one file-based skill bundle mounted into an agent's run pod
-                    from a ConfigMap in the Agent's namespace (see AgentSpec.Skills).
-                  properties:
-                    configMapName:
-                      description: |-
-                        configMapName is the ConfigMap (same namespace as the run) holding the
-                        skill's files.
-                      minLength: 1
-                      type: string
-                    files:
-                      description: |-
-                        files maps ConfigMap keys to paths within the skill's directory.
-                        ConfigMap keys can't contain "/", so a skill with nested files (e.g.
-                        references/api.md) lists them here; same semantics as a configMap
-                        volume's items. When empty, every key is projected flat under its own
-                        name -- enough for a skill that is a lone SKILL.md.
-                      items:
-                        description: |-
-                          SkillFile maps one ConfigMap key to a relative path inside a skill's
-                          mounted directory -- a narrow mirror of corev1.KeyToPath.
-                        properties:
-                          key:
-                            description: key in the ConfigMap's data or binaryData.
-                            minLength: 1
-                            type: string
-                          path:
-                            description: |-
-                              path, relative to the skill's directory, the key is projected at. May
-                              not be absolute or contain "..".
-                            minLength: 1
-                            pattern: ^[^/]
-                            type: string
-                        required:
-                        - key
-                        - path
-                        type: object
-                      type: array
-                    name:
-                      description: |-
-                        name is the skill's directory name under /etc/aktis/skills, and so
-                        (for Claude Code) its `/<name>` slash command.
-                      maxLength: 63
-                      minLength: 1
-                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                      type: string
-                  required:
-                  - configMapName
-                  - name
-                  type: object
-                maxItems: 64
-                type: array
-                x-kubernetes-list-map-keys:
-                - name
-                x-kubernetes-list-type: map
-              tier:
-                description: tier is an operator-defined cost/trust classification.
-                type: string
-              toolRefs:
-                description: |-
-                  toolRefs are the names of Tool CRs this agent's OWN internal loop may
-                  call at run time — mirrors Skill.spec.toolRefs, but scopes the
-                  sub-agent's callable set instead of the parent orchestrator's planner.
-                  Dispatched via the tool_call/tool_result protocol pair
-                  (@aktis/agent-runtime's AgentSession.callTool()), re-validated
-                  against this list by the orchestrator at call time — like skillRefs,
-                  this CRD-level check is a static-config sanity check, not the
-                  authorization boundary itself (docs/adr/0028).
-                items:
-                  type: string
-                type: array
+                x-kubernetes-validations:
+                - message: exactly one of inline or ref must be set
+                  rule: has(self.inline) != has(self.ref)
             required:
-            - allowedRoles
-            - description
-            - image
-            - input
-            - output
-            - serviceAccountName
+            - access
+            - runtimeRef
+            - template
             type: object
-            x-kubernetes-validations:
-            - message: defaultIdentity must be one of allowedIdentities
-              rule: '!has(self.defaultIdentity) || !has(self.allowedIdentities) ||
-                self.defaultIdentity in self.allowedIdentities'
           status:
-            description: status defines the observed state of Agent
+            description: AgentStatus is the observed state of an Agent.
             properties:
               conditions:
                 description: |-
-                  conditions represent the current state of the Agent resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                  conditions:
+                    - Accepted: the spec is understood.
+                    - ResolvedRefs: every reference resolved, is permitted, and is not
+                      reporting Ready=False.
+                    - Compatible: the runtime type can honour every binding.
+                    - Ready: the current generation is compiled and serving.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -541,8 +538,31 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              latestRevision:
+                description: latestRevision is the newest AgentRevision compiled from
+                  this Agent.
+                type: string
+              observedGeneration:
+                description: observedGeneration is the Agent generation the conditions
+                  describe.
+                format: int64
+                type: integer
+              servingRevision:
+                description: |-
+                  servingRevision is the AgentRevision new runs use: the newest Ready
+                  one. A failed edit leaves it on the last good revision; a running
+                  AgentRun stays on the revision it started with.
+                type: string
+              warnings:
+                description: |-
+                  warnings are problems that do not block a revision (e.g. an MCP
+                  server that has not reported its tools yet).
+                items:
+                  type: string
+                type: array
             type: object
         required:
+        - metadata
         - spec
         type: object
     served: true
