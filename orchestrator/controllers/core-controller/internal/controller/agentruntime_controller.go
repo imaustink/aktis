@@ -72,7 +72,7 @@ func (r *AgentRuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			return ctrl.Result{}, err
 		}
 		if missing != "" {
-			cond = metav1.Condition{Type: aktisv1alpha2.ConditionReady, Status: metav1.ConditionFalse, Reason: "IdentityProviderMissing", Message: fmt.Sprintf("IdentityProvider %q not found", missing)}
+			cond = metav1.Condition{Type: aktisv1alpha2.ConditionReady, Status: metav1.ConditionFalse, Reason: reasonIdentityProviderMissing, Message: fmt.Sprintf("IdentityProvider %q not found", missing)}
 		}
 	}
 	if cond.Status == metav1.ConditionTrue {
@@ -134,7 +134,7 @@ func (r *ModelConfigReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			return ctrl.Result{}, err
 		}
 		if missing != "" {
-			cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, "IdentityProviderMissing", fmt.Sprintf("IdentityProvider %q not found", missing)
+			cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, reasonIdentityProviderMissing, fmt.Sprintf("IdentityProvider %q not found", missing)
 		}
 	}
 	cond.ObservedGeneration = mc.Generation
@@ -183,7 +183,7 @@ func (r *MCPServerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			return ctrl.Result{}, err
 		}
 		if missing != "" {
-			cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, "IdentityProviderMissing", fmt.Sprintf("IdentityProvider %q not found", missing)
+			cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, reasonIdentityProviderMissing, fmt.Sprintf("IdentityProvider %q not found", missing)
 		} else if id.DefaultIdentity == aktisv1alpha2.ToolIdentityModeAgent {
 			if c, bad := checkAgentIdentity(ctx, r.Client, s.Namespace, id.IdentityProviders); bad {
 				cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, c.Reason, c.Message
@@ -211,3 +211,7 @@ func (r *MCPServerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named("mcpserver").
 		Complete(r)
 }
+
+// reasonIdentityProviderMissing marks an object naming an IdentityProvider
+// that doesn't exist.
+const reasonIdentityProviderMissing = "IdentityProviderMissing"

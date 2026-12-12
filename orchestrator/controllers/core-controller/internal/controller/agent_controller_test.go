@@ -213,8 +213,9 @@ var _ = Describe("Agent Controller", func() {
 		}
 		toolNames := func(a *aktisv1alpha2.Agent) []string {
 			GinkgoHelper()
-			var names []string
-			for _, t := range getRevision(a.Status.LatestRevision).Spec.Tools {
+			tools := getRevision(a.Status.LatestRevision).Spec.Tools
+			names := make([]string, 0, len(tools))
+			for _, t := range tools {
 				names = append(names, t.Name)
 			}
 			return names
@@ -459,8 +460,9 @@ var _ = Describe("Agent Controller", func() {
 		for _, r := range revisionsOf(a) {
 			reconcileRevision(r.Name)
 		}
-		names := []string{}
-		for _, r := range revisionsOf(a) {
+		kept := revisionsOf(a)
+		names := make([]string, 0, len(kept))
+		for _, r := range kept {
 			names = append(names, r.Name)
 		}
 		Expect(names).To(ConsistOf(first, a.Status.LatestRevision), "v2 collected; v1 kept for its live run")

@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"sort"
@@ -172,7 +173,7 @@ func (cp *compiler) sourceDigest() string {
 	sort.Strings(keys)
 	h := sha256.New()
 	for _, k := range keys {
-		fmt.Fprintf(h, "%s\x00%s\x00", k, cp.sources[k])
+		_, _ = fmt.Fprintf(h, "%s\x00%s\x00", k, cp.sources[k]) // a hash never fails to write
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
@@ -688,9 +689,7 @@ func (cp *compiler) skill(ctx context.Context, sb aktisv1alpha2.SkillBinding) er
 				cp.report.refs("SkillContentNotFound", "Skill %s/%s: ConfigMap %q has no data keys", ns, sk.Name, src.Name)
 				return nil
 			}
-			for k, v := range cm.Data {
-				files[k] = v
-			}
+			maps.Copy(files, cm.Data)
 		}
 		for _, f := range src.Files {
 			v, ok := cm.Data[f.Key]
@@ -712,7 +711,7 @@ func (cp *compiler) skill(ctx context.Context, sb aktisv1alpha2.SkillBinding) er
 		sort.Strings(paths)
 		h := sha256.New()
 		for j, p := range paths {
-			fmt.Fprintf(h, "%s\x00%s\x00", p, files[p])
+			_, _ = fmt.Fprintf(h, "%s\x00%s\x00", p, files[p]) // a hash never fails to write
 			cp.files[skillFileKey(idx, j)] = files[p]
 		}
 		rs.Digest = "sha256:" + hex.EncodeToString(h.Sum(nil))

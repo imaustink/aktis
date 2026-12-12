@@ -365,7 +365,7 @@ const (
 func refKey(kind, ns, name string) string { return kind + "/" + ns + "/" + name }
 
 func bindingKeys(bs []aktisv1alpha2.ToolBinding, ns string) []string {
-	var keys []string
+	keys := make([]string, 0, len(bs))
 	for _, b := range bs {
 		keys = append(keys, refKey(string(b.ToolRef.Kind), refNamespace(b.ToolRef.Namespace, ns), b.ToolRef.Name))
 	}

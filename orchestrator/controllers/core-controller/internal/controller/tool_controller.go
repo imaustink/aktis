@@ -150,7 +150,7 @@ func checkAgentIdentity(ctx context.Context, c client.Client, namespace string, 
 		var idp aktisv1alpha2.IdentityProvider
 		if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &idp); err != nil {
 			if apierrors.IsNotFound(err) {
-				cond.Reason = "IdentityProviderMissing"
+				cond.Reason = reasonIdentityProviderMissing
 				cond.Message = fmt.Sprintf("defaultIdentity is agent, and IdentityProvider %q does not exist", name)
 				return cond, true
 			}

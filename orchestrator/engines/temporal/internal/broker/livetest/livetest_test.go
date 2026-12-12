@@ -114,21 +114,21 @@ func TestSamplesBindWithOverrides(t *testing.T) {
 	require.NotEmpty(t, e.roots, "the test runs inside a checkout")
 
 	b := Bind(t, "slack", slack.Factory,
-		e.Sample(t, "core_v1alpha1_corpus_slack.yaml", map[string]any{"spec.scope.channel": "CTEST123"}),
-		e.Sample(t, "core_v1alpha1_connection_slack.yaml", map[string]any{"spec.site.baseURL": "https://acme.slack.com"}),
+		e.Sample(t, "core_v1alpha2_corpus_slack.yaml", map[string]any{"spec.scope.channel": "CTEST123"}),
+		e.Sample(t, "core_v1alpha2_connection_slack.yaml", map[string]any{"spec.site.baseURL": "https://acme.slack.com"}),
 		"xoxb-test")
 	assert.Equal(t, driver.Scope{Channel: "CTEST123"}, b.Scope)
 	assert.Equal(t, "xoxb-test", b.ServiceToken)
 	assert.Equal(t, "slack", b.Driver.Provider())
 
 	g := Bind(t, "gdrive", gdrive.Factory,
-		e.Sample(t, "core_v1alpha1_corpus_gdrive.yaml", map[string]any{"spec.scope.folderID": "folder_123"}),
-		e.Sample(t, "core_v1alpha1_connection_gdrive.yaml", nil),
+		e.Sample(t, "core_v1alpha2_corpus_gdrive.yaml", map[string]any{"spec.scope.folderID": "folder_123"}),
+		e.Sample(t, "core_v1alpha2_connection_gdrive.yaml", nil),
 		"ya29.token")
 	assert.Equal(t, driver.Scope{FolderID: "folder_123"}, g.Scope)
 
 	// Overrides merge: the sample's other site fields survive.
-	conn := e.Sample(t, "core_v1alpha1_connection_slack.yaml", map[string]any{"spec.site.cloudId": "x"})
+	conn := e.Sample(t, "core_v1alpha2_connection_slack.yaml", map[string]any{"spec.site.cloudId": "x"})
 	site := conn.Object["spec"].(map[string]any)["site"].(map[string]any)
 	assert.Equal(t, "https://bitovi.slack.com", site["baseURL"])
 	assert.Equal(t, "x", site["cloudId"])

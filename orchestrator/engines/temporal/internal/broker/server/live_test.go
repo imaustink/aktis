@@ -39,8 +39,8 @@ func TestLiveReadSurface(t *testing.T) {
 	const orchestratorToken, syncToken = "orchestrator-secret", "sync-secret"
 
 	binding := livetest.Bind(t, "slack", slack.Factory,
-		env.Sample(t, "core_v1alpha1_corpus_slack.yaml", map[string]any{"spec.scope.channel": channel}),
-		env.Sample(t, "core_v1alpha1_connection_slack.yaml", map[string]any{"spec.site.baseURL": env.Get("SLACK_WORKSPACE_URL")}),
+		env.Sample(t, "core_v1alpha2_corpus_slack.yaml", map[string]any{"spec.scope.channel": channel}),
+		env.Sample(t, "core_v1alpha2_connection_slack.yaml", map[string]any{"spec.site.baseURL": env.Get("SLACK_WORKSPACE_URL")}),
 		env.Get("SLACK_BOT_TOKEN"))
 	registry, err := corpus.NewStatic(binding)
 	if err != nil {
