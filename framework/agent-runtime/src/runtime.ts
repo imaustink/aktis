@@ -307,7 +307,7 @@ export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}
   const pendingToolCalls = new Map<string, { resolve: (result: unknown) => void; reject: (err: Error) => void }>();
 
   // Contract v2 start-up: the handler runs once both the run's `config` and
-  // its goal (the first `prompt`) have arrived. A cancel first ends the run.
+  // its goal (the first `prompt` after the config) have arrived. A cancel first ends the run.
   let runConfig: AgentRunConfig | undefined;
   let goal: string | undefined;
   let markStarted!: () => void;
@@ -332,10 +332,16 @@ export async function runAgent(handler: AgentHandler, opts: RunAgentOptions = {}
         checkStarted();
         break;
       case "prompt":
-        // The first prompt is the run's goal.
+        // The first prompt after the config is the run's goal. A prompt queued
+        // before it (a follow-up turn forwarded while the pod was starting)
+        // is not the goal; it is dropped, as it was when the goal came by env.
         if (goal === undefined) {
-          goal = msg.message;
-          checkStarted();
+          if (runConfig) {
+            goal = msg.message;
+            checkStarted();
+          } else {
+            console.error("[agent-runtime] dropping a prompt that arrived before the run's config: it is not the goal");
+          }
           break;
         }
         // The only prompt an active agent expects is the answer to a pending

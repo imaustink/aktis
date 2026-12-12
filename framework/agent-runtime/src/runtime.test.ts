@@ -77,13 +77,35 @@ describe("runAgent start-up (contract v2)", () => {
     );
     await new Promise((r) => setTimeout(r, 0));
     expect(calls).toBe(0);
-    ch.send({ type: "prompt", message: "first" });
+    ch.send({ type: "config", config: { version: 2 } });
     await new Promise((r) => setTimeout(r, 0));
     expect(calls).toBe(0);
-    ch.send({ type: "config", config: { version: 2 } });
+    ch.send({ type: "prompt", message: "first" });
     await done;
     expect(calls).toBe(1);
     expect(ch.up.at(-1)).toMatchObject({ type: "reply", final: true, message: "goal: first" });
+  });
+
+  it("does not take a prompt that arrives before the config as the goal", async () => {
+    // A follow-up turn forwarded while the pod was starting is queued ahead
+    // of the config; the goal is the prompt the workflow sends after it.
+    const ch = new FakeChannel({ start: false });
+    let calls = 0;
+    const done = runAgent(
+      async (s) => {
+        calls++;
+        return `goal: ${s.goal}`;
+      },
+      { channel: ch, config },
+    );
+    ch.send({ type: "prompt", message: "a follow-up" });
+    ch.send({ type: "config", config: { version: 2 } });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toBe(0);
+    ch.send({ type: "prompt", message: "the goal" });
+    await done;
+    expect(calls).toBe(1);
+    expect(ch.up.at(-1)).toMatchObject({ type: "reply", final: true, message: "goal: the goal" });
   });
 
   it("exposes every config field on the session", async () => {
