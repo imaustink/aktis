@@ -1,4 +1,13 @@
 {{/*
+apiVersion of every catalog CR. Fixed: the chart's templates are written for
+exactly this version (docs/adr/0065), so it is not a value. A stale
+crdApiVersion left in a deployment's values file is ignored.
+*/}}
+{{- define "communityComponents.apiVersion" -}}
+core.aktis.ai/v1alpha2
+{{- end }}
+
+{{/*
 Common labels for every catalog CR.
 */}}
 {{- define "tools.labels" -}}
@@ -41,8 +50,8 @@ Claude Code skills vendored under skills/claude-code/<name>/ (docs/adr/0051).
 "claudeCodeSkills.files" takes (dict "Files" $.Files "name" <skill>) and
 returns a JSON array of {key, path, content}, one per file in the skill's
 directory, nested ones included. ConfigMap keys can't contain "/", so the key
-encodes the relative path with "__" in its place; the Agent's spec.skills
-files list maps each key back. Fails the render on an invalid or unknown
+encodes the relative path with "__" in its place; the Skill's
+source.configMap.files list maps each key back. Fails the render on an invalid or unknown
 skill name, so a typo can't ship an agent silently missing a skill.
 */}}
 {{- define "claudeCodeSkills.files" -}}
@@ -64,4 +73,18 @@ skill name, so a typo can't ship an agent silently missing a skill.
 
 {{- define "claudeCodeSkills.configMapName" -}}
 claude-code-skill-{{ . }}
+{{- end }}
+
+{{/*
+The `description:` from a vendored Claude Code skill's SKILL.md frontmatter,
+unquoted. Takes (dict "Files" $.Files "name" <skill>). A Skill's catalog
+description is required, and SKILL.md already says when to use the skill.
+*/}}
+{{- define "claudeCodeSkills.description" -}}
+{{- $md := .Files.Get (printf "skills/claude-code/%s/SKILL.md" .name) -}}
+{{- $line := regexFind "(?m)^description:.*$" $md | trimPrefix "description:" | trim -}}
+{{- if and (hasPrefix "\"" $line) (hasSuffix "\"" $line) -}}
+{{- $line = $line | trimPrefix "\"" | trimSuffix "\"" | replace "\\\"" "\"" -}}
+{{- end -}}
+{{- $line | default (printf "Claude Code skill %s." .name) -}}
 {{- end }}

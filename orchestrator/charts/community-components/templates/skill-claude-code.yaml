@@ -1,0 +1,52 @@
+{{- /*
+  One Skill per Claude Code skill claude-code-swe-agent binds (docs/adr/0051,
+  0065): the vendored ones in claudeCodeSweAgent.skills, whose files come from
+  claude-code-skills-configmaps.yaml, and claudeCodeSweAgent.extraSkills,
+  whose ConfigMaps are managed outside this chart. The core-controller copies
+  each bundle into the AgentRevision's skills ConfigMap and mounts it at
+  /etc/aktis/skills/<Skill name>, which the agent copies into
+  ~/.claude/skills at startup, so the Skill's name is the slash command
+  ("/implement ...").
+*/ -}}
+{{- if .Values.claudeCodeSweAgent.enabled }}
+{{- range $name := .Values.claudeCodeSweAgent.skills }}
+---
+apiVersion: {{ include "communityComponents.apiVersion" $ }}
+kind: Skill
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "tools.labels" $ | nindent 4 }}
+spec:
+  description: {{ include "claudeCodeSkills.description" (dict "Files" $.Files "name" $name) | toJson }}
+  source:
+    configMap:
+      name: {{ include "claudeCodeSkills.configMapName" $name }}
+      files:
+        {{- range $file := include "claudeCodeSkills.files" (dict "Files" $.Files "name" $name) | fromJsonArray }}
+        - key: {{ $file.key | quote }}
+          path: {{ $file.path | quote }}
+        {{- end }}
+{{- end }}
+{{- range .Values.claudeCodeSweAgent.extraSkills }}
+{{- if not (and .name .configMapName) }}
+{{- fail (printf "claudeCodeSweAgent.extraSkills: every entry needs name and configMapName (got %v)" .) }}
+{{- end }}
+---
+apiVersion: {{ include "communityComponents.apiVersion" $ }}
+kind: Skill
+metadata:
+  name: {{ .name }}
+  labels:
+    {{- include "tools.labels" $ | nindent 4 }}
+spec:
+  description: {{ .description | default (printf "Claude Code skill %s." .name) | toJson }}
+  source:
+    configMap:
+      name: {{ .configMapName }}
+      {{- with .files }}
+      files:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- end }}

@@ -1,5 +1,5 @@
 {{- if .Values.skills.webSearch.enabled }}
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: Skill
 metadata:
   name: web-search-skill
@@ -19,10 +19,10 @@ spec:
     full content of specific pages), citing the sources used.
   # No allowedRoles here (ADR 0011): a Skill carries no RBAC of its own.
   # Who can retrieve this skill is derived as the intersection of its
-  # toolRefs' Tool.spec.allowedRoles (here: web-search ∩ web-fetch).
-  toolRefs:
-    - web-search
-    - web-fetch
+  # tools' Tool.spec.access.allowedRoles (here: web-search ∩ web-fetch).
+  tools:
+    - toolRef: { kind: Tool, name: web-search }
+    - toolRef: { kind: Tool, name: web-fetch }
   markdown: |
     # Web Search
 

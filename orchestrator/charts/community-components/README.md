@@ -1,7 +1,7 @@
 # community-components
 
-The community catalog of `Tool`, `Skill`, and `Agent` custom resources
-(ADR 0010/0011) that the aktis chart's core-controller operator
+The community catalog of `Tool`, `Skill`, `AgentRuntime`, `ModelConfig` and
+`Agent` custom resources (`core.aktis.ai/v1alpha2`, ADR 0010/0011/0065) that the aktis chart's core-controller operator
 reconciles and the orchestrator RAG-selects. Installed as its own release,
 independent of the [aktis](../aktis/) chart, so the
 catalog can grow, version, and be upgraded/uninstalled on its own schedule.
@@ -9,10 +9,28 @@ catalog can grow, version, and be upgraded/uninstalled on its own schedule.
 ## Prerequisite
 
 The `aktis` chart must already be installed in the cluster --
-this chart's CRs (`Tool`/`Skill`/`Agent`) require the
-`Tool`/`Skill`/`Agent`/`ToolRun`/`AgentRun`/`LocalTool` CRDs that chart's
+this chart's CRs require the `core.aktis.ai/v1alpha2` CRDs that chart's
 `core-controller` subchart installs. Installing this chart first will fail
-(the API group `core.aktis.ai/v1alpha1` won't exist yet).
+(the API version won't exist yet).
+
+## Shape
+
+Each pod agent is two or three objects, all with the agent's name
+([docs/crds.md](../../../docs/crds.md)):
+
+- an **AgentRuntime** (how it runs): `type` (`claudeCode`, `opencode`, or
+  `byo` for the stub agents) and the pod `workload` (image, ServiceAccount,
+  resources, env, secretEnv, initContainers). The images are still the
+  agent-specific ones until the generic runtime images ship (ADR 0065 phase
+  3).
+- an **Agent** (what it does and who may call it): `runtimeRef`, `access`,
+  `identity`, and an inline template: catalog text, `orchestratorPrompt`,
+  `systemPrompt`, `modelConfigRef` and `skills`.
+- a **ModelConfig** where the agent names a model
+  (`claudeCodeSweAgent.model`).
+
+Claude Code skills are `Skill`s with `source.configMap`, named after the skill
+(the slash command), and Tools are `kind: job`.
 
 ## Install
 
@@ -22,7 +40,7 @@ helm install community-components orchestrator/charts/community-components -n co
 
 Upgrade the same way with `helm upgrade`. Because every resource here is a
 normal (non-hook) Helm-managed template, `helm uninstall community-components`
-cleanly removes all the `Tool`/`Skill`/`Agent` CRs it created.
+cleanly removes all the CRs it created.
 
 ### Installing the published chart
 
@@ -42,8 +60,8 @@ helm install community-components oci://ghcr.io/imaustink/charts/community-compo
 | `recipePublisher` | Tool | publishes/updates a recipe on Mealie | off |
 | `webSearch` | Tool | queries an in-cluster SearXNG instance for web results | off |
 | `skills.recipeRefining` | Skill | extract -> confirm -> publish -> refine, using the two tools above | off |
-| `skills.softwareEngineering` | Skill | superseded by `opencodeSweAgent` below; keep disabled when that's enabled | off |
-| `opencodeSweAgent` | Agent | privileged GitHub coding sub-agent (opencode CLI + Anthropic API) | off |
+| `opencodeSweAgent` | AgentRuntime + Agent | privileged GitHub coding sub-agent (opencode CLI + Anthropic API) | off |
+| `claudeCodeSweAgent` | AgentRuntime + Agent + ModelConfig + Skills | privileged GitHub coding sub-agent (Claude Code CLI) | off |
 
 See [values.yaml](values.yaml) for the full set of per-component knobs
 (image, ServiceAccount, secret references).
@@ -84,7 +102,7 @@ you actually have access to -- see the top-level
 
 ## Adding a new community component
 
-1. Add a new `Tool`/`Skill`/`Agent` template under `templates/`, gated by an
+1. Add a new `Tool`/`Skill`/`AgentRuntime`/`Agent` template under `templates/`, gated by an
    `enabled` flag in `values.yaml`, following the pattern in the existing
    templates. This chart is the only place these CRs are defined -- there is
    no separate plain-CR copy for manual `kubectl apply` to keep in sync;
@@ -92,3 +110,12 @@ you actually have access to -- see the top-level
    with every component enabled and dry-run applying that output.
 2. Document any new ServiceAccount/Secret prerequisites above.
 3. Bump `version` in `Chart.yaml`.
+
+## History
+
+- 0.4.0: rewritten for `core.aktis.ai/v1alpha2` (ADR 0065). Each Agent became
+  an AgentRuntime plus an Agent with an inline template; `agentPrompt` became
+  `systemPrompt`; `claudeCodeSweAgent.model` became a ModelConfig instead of
+  `CLAUDE_CODE_MODEL`; the Claude Code skills became Skills; the
+  `durable-agents.dev/bridged` annotation is gone (the runtime type decides);
+  `crdApiVersion` was removed.

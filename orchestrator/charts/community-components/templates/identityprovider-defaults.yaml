@@ -3,7 +3,7 @@
   IdentityProvider CRs are the source of truth agent-orchestrator's dynamic
   catalog resolves a Tool/Agent's `identityProviders: [<name>]` entries
   against (docs/adr/0027, and the CRD's own doc comment in
-  orchestrator/controllers/core-controller/api/v1alpha1/identityprovider_types.go). Before
+  orchestrator/controllers/core-controller/api/v1alpha2/identityprovider_types.go). Before
   this CRD existed, this same envVar/label/flow/crossEntryPoint data was a
   hardcoded TypeScript map in agent-orchestrator -- adding a provider meant an
   agent-orchestrator source change and image rebuild. Now it is cluster
@@ -31,7 +31,7 @@
   hardcode those exact env var names independent of this CRD, so they are
   not meant to be edited via values here.
 */}}
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: IdentityProvider
 metadata:
   name: github
@@ -41,7 +41,7 @@ spec:
   envVar: GITHUB_TOKEN
   label: GitHub
 ---
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: IdentityProvider
 metadata:
   name: claude
@@ -53,7 +53,7 @@ spec:
   flow: claude-cli-setup-token
   crossEntryPoint: true
 ---
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: IdentityProvider
 metadata:
   name: claude-remote
