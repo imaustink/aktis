@@ -96,7 +96,9 @@ and EgressPolicy carry a service account and credentials. A `secretKeyRef`
 in an EgressPolicy, ModelConfig or AgentRuntime resolves only in that
 object's own namespace, and a ModelConfig's or MCPServer's credential is used
 by the proxy or engine on the referrer's behalf, never mounted into the
-referrer's pod.
+referrer's pod. The exception is the providers the proxy can't inject yet
+(§5: Bedrock, Vertex, Claude OAuth), whose credential the pod gets from its
+own AgentRuntime's same-namespace `secretEnv`.
 
 Unchanged in spirit, reworked for the new types: AgentRun (own phase and
 callback types), ToolRun, EventSource, EventTrigger, Connection, Corpus,
@@ -108,9 +110,10 @@ The controller compiles each Agent into an AgentRevision: the template
 resolved, refs resolved, tool manifest built from Tool schemas and MCP
 discovery. A revision is keyed by a hash of its resolved content: the
 compiled config itself, including the referenced objects' specs (Agent,
-AgentTemplate, AgentRuntime, ModelConfig, Tool, Skill, EgressPolicy), the
+AgentTemplate, AgentRuntime, ModelConfig, Tool, Skill, EgressPolicy,
+MCPServer, including its `url`, transport, auth and per-tool policy), the
 ConfigMap and OCI-digest content of skills and `systemPromptFrom`, and each
-MCPServer's `url` and `status.discoveredTools`. It is never keyed by
+MCPServer's `status.discoveredTools`. It is never keyed by
 generations, which don't move when ConfigMap content changes and restart at
 1 when an object is deleted and recreated, so a stale retained revision
 could otherwise match and serve again. OCI tags are resolved to a digest at
@@ -197,8 +200,13 @@ AgentRun references them (a finalizer holds them until then).
   revision, on the AgentRun's status. Every proxy replica reads AgentRuns
   through an informer (no shared cache; ADR 0064 removed Redis), so a new
   credential and its revocation reach all replicas within one watch event.
-  The workflow passes the credential to the pod in `HTTPS_PROXY` userinfo
-  (`http://<run-id>:<token>@aktis-egress-proxy...`). The proxy authenticates
+  The workflow delivers the credential in a per-run Secret mounted only into
+  the run's pod, never in the Pod spec (where anyone with `get pods` could
+  read it). The Secret is owned by the AgentRun, so it is garbage-collected
+  with the run, and the workflow deletes it when the run reaches a terminal
+  phase. The SDK reads it and sets `HTTPS_PROXY` userinfo
+  (`http://<run-id>:<token>@aktis-egress-proxy...`) for the runtime it
+  spawns. The proxy authenticates
   every CONNECT and plain request with `Proxy-Authorization` against that
   record and applies that run's allowlist and credentials. It never maps a
   connection to a run by source IP. A missing, unknown or revoked credential
@@ -220,8 +228,9 @@ AgentRun references them (a finalizer holds them until then).
   (the model endpoint or a skill source). Because the MCPServer's `url` is
   part of the revision hash (§2), a `url` change recompiles the revision.
 - For a destination with `auth`, the proxy terminates TLS and sets the real
-  header. The pod only ever sees placeholders: model keys, the Claude OAuth
-  token, `GH_TOKEN`, git-over-HTTPS credentials. Per-user credentials
+  header, so the pod sees only placeholders for every credential the proxy
+  injects: Anthropic and OpenAI-compatible model keys, `GH_TOKEN` and
+  git-over-HTTPS credentials. Per-user credentials
   (identity link, ADRs 0022/0030) are fetched from connection-broker for the
   run's actor. Rotation needs no restart.
 - The first release injects static header credentials only:
@@ -230,11 +239,12 @@ AgentRun references them (a finalizer holds them until then).
   signing (Bedrock SigV4), short-lived provider tokens (Vertex) and
   client-refreshed OAuth (the Claude Code subscription credential, whose
   client may try to refresh a placeholder) are not proxy-injected yet; those
-  providers keep using `secretEnv` until a later ADR adds signing and token
-  minting to the proxy.
-- This replaces `secretEnv` for model and GitHub credentials and the
-  credential-seeding initContainer. `secretEnv` remains for values a runtime
-  must hold in-process.
+  providers keep using the AgentRuntime's `secretEnv`, so their pods still
+  hold a real credential, until a later ADR adds signing and token minting
+  to the proxy.
+- This replaces `secretEnv` for header-injected model credentials and GitHub
+  credentials, and the credential-seeding initContainer. `secretEnv` remains
+  for the providers above and for values a runtime must hold in-process.
 - The CNI must enforce NetworkPolicy; the chart documents it.
 
 ## Consequences
