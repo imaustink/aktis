@@ -55,17 +55,20 @@ at admission.
 | ---- | ----- |
 | **AgentRuntime** | `type`: exactly one of `builtin` (the Temporal-hosted loop, no pod), `claudeCode`, `opencode`, `byo`. `workload`: image (by digest), command, args, serviceAccountName, resources, env, secretEnv, initContainers. `identityProviders`, default `egressPolicyRefs`. Has status (image resolved, conformance version, Ready). |
 | **ModelConfig** | provider, model, endpoint, credential (`secretKeyRef` or `identityProvider`), `allowedNamespaces`. The only place a model is named. |
-| **AgentTemplate** | the shared catalog block, `orchestratorPrompt`, `systemPrompt` or `systemPromptFrom`, `modelConfigRef`, `outputSchema`, `maxIterations`, `approvalDefault`, `approvalTimeoutSeconds`, `tools[]`, `skills[]`, `subAgents[]`. Portable across runtimes. |
+| **AgentTemplate** | `description` and `input` from the catalog block (not `output`, which `outputSchema` replaces, and not the access fields or `approval`: access is set only on the Agent, tool approval only by `approvalDefault` and the bindings, and admission rejects those fields on a template), `orchestratorPrompt`, `systemPrompt` or `systemPromptFrom`, `modelConfigRef`, `outputSchema`, `maxIterations`, `approvalDefault`, `approvalTimeoutSeconds`, `tools[]`, `skills[]`, `subAgents[]`. Portable across runtimes. |
 | **Agent** | `runtimeRef`, `template` (exactly one of `inline`, `ref`), access (allowedRoles, allowedPrincipals, tier), `defaultIdentity` and `allowedIdentities` (same modes and CEL rule as v1alpha1), `observability`, `egressPolicyRefs`. Nothing else. |
-| **Tool** | `kind`: `job`, `local` (absorbs LocalTool) or `agent` (replaces `spec.agentRef`: `agentRef` names a same-namespace Agent and each call dispatches an AgentRun). Shares the catalog block with AgentTemplate; `job` Tools share the workload block with AgentRuntime, plus `timeoutSeconds`, `identityProviders` and `defaultIdentity` as today. |
+| **Tool** | `kind`: `job`, `local` (absorbs LocalTool) or `agent` (replaces `spec.agentRef`: `agentRef` names a same-namespace Agent and each call dispatches an AgentRun). Has the full catalog block; `job` Tools share the workload block with AgentRuntime, plus `timeoutSeconds`, `identityProviders` and `defaultIdentity` as today. |
 | **MCPServer** | transport, url, auth, `allowedNamespaces`; `spec.tools[]` per-tool policy (remote name, allowedRoles, allowedPrincipals, tier, approval; unlisted tools inherit the server's); `status.discoveredTools`. MCPTool is removed. |
 | **Skill** | one concept: markdown inline or from a ConfigMap or OCI artifact, plus `toolRefs`. The ConfigMap `Agent.skills[]` variant is removed. |
 | **EgressPolicy** | `destinations[]{origin, auth{header, prefix, secretKeyRef \| identityProvider}}`. |
-| **AgentRevision** | written by the controller: the compiled, immutable config for one Agent generation. |
+| **AgentRevision** | written by the controller: the compiled, immutable config for one Agent and the resolved content of everything it references (§2). |
 
 The **catalog block** is description, input, output, allowedRoles,
 allowedPrincipals, tier and `approval` (`never | always | auto`, with the
-v1alpha1 meanings). Every v1alpha1 Agent and Tool field the engine reads has
+v1alpha1 meanings). Tool and MCPServer use all of it. An Agent's catalog
+entry is its template's `description`, `input` and `outputSchema` plus the
+Agent's own access fields, so there is one source for each setting and no
+precedence between template and Agent to define. Every v1alpha1 Agent and Tool field the engine reads has
 a home above, except these, which are removed on purpose: `Agent.spec.model`
 and `agentPrompt` (read by nothing; replaced by ModelConfig and
 `systemPrompt`), `skillRefs`/`toolRefs`/`skills[]` (replaced by the typed
@@ -103,10 +106,15 @@ KnowledgeBase, IdentityProvider.
 
 The controller compiles each Agent into an AgentRevision: the template
 resolved, refs resolved, tool manifest built from Tool schemas and MCP
-discovery. A revision is keyed by a hash of its resolved inputs (the Agent's
-generation plus the generations of every referenced AgentTemplate,
-AgentRuntime, ModelConfig, Tool, Skill and EgressPolicy, and each MCPServer's
-`status.discoveredTools`), and the controller watches those objects, so a
+discovery. A revision is keyed by a hash of its resolved content: the
+compiled config itself, including the referenced objects' specs (Agent,
+AgentTemplate, AgentRuntime, ModelConfig, Tool, Skill, EgressPolicy), the
+ConfigMap and OCI-digest content of skills and `systemPromptFrom`, and each
+MCPServer's `url` and `status.discoveredTools`. It is never keyed by
+generations, which don't move when ConfigMap content changes and restart at
+1 when an object is deleted and recreated, so a stale retained revision
+could otherwise match and serve again. OCI tags are resolved to a digest at
+compile time. The controller watches those objects and ConfigMaps, so a
 dependency change produces a new revision without touching the Agent. New
 runs use the latest Ready revision; a failed edit leaves the last good
 revision serving, and a running AgentRun stays on the revision it started
@@ -139,10 +147,12 @@ AgentRun references them (a finalizer holds them until then).
    records that version on the AgentRuntime's status, and the revision
    compiler sets `Compatible=False` (no new revision serves) when the runtime
    implements an older schema than the revision needs. If a pod's `ready`
-   still reports a version other than the one the revision was compiled for
-   (an image changed under a tag, or a `byo` image regressed), the workflow
+   reports a version older than the one the revision was compiled for (an
+   image changed under a tag, or a `byo` image regressed), the workflow
    fails the run at once with reason `RuntimeContractMismatch` instead of
-   sending `config` and waiting.
+   sending `config` and waiting. A newer version is accepted: schema
+   versions within v2 are backward compatible, so a runtime upgraded to a
+   newer contract keeps serving existing revisions without a recompile.
 3. **Tools over MCP:** `@aktis/agent-runtime` serves the tool manifest as a
    local MCP server backed by the existing `tool_call`/`tool_result` pair. Any
    runtime that speaks MCP (Claude Code, opencode) gets every Tool, local
@@ -183,20 +193,32 @@ AgentRun references them (a finalizer holds them until then).
   the callback and the **aktis egress proxy**, and runs with `HTTPS_PROXY`
   and the proxy's CA bundle (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`).
 - **Attribution.** At run start the workflow mints a random per-run proxy
-  credential, stores only its hash with the run's id, actor and revision,
-  and passes it to the pod in `HTTPS_PROXY` userinfo
+  credential and records only its hash, with the run's id, actor and
+  revision, on the AgentRun's status. Every proxy replica reads AgentRuns
+  through an informer (no shared cache; ADR 0064 removed Redis), so a new
+  credential and its revocation reach all replicas within one watch event.
+  The workflow passes the credential to the pod in `HTTPS_PROXY` userinfo
   (`http://<run-id>:<token>@aktis-egress-proxy...`). The proxy authenticates
   every CONNECT and plain request with `Proxy-Authorization` against that
   record and applies that run's allowlist and credentials. It never maps a
   connection to a run by source IP. A missing, unknown or revoked credential
   is denied (407) and logged. The credential is revoked when the run reaches
-  a terminal phase, and it expires at the run's deadline in any case.
+  a terminal phase (the proxy rejects it as soon as its informer sees that
+  phase), and it expires at the run's deadline in any case, which the proxy
+  checks itself so an informer lag cannot extend it.
 - The proxy allows the origins implied by the revision (model endpoint and
   skill sources) plus those in the Agent's and runtime's EgressPolicies, per
   run. MCP servers are never directly reachable from the pod: MCP tools go
   only through the shim and the workflow (§3.3), so the `tools:` subset,
-  per-tool RBAC and approval cannot be bypassed. An EgressPolicy destination
-  whose origin matches a bound MCPServer's url is rejected at admission.
+  per-tool RBAC and approval cannot be bypassed. This is enforced per
+  revision, where the bindings are known, not by EgressPolicy admission
+  (a policy can't see which Agents will bind which MCPServers, a runtime's
+  policy is shared by every Agent on it, and an MCPServer's `url` can change
+  later). The revision compiler removes every bound MCPServer's origin from
+  the run's allowlist, whichever EgressPolicy or implied origin named it,
+  and sets `Compatible=False` if that would also remove a required origin
+  (the model endpoint or a skill source). Because the MCPServer's `url` is
+  part of the revision hash (§2), a `url` change recompiles the revision.
 - For a destination with `auth`, the proxy terminates TLS and sets the real
   header. The pod only ever sees placeholders: model keys, the Claude OAuth
   token, `GH_TOKEN`, git-over-HTTPS credentials. Per-user credentials
