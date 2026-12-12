@@ -926,6 +926,28 @@ func TestBridgedAgentRefusesAnOldRuntime(t *testing.T) {
 	require.Len(t, le.agentRunStops, 1, "the run is stopped")
 }
 
+// A config the contract refuses fails the run with config_error and stops
+// its AgentRun: the agent would otherwise wait for a config that never comes,
+// until the Job deadline.
+func TestBridgedAgentConfigErrorStopsTheRun(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	agent.FileSkills = []string{""} // a skill with no name violates the contract
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "fix the flaky test", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Contains(t, result.Reply, "config_error")
+	require.Empty(t, le.agentOutbox, "neither the config nor the goal went down")
+	require.Len(t, le.agentRunStops, 1, "the run is stopped")
+}
+
 // A run started before docs/adr/0065 replays without the config: its goal
 // was in the pod's env, and nothing followed ready.
 func TestBridgedAgentStartedBeforeContractV2SendsNoConfig(t *testing.T) {
