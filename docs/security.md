@@ -386,6 +386,20 @@ trade and the highest-trust surface in the repo. Threats and mitigations:
 - **Disabled by default.** The Helm feature (`localTool.enabled`) is off unless
   turned on, and operators trim `localTool.runtimes` to the languages they use.
 
+## Skill content from ConfigMaps
+
+The core-controller has cluster-wide ConfigMap `get`/`list`/`watch` (and
+`create`, for revision skills ConfigMaps). When it compiles an Agent it
+copies a Skill's `markdownFrom` key, or its `source.configMap` (the whole
+ConfigMap when `files` is unset), into the `AgentRevision` spec and the
+revision's skills ConfigMap. That copy is not checked against the Skill
+author's own RBAC: anyone who can create a Skill and an Agent in a namespace
+can read every ConfigMap in that namespace through the revision or the run.
+Cross-namespace Skills are bounded by `allowedNamespaces`, but a Skill reads
+ConfigMaps only from its own namespace. Treat create on `skills` and `agents`
+as equivalent to read on that namespace's ConfigMaps, and keep anything
+sensitive in Secrets: Skill content can't come from a Secret.
+
 ## Reporting
 
 This is a component of a larger system; treat the scraper container as

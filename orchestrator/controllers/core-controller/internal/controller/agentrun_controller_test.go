@@ -208,6 +208,26 @@ var _ = Describe("AgentRun Controller", func() {
 		Expect(got.Status.JobName).To(BeEmpty())
 	})
 
+	It("fails a run whose revision's skills ConfigMap was refused", func() {
+		rev := &aktisv1alpha2.AgentRevision{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-agent-2222222222", Namespace: "default"},
+			Spec: aktisv1alpha2.AgentRevisionSpec{
+				Agent:   aktisv1alpha2.RevisionAgent{Name: agentName, UID: "u", Generation: 1},
+				Runtime: aktisv1alpha2.RevisionRuntime{Name: "rt", Type: aktisv1alpha2.RuntimeTypeOpencode, Workload: &aktisv1alpha2.Workload{Image: "i", ServiceAccountName: "sa"}},
+				Catalog: aktisv1alpha2.Catalog{Description: "d"},
+				Access:  testAccess(),
+			},
+		}
+		Expect(k8sClient.Create(ctx, rev)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, rev) })
+		meta.SetStatusCondition(&rev.Status.Conditions, metav1.Condition{Type: aktisv1alpha2.ConditionReady, Status: metav1.ConditionFalse, Reason: reasonSkillsConfigMapFailed, Message: "too large"})
+		Expect(k8sClient.Status().Update(ctx, rev)).To(Succeed())
+		got := run("run-badskills", rev.Name, nil)
+		Expect(got.Status.Phase).To(Equal(aktisv1alpha2.AgentRunPhaseFailed))
+		Expect(got.Status.Conditions[0].Reason).To(Equal("RevisionNotReady"))
+		Expect(got.Status.JobName).To(BeEmpty())
+	})
+
 	It("refuses to change revisionRef or a revision's spec", func() {
 		rev := createReadyRevision(ctx, "run-agent-1111111111", agentName, nil)
 		got := run("run-immutable", rev.Name, nil)

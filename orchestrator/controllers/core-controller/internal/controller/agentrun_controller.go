@@ -146,6 +146,12 @@ func (r *AgentRunReconciler) createJob(ctx context.Context, run *aktisv1alpha2.A
 		return r.markFailed(ctx, run, "RevisionAgentMismatch", fmt.Sprintf("AgentRevision %q belongs to Agent %q, not %q", rev.Name, rev.Spec.Agent.Name, run.Spec.AgentRef))
 	}
 	if !meta.IsStatusConditionTrue(rev.Status.Conditions, aktisv1alpha2.ConditionReady) {
+		// A revision whose skills ConfigMap was refused can never become
+		// Ready (its spec, and so its files, are immutable): fail the run
+		// rather than wait forever and pin the revision.
+		if c := meta.FindStatusCondition(rev.Status.Conditions, aktisv1alpha2.ConditionReady); c != nil && c.Reason == reasonSkillsConfigMapFailed {
+			return r.markFailed(ctx, run, "RevisionNotReady", fmt.Sprintf("AgentRevision %q cannot become Ready: %s", rev.Name, c.Message))
+		}
 		// Not terminal: a revision the Agent controller has just created
 		// becomes Ready once its skills ConfigMap exists. Watched, so no
 		// requeue is needed.

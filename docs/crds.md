@@ -45,7 +45,10 @@ context), `ResolvedRefs`, `Compatible`. Each carries `observedGeneration`.
 
 Cross-namespace references (to a `ModelConfig`, `Tool`, `MCPServer` or
 `Skill`) need the target's `spec.allowedNamespaces` to list the referrer's
-namespace, or `"*"`. Everything else is same-namespace.
+namespace, or `"*"`. Everything else is same-namespace. A `Tool` or
+`MCPServer` bound indirectly, through a `Skill` or `AgentTemplate` in another
+namespace, must allow both that object's namespace and the Agent's: a shared
+Skill can't pass on a tool grant the tool's owner never gave the Agent.
 
 ## At a glance
 
@@ -234,6 +237,13 @@ Binding a Skill grants its tools and sub-agents too (`grantedBy: skill:<ns>/<nam
 - **Key spec fields:**
   - Catalog.
   - Content, **CEL:** exactly one of `markdown`, `markdownFrom.configMapKeyRef`, or `source`: `configMap{name, files[]{key, path}}` (a bundle; paths relative, no `..`) or `oci.reference` (pinned `repo@sha256:…`, mounted as an image volume).
+  - ConfigMap content (`markdownFrom`, `source.configMap`; with `files` unset,
+    every key) is copied by the controller into the AgentRevision and its
+    skills ConfigMap, which the Agent's runs mount. Whoever can create a Skill
+    and an Agent in a namespace can therefore expose any ConfigMap there to
+    their agent, whatever their own ConfigMap RBAC is. Don't keep data in
+    those namespaces' ConfigMaps that Skill authors shouldn't read; see
+    [security.md](security.md#skill-content-from-configmaps).
   - `tools[]` (ToolBinding), `subAgents[]` (`agentRef`, same namespace only), `allowedPrincipals`, `allowCallerTools`, `allowedNamespaces`.
 - **Status:** `Ready` (content ConfigMap and keys exist, same-namespace refs exist).
 - **In a revision:** markdown becomes a `SKILL.md` with generated frontmatter; ConfigMap files are copied into the revision's skills ConfigMap, so a later edit to the source needs a recompile (automatic) and never changes a running agent's files.
@@ -492,7 +502,10 @@ still listed in `status.storedVersions`. Nothing can read or write
    the chart upgrade, so one sync applies both.
 3. **Upgrade the chart.** Argo CD applies the new CRDs from `crds/`. With plain
    Helm, which never upgrades CRDs, apply them first:
-   `kubectl apply --server-side -f orchestrator/charts/aktis/charts/core-controller/crds/`.
+   `kubectl apply --server-side --force-conflicts -f orchestrator/controllers/core-controller/config/crd/bases/`.
+   (The chart's `crds/` directory is empty in a checkout; it is filled by
+   `make sync-crds` or the release job. `--force-conflicts` takes over the
+   fields Helm owns.)
    From then on every stored object reads as `v1alpha2`; fields the new schema
    doesn't have are dropped on read, so an object you haven't rewritten shows
    up incomplete until your new manifest is applied.

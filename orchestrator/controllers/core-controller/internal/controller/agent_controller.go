@@ -214,7 +214,7 @@ func (r *AgentReconciler) ensureRevision(ctx context.Context, agent *aktisv1alph
 			// Too big or otherwise refused: the revision can never become
 			// Ready, so say so on it (and, through it, on the Agent).
 			meta.SetStatusCondition(&rev.Status.Conditions, metav1.Condition{
-				Type: aktisv1alpha2.ConditionReady, Status: metav1.ConditionFalse, Reason: "SkillsConfigMapFailed",
+				Type: aktisv1alpha2.ConditionReady, Status: metav1.ConditionFalse, Reason: reasonSkillsConfigMapFailed,
 				Message: truncateMessage(err.Error()),
 			})
 			return &rev, r.Status().Update(ctx, &rev)
@@ -229,6 +229,11 @@ func (r *AgentReconciler) ensureRevision(ctx context.Context, agent *aktisv1alph
 	}
 	return &rev, nil
 }
+
+// reasonSkillsConfigMapFailed marks a revision whose skills ConfigMap the API
+// server refused (too large or invalid). It is permanent: the revision's spec,
+// and so its files, never change.
+const reasonSkillsConfigMapFailed = "SkillsConfigMapFailed"
 
 // collectRevisions deletes an Agent's revisions beyond the newest
 // RevisionHistory, sparing the serving and latest ones and any revision a

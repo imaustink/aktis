@@ -353,6 +353,11 @@ func (cp *compiler) bind(ctx context.Context, b aktisv1alpha2.ToolBinding, refNS
 		case !t.Spec.AllowedNamespaces.Permits(ns, refNS):
 			cp.report.refs("RefNotPermitted", "Tool %s/%s does not allow namespace %q", ns, t.Name, refNS)
 			return nil
+		case !t.Spec.AllowedNamespaces.Permits(ns, cp.agent.Namespace):
+			// A binding made through a shared template or Skill must not
+			// reach the agent's namespace unless the Tool allows it too.
+			cp.report.refs("RefNotPermitted", "Tool %s/%s does not allow the agent's namespace %q", ns, t.Name, cp.agent.Namespace)
+			return nil
 		}
 		if bad, msg := isFalse(t.Status.Conditions, aktisv1alpha2.ConditionReady); bad {
 			cp.report.refs("ToolNotReady", "Tool %s/%s is not Ready: %s", ns, t.Name, msg)
@@ -394,6 +399,9 @@ func (cp *compiler) bindMCP(ctx context.Context, b aktisv1alpha2.ToolBinding, ns
 		return nil
 	case !s.Spec.AllowedNamespaces.Permits(ns, refNS):
 		cp.report.refs("RefNotPermitted", "MCPServer %s/%s does not allow namespace %q", ns, s.Name, refNS)
+		return nil
+	case !s.Spec.AllowedNamespaces.Permits(ns, cp.agent.Namespace):
+		cp.report.refs("RefNotPermitted", "MCPServer %s/%s does not allow the agent's namespace %q", ns, s.Name, cp.agent.Namespace)
 		return nil
 	}
 	if bad, msg := isFalse(s.Status.Conditions, aktisv1alpha2.ConditionAccepted); bad {

@@ -308,6 +308,38 @@ var _ = Describe("Agent Controller", func() {
 		Expect(rev.Spec.Egress.Origins).To(ContainElement("https://api.openai.com"))
 	})
 
+	It("requires a Tool bound through a Skill to allow the agent's namespace", func() {
+		for _, n := range []string{"skill-xns", "tool-yns"} {
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: n}}
+			if err := k8sClient.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
+				Expect(err).NotTo(HaveOccurred())
+			}
+		}
+		tool := testJobTool("transitive", "transitive")
+		tool.Namespace = "tool-yns"
+		tool.Spec.AllowedNamespaces = aktisv1alpha2.AllowedNamespaces{"skill-xns"}
+		create(ctx, tool)
+		skill := testSkill("transitive", "Use the tool.")
+		skill.Namespace = "skill-xns"
+		skill.Spec.AllowedNamespaces = aktisv1alpha2.AllowedNamespaces{"default"}
+		skill.Spec.Tools = []aktisv1alpha2.ToolBinding{{ToolRef: aktisv1alpha2.ToolRef{Kind: aktisv1alpha2.ToolKindTool, Name: "transitive", Namespace: "tool-yns"}}}
+		create(ctx, skill)
+		create(ctx, testRuntime("transitive-rt", aktisv1alpha2.RuntimeTypeOpencode, "opencode"))
+		agent := testAgent("transitive-agent", "transitive-rt", aktisv1alpha2.AgentTemplateSpec{
+			Skills: []aktisv1alpha2.SkillBinding{{SkillRef: aktisv1alpha2.ObjectReference{Name: "transitive", Namespace: "skill-xns"}}},
+		})
+		create(ctx, agent)
+		got := reconcileAgent(agent, 0)
+		Expect(cond(got, aktisv1alpha2.ConditionResolvedRefs).Reason).To(Equal("RefNotPermitted"))
+		Expect(got.Status.LatestRevision).To(BeEmpty())
+
+		tool.Spec.AllowedNamespaces = aktisv1alpha2.AllowedNamespaces{"skill-xns", "default"}
+		Expect(k8sClient.Update(ctx, tool)).To(Succeed())
+		got = reconcileAgent(agent, 0)
+		Expect(cond(got, aktisv1alpha2.ConditionResolvedRefs).Status).To(Equal(metav1.ConditionTrue))
+		Expect(getRevision(got.Status.LatestRevision).Spec.Tools).To(HaveLen(1))
+	})
+
 	It("keeps a bounded history, sparing revisions live runs use", func() {
 		create(ctx, testRuntime("gc-rt", aktisv1alpha2.RuntimeTypeOpencode, "opencode"))
 		agent := testAgent("gc-agent", "gc-rt", aktisv1alpha2.AgentTemplateSpec{SystemPrompt: "v1"})
