@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Reference LocalTool (ADR 0013): reads a URL on stdin, HTTP GETs it (behind an SSRF guard), emits a stdio-ABI envelope.",
+  "description": "Reference local Tool (kind: local, ADR 0013): reads a URL on stdin, HTTP GETs it (behind an SSRF guard), emits a stdio-ABI envelope.",
   "engines": {
     "node": ">=20"
   },

@@ -79,10 +79,10 @@ backstop.
 
 ## Transports (sinks)
 
-Selected with `RECIPE_TRANSPORT`. All implement the same `Sink` interface, so
+Selected with `AKTIS_TRANSPORT`. All implement the same `Sink` interface, so
 the same container code runs everywhere.
 
-| `RECIPE_TRANSPORT` | Sink           | Framing                        | Use case                          |
+| `AKTIS_TRANSPORT`  | Sink           | Framing                        | Use case                          |
 | ------------------ | -------------- | ------------------------------ | --------------------------------- |
 | `stdout` (default) | `StdoutSink`   | final recipe envelope only     | legacy/back-compat, local dev     |
 | `events`           | `StdoutSink`   | NDJSON (one event per line)    | local dev with full stream        |
@@ -174,17 +174,17 @@ the `tool_call`/`tool_result` pair.
 `CallbackSink` is an outbound request from a hardened container, so it is
 constrained:
 
-- The URL comes **only from the trusted parent** (`RECIPE_CALLBACK_URL`), never
+- The URL comes **only from the trusted parent** (`AKTIS_CALLBACK_URL`), never
   from scraped content — a content-derived URL would be an SSRF/exfil vector.
 - Only `http`/`https` is allowed, and the host is checked against
-  `RECIPE_CALLBACK_ALLOWED_HOSTS`. This allowlist is **deliberately distinct**
+  `AKTIS_CALLBACK_ALLOWED_HOSTS`. This allowlist is **deliberately distinct**
   from the SSRF url-guard: a callback legitimately targets a private/cluster
   address owned by the parent.
-- With `RECIPE_CALLBACK_SECRET` set, bodies are HMAC-SHA256 signed
+- With `AKTIS_CALLBACK_SECRET` set, bodies are HMAC-SHA256 signed
   (`X-Signature: sha256=…`) so the parent can verify authenticity.
 - Every request carries `Idempotency-Key: <job_id>:<seq>` so at-least-once
   retries are safe to dedupe.
-- Delivery retries with exponential backoff up to `RECIPE_CALLBACK_MAX_RETRIES`.
+- Delivery retries with exponential backoff up to `AKTIS_CALLBACK_MAX_RETRIES`.
 
 Free-text `message` fields are redacted/clipped ([src/security/redact.ts](../catalog/tools/recipe-scraper/src/security/redact.ts))
 since they may echo untrusted extracted content.
@@ -193,13 +193,13 @@ since they may echo untrusted extracted content.
 
 | Env var                         | Default                      | Purpose                             |
 | ------------------------------- | ---------------------------- | ----------------------------------- |
-| `RECIPE_TRANSPORT`              | `stdout`                     | transport selection                 |
-| `RECIPE_JOB_ID`                 | random UUID                  | correlation id                      |
-| `RECIPE_EVENTS_PATH`            | `/tmp/recipe-events.ndjson`  | `file` transport target             |
-| `RECIPE_CALLBACK_URL`           | —                            | `callback` endpoint (required)      |
-| `RECIPE_CALLBACK_SECRET`        | —                            | HMAC signing secret (optional)      |
-| `RECIPE_CALLBACK_ALLOWED_HOSTS` | — (empty = no allowlist)     | comma-separated host allowlist      |
-| `RECIPE_CALLBACK_MAX_RETRIES`   | `3`                          | delivery attempts per event         |
+| `AKTIS_TRANSPORT`               | `stdout`                     | transport selection                 |
+| `AKTIS_JOB_ID`                  | random UUID                  | correlation id                      |
+| `AKTIS_EVENTS_PATH`             | `/tmp/recipe-events.ndjson`  | `file` transport target             |
+| `AKTIS_CALLBACK_URL`            | —                            | `callback` endpoint (required)      |
+| `AKTIS_CALLBACK_SECRET`         | —                            | HMAC signing secret (optional)      |
+| `AKTIS_CALLBACK_ALLOWED_HOSTS`  | — (empty = no allowlist)     | comma-separated host allowlist      |
+| `AKTIS_CALLBACK_MAX_RETRIES`    | `3`                          | delivery attempts per event         |
 
 ## Sequence
 

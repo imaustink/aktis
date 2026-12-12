@@ -240,6 +240,17 @@ controller launches them as one-shot Jobs via `ToolRun`/`AgentRun` CRs.
 > the [`configure-software-factory`](.claude/skills/configure-software-factory/SKILL.md)
 > skill.
 
+> **Upgrading to `core.aktis.ai/v1alpha2`** (aktis chart 0.9.0, ADR 0065)?
+> It is a clean break with no conversion. In short: pin both charts, drain
+> running AgentRuns, rewrite your catalog manifests and `community-components`
+> values, check the egress prerequisites (a CNI that enforces NetworkPolicy,
+> `egress.networkPolicy.dnsPodLabels` matching your DNS pods, an
+> `EgressPolicy` for every origin agents reach), sync the platform, let the
+> `migrate-aktis` hook finish, then delete the `localtools` and `mcptools`
+> CRDs by hand. Custom Tool images must read `AKTIS_*` messaging env (the
+> `RECIPE_*` names are gone). The full checklist:
+> [docs/crds.md](docs/crds.md#upgrading-to-v1alpha2).
+
 > **Upgrading a cluster installed before the Aktis rename?** The CRD API
 > group moved from `core.controller-agent.dev` to `core.aktis.ai`. Follow
 > [docs/aktis-migration.md](docs/aktis-migration.md) **before** upgrading,

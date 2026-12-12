@@ -28,7 +28,7 @@ type StorageResult struct {
 }
 
 // MigrateStorage moves every core.aktis.ai object off old storage versions
-// (docs/crds.md "Migrating from v1alpha1"). For each core.aktis.ai CRD whose
+// (docs/crds.md "Upgrading to v1alpha2"). For each core.aktis.ai CRD whose
 // status.storedVersions lists a version other than its storage version, it
 // rewrites every object unchanged (which the API server stores at the
 // storage version), then sets storedVersions to just the storage version.

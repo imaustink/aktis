@@ -156,11 +156,11 @@ type PlannedAgentAction struct {
 }
 
 type PlanAgentActionInput struct {
-	Goal        string                    `json:"goal"`
-	AgentPrompt string                    `json:"agentPrompt"`
-	Tools       []catalog.ToolDescriptor  `json:"tools"`
-	Agents      []catalog.AgentDescriptor `json:"agents,omitempty"` // delegable (empty at the depth cap)
-	History     []ActionRecord            `json:"history,omitempty"`
+	Goal         string                    `json:"goal"`
+	SystemPrompt string                    `json:"systemPrompt"`
+	Tools        []catalog.ToolDescriptor  `json:"tools"`
+	Agents       []catalog.AgentDescriptor `json:"agents,omitempty"` // delegable (empty at the depth cap)
+	History      []ActionRecord            `json:"history,omitempty"`
 	// Model is the agent's model, from its revision's ModelConfig
 	// (docs/adr/0065 §4). Required: the builtin runtime has no default.
 	Model *catalog.ModelRef `json:"model,omitempty"`
@@ -184,7 +184,7 @@ func (a *AgentLoopActivities) PlanAgentAction(ctx context.Context, in PlanAgentA
 		return PlannedAgentAction{}, err
 	}
 
-	system := in.AgentPrompt + "\n\n---\n" +
+	system := in.SystemPrompt + "\n\n---\n" +
 		"You are an autonomous agent working toward the goal below. Decide the next step:\n" +
 		"- call_tool: run one of the available tools (`tool_id`, `tool_input`).\n" +
 		"- ask_user: you need information only the user has; put the question in `question`.\n" +

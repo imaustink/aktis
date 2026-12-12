@@ -21,8 +21,8 @@ import (
 )
 
 // ToolRunCallback is where the launched Job reports results: the
-// HMAC-signed HTTP callback. The pod gets RECIPE_TRANSPORT=callback,
-// RECIPE_CALLBACK_URL and RECIPE_CALLBACK_SECRET.
+// HMAC-signed HTTP callback. The pod gets AKTIS_TRANSPORT=callback,
+// AKTIS_CALLBACK_URL and AKTIS_CALLBACK_SECRET.
 type ToolRunCallback struct {
 	// url is the in-cluster HTTP callback receiver.
 	// +required

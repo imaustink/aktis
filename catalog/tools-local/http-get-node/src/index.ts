@@ -1,7 +1,7 @@
 import { assertPublicUrl } from "./ssrf.js";
 
 /**
- * Reference LocalTool (ADR 0014), node runtime. Implements the stdio ABI:
+ * Reference local Tool (`kind: local`, ADR 0014), node runtime. Implements the stdio ABI:
  * reads a URL from stdin, GETs it (behind the SSRF guard), and writes a single
  * JSON envelope to stdout. Exit 0 on success, non-zero on failure (the
  * executor sidecar reads the envelope either way).

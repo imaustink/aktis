@@ -121,7 +121,7 @@ type CorpusSync struct {
 // +kubebuilder:validation:Enum=GET
 type CorpusAPIMethod string
 
-// CorpusAPIMethodGet is the only method allowed in v1alpha1.
+// CorpusAPIMethodGet is the only method this API version allows.
 const CorpusAPIMethodGet CorpusAPIMethod = "GET"
 
 // CorpusAPI configures the live face (ADR 0038 §5): a generated
@@ -139,9 +139,9 @@ type CorpusAPI struct {
 	// +kubebuilder:default=false
 	Enabled bool `json:"enabled,omitempty"`
 
-	// methods the live face may issue. v1alpha1 allows GET only — writes need
-	// an authorization story this API does not yet have, and this field exists
-	// so that story has somewhere to land.
+	// methods the live face may issue. Only GET is allowed: writes need an
+	// authorization story this API does not yet have, and this field exists so
+	// that story has somewhere to land.
 	// +optional
 	// +kubebuilder:default={GET}
 	Methods []CorpusAPIMethod `json:"methods,omitempty"`

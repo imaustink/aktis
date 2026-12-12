@@ -171,7 +171,7 @@ func main() {
 	// history: the pre-flight writes values here and returns only a name.
 	var secretWriter authz.SecretWriter
 	// The agent-credential source reads IdentityProvider.spec.agentCredential
-	// for agent-identity Tools and MCPTools (docs/adr/0049 step 5).
+	// for agent-identity Tools and MCP tools (docs/adr/0049 step 5).
 	var agentCredentials authz.AgentCredentialSource
 	if kubeCfg, err := kubeconfig.Load(); err == nil {
 		if dynamicClient, err := dynamic.NewForConfig(kubeCfg); err == nil {
@@ -378,7 +378,7 @@ func main() {
 		log.Fatalf("unknown TOOLRUN_MODE %q (want k8s, fake, or unset)", mode)
 	}
 
-	// LocalTool execution (ADR 0014): opt-in, defaulting to disabled — only
+	// Local Tool (kind: local) execution (ADR 0014): opt-in, defaulting to disabled — only
 	// set LOCALTOOL_SOCKET_DIR when this pod actually has the per-language
 	// executor sidecars mounted on a shared emptyDir.
 	if socketDir := os.Getenv("LOCALTOOL_SOCKET_DIR"); socketDir != "" {

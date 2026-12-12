@@ -1020,11 +1020,11 @@ func runToolWithContinuation(
 // (the sidecar's own SIGKILL + envelope should normally win the race).
 const localToolBackstopBufferSeconds = 5
 
-// runLocalTool dispatches a LocalTool (ADR 0014) to its executor sidecar via
+// runLocalTool dispatches a local Tool (kind: local, ADR 0014) to its executor sidecar via
 // RunLocalToolActivity — never a k8s Job. The activity call is given its own
 // timeout scoped to the tool's own declared timeoutSeconds (falling back to
 // the sidecar's own default when unset) plus a backstop buffer, since a
-// LocalTool run blocks synchronously for the activity's whole duration,
+// local Tool run blocks synchronously for the activity's whole duration,
 // unlike a Job's launch-then-await-callback shape.
 func runLocalTool(ctx workflow.Context, tool catalog.ToolDescriptor, toolInput string) (ToolOutcome, error) {
 	timeoutSeconds := tool.LocalExec.TimeoutSeconds

@@ -7,7 +7,7 @@
 //     link prompts, written by the Authorize activity before anything starts.
 //   - "agent-launch": every AgentRun actually created, written by the launch
 //     activity, joined to its decision by decisionId.
-//   - "tool-authorization": every credential decision for a Tool or MCPTool
+//   - "tool-authorization": every credential decision for a Tool or an MCP tool
 //     call that declares identity providers, naming whose credential it used
 //     (docs/adr/0049 step 5). An agent-identity tool acts with the operator's
 //     credential for any role-permitted caller, so this is its accountability.
@@ -101,7 +101,7 @@ type Record struct {
 	Time     string `json:"time"`
 	Agent    string `json:"agent,omitempty"`
 	AgentRun string `json:"agentRun,omitempty"`
-	// Tool is the Tool or MCPTool a tool-authorization record is about.
+	// Tool is the Tool or MCP tool a tool-authorization record is about.
 	Tool string `json:"tool,omitempty"`
 	// Outcome is the pre-flight verdict for an authorization record
 	// (authorized | link-required | refused | misconfigured), and "launched"

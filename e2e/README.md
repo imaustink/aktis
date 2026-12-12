@@ -43,6 +43,7 @@ Third-party services are stubbed; nothing else is.
 | A consumer's own tools | The test IS the consumer | Caller-supplied tools (ADR 0035) are executed by the client, not by this cluster, so a spec sending `tools` and running the returned call itself is not a stub — it is the real other half of the contract. `support/chat.ts`'s `chatToolTurn` sends a full `messages` array precisely so it can resume by resending the result the way a real client does. |
 | GitHub REST API | `fake-github` in-cluster service | Tests must assert *what we posted* (comments, labels) without writing to a real repo, and must serve deterministic `/user` + permission responses. Pointed at via the existing `githubApiUrl` value — no production code changes. |
 | Inbound events (GitHub, Slack, a CI notifier, any HMAC sender) | Signed locally by `support/webhook.ts` | Every verification scheme is real -- `hmacSha256`, `slackV0`, `bearer`, the tick's ServiceAccount token -- with the same construction the third party uses and the Secret the deployed EventSource names; only the sender is us. |
+| A third-party HTTPS API an agent reaches through the egress proxy | `fake-https-echo` (`manifests/fake-https-echo.yaml`), with a throwaway CA from `bootstrap-secrets.sh` the proxy trusts via `egress.upstreamCA` | Answers with the Authorization header it received, so a spec sees what the PROXY injected rather than what the pod sent. |
 | Whatever a `reply.http` posts to | `fake-sink` in-cluster recorder (`manifests/fake-sink.yaml`) | Records the raw body + headers so a spec recomputes `x-event-signature` over the exact bytes sent. Pointed at via the triggers' literal `reply.http.url`, patched in by `e2e/manifests/event-triggers` -- no product code knows it exists. |
 | A public web page (web-fetch's target) | Real `https://example.com/`, skippable with `E2E_NO_EGRESS=1` | web-fetch's SSRF guard refuses every cluster-internal address by design, so "the reply carries the fetched page" has no hermetic version. The hermetic half asserts the guard REFUSES fake-sink's page. |
 | Anthropic / Claude Code CLI | `stub-agent` image (`orchestrator/apps/stub-agent`) | A real agent run needs a real paid credential and makes the test slow and nondeterministic — and in a cluster holding no credential it never reaches a terminal phase at all, which is why the happy-path spec was once skipped. The stub speaks the **real** agent protocol (HTTP to the engine gateway, docs/adr/0064) and declares the **same** `identityProviders` as the agent it stands in for, so everything between the webhook and the reply — routing, RBAC, the identity gate (including its refusal to launch), AgentRun creation, secret injection, the callback — is exercised for real. |
@@ -179,9 +180,14 @@ specs/
   resilience-rollout.e2e.ts  what survives the engine or orchestrator rolling mid-turn (exclusive phase)
   mcp-broker-contract.e2e.ts  Go broker <-> Go engine activity + catalog reader agree; runs the broker's TestContract* (no cluster, needs go)
   mcp-crd.e2e.ts          the deployed mcp-broker discovers the fake MCP server and proxies a call as the caller
+  agent-runtime-v2.e2e.ts Agent -> AgentRevision, MCP default-deny, config before goal, a tool_call
+                          through the stub's MCP shim, per-tool approval approve/deny (ADR 0065)
+  egress.e2e.ts           egress proxy: an injected credential, a tunnelled origin, a refused one,
+                          and the NetworkPolicy stopping a direct connection (ADR 0065 §5)
 manifests/
   fake-github.yaml          in-cluster GitHub API stub (Deployment + Service + script)
   fake-sink.yaml            in-cluster recorder for reply.http + a static page web-fetch must refuse
+  fake-https-echo.yaml      HTTPS upstream for egress.e2e.ts: echoes the Authorization header it got
   event-trigger-skill.yaml  the Skill ci-failure-skill forces here (a fixed-receipt skill)
   caller-tool-skills.yaml   two Skill CRs differing only in `allowCallerTools`
 ```

@@ -12,7 +12,7 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-// ToolIdentityAgent is the Tool/MCPTool defaultIdentity that presents the
+// ToolIdentityAgent is the Tool/MCPServer defaultIdentity that presents the
 // operator's own credential instead of the caller's (docs/adr/0049 step 5).
 const ToolIdentityAgent = "agent"
 

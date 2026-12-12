@@ -20,7 +20,7 @@ var ToolRunGVR = schema.GroupVersionResource{
 }
 
 // SecretRef points at the HMAC callback secret in the ToolRun's namespace;
-// the controller injects it into the Job as RECIPE_CALLBACK_SECRET. The
+// the controller injects it into the Job as AKTIS_CALLBACK_SECRET. The
 // gateway must hold the same secret value to verify signatures.
 type SecretRef struct {
 	Name string

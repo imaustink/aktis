@@ -125,13 +125,13 @@ When the `callback` transport is used, the container makes an outbound HTTP
 request — a potential SSRF/exfil vector of its own. It is constrained
 ([src/messaging/callback-sink.ts](../framework/messaging/src/callback-sink.ts)):
 
-- The callback URL comes **only from the trusted parent** (`RECIPE_CALLBACK_URL`),
+- The callback URL comes **only from the trusted parent** (`AKTIS_CALLBACK_URL`),
   never from scraped content.
 - `http`/`https` only, with the host checked against
-  `RECIPE_CALLBACK_ALLOWED_HOSTS`. (This allowlist is intentionally separate
+  `AKTIS_CALLBACK_ALLOWED_HOSTS`. (This allowlist is intentionally separate
   from the SSRF guard: a callback legitimately targets a parent-owned
   private/cluster address.)
-- Bodies are optionally **HMAC-SHA256 signed** (`RECIPE_CALLBACK_SECRET`) so
+- Bodies are optionally **HMAC-SHA256 signed** (`AKTIS_CALLBACK_SECRET`) so
   the parent can verify authenticity.
 - Each request carries an `Idempotency-Key` (`job_id:seq`) so at-least-once
   retries are safe to dedupe.
@@ -159,7 +159,7 @@ addition specific to it:
 - The publish **target** (the Mealie instance itself) is fixed server-side
   configuration (`MEALIE_BASE_URL`), never taken from the input recipe
   Markdown or any caller/LLM input — the same "trusted config, untrusted input"
-  posture as `RECIPE_CALLBACK_URL` above.
+  posture as `AKTIS_CALLBACK_URL` above.
 - Recommend creating a dedicated Mealie API token for this tool (Settings ->
   API Tokens) rather than reusing a token used elsewhere, so it can be
   revoked independently.

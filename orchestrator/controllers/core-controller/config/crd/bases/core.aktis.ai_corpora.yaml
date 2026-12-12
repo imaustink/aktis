@@ -130,9 +130,9 @@ spec:
                     default:
                     - GET
                     description: |-
-                      methods the live face may issue. v1alpha1 allows GET only — writes need
-                      an authorization story this API does not yet have, and this field exists
-                      so that story has somewhere to land.
+                      methods the live face may issue. Only GET is allowed: writes need an
+                      authorization story this API does not yet have, and this field exists so
+                      that story has somewhere to land.
                     items:
                       description: CorpusAPIMethod is an HTTP method the live face
                         may issue.
