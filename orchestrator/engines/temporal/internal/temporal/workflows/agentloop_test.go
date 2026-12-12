@@ -134,6 +134,8 @@ type loopEnv struct {
 	agentPlans      []activities.PlannedAgentAction // returned in order
 	agentPlanCalls  int
 	agentPlanInputs []activities.PlanAgentActionInput
+
+	resolveAgentToolsInputs []activities.ResolveAgentToolsInput
 }
 
 func newLoopEnv(t *testing.T) *loopEnv {
@@ -144,7 +146,6 @@ func newLoopEnv(t *testing.T) *loopEnv {
 
 	env.RegisterWorkflowWithOptions(workflows.ConversationWorkflow, workflow.RegisterOptions{Name: workflows.ConversationWorkflowName})
 	env.RegisterWorkflowWithOptions(workflows.AgentWorkflow, workflow.RegisterOptions{Name: workflows.AgentWorkflowName})
-	env.RegisterWorkflowWithOptions(workflows.PodAgentWorkflow, workflow.RegisterOptions{Name: workflows.PodAgentWorkflowName})
 	env.RegisterWorkflowWithOptions(workflows.BridgedAgentWorkflow, workflow.RegisterOptions{Name: workflows.BridgedAgentWorkflowName})
 
 	reg := func(name string, fn any) {
@@ -197,8 +198,18 @@ func newLoopEnv(t *testing.T) *loopEnv {
 		}
 		return le.skillTools, nil
 	})
-	reg(activities.ResolveAgentToolsActivityName, func(context.Context, activities.ResolveAgentToolsInput) ([]catalog.ToolDescriptor, error) {
-		return le.agentTools, nil
+	reg(activities.ResolveAgentToolsActivityName, func(_ context.Context, in activities.ResolveAgentToolsInput) ([]catalog.ToolDescriptor, error) {
+		le.resolveAgentToolsInputs = append(le.resolveAgentToolsInputs, in)
+		if le.agentTools != nil {
+			return le.agentTools, nil
+		}
+		// The activity's own narrowing is unit-tested in activities; here every
+		// manifest entry is the caller's.
+		var out []catalog.ToolDescriptor
+		for _, t := range in.Tools {
+			out = append(out, t.Descriptor())
+		}
+		return out, nil
 	})
 	reg(activities.ResolveAgentActivityName, func(context.Context, activities.ResolveAgentInput) (*catalog.AgentDescriptor, error) {
 		le.resolveAgentCalls++
@@ -1137,10 +1148,17 @@ func TestLocalToolDispatchesViaTheExecutorNotAJob(t *testing.T) {
 
 func mealPlannerAgent() catalog.AgentDescriptor {
 	return catalog.AgentDescriptor{
-		ID:          "meal-planner",
-		Description: "plans meals for the week",
-		AgentPrompt: "You are a meal planner.",
-		SkillRefs:   []string{"recipes"},
+		ID:           "meal-planner",
+		Description:  "plans meals for the week",
+		Revision:     "meal-planner-abc123",
+		Runtime:      catalog.RuntimeBuiltin,
+		SystemPrompt: "You are a meal planner.",
+		Model:        &catalog.ModelRef{Provider: "openai", Model: "gpt-test"},
+		Skills:       []catalog.AgentSkill{{Name: "recipes", Markdown: "# Recipes\nScrape then present.", Path: "/etc/aktis/skills/recipes"}},
+		Tools: []catalog.AgentTool{{
+			Name: "recipe-scraper", Kind: catalog.ToolKindTool, Target: "recipe-scraper", Execution: "job",
+			Description: "scrape recipe from url", Approval: "never", AllowedRoles: []string{"cook"}, GrantedBy: "skill:default/recipes",
+		}},
 	}
 }
 
@@ -2409,8 +2427,8 @@ func TestSeededHistoryBoundsTheResumedLoop(t *testing.T) {
 func TestAgentCallsItsOwnDeclaredTool(t *testing.T) {
 	le := newLoopEnv(t)
 	agent := mealPlannerAgent()
-	agent.SkillRefs = nil // nothing from skills — the toolRef is the only source
-	agent.ToolRefs = []string{"kubectl-readonly"}
+	agent.Skills, agent.Tools = nil, nil
+	agent.Tools = []catalog.AgentTool{{Name: "kubectl-readonly", Kind: catalog.ToolKindTool, Target: "kubectl-readonly", Execution: "job"}}
 	le.agents = []catalog.AgentDescriptor{agent}
 	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
 	le.agentTools = []catalog.ToolDescriptor{kubectlTool()}
@@ -2434,6 +2452,7 @@ func TestAgentCallsItsOwnDeclaredTool(t *testing.T) {
 	// The declared tool was offered to the agent's planner.
 	require.NotEmpty(t, le.agentPlanInputs)
 	require.Len(t, le.agentPlanInputs[0].Tools, 1)
+	require.Equal(t, agent.Model, le.agentPlanInputs[0].Model, "the builtin loop plans on the revision's model")
 	require.Equal(t, "kubectl-readonly", le.agentPlanInputs[0].Tools[0].ID)
 
 	// And its result reached the agent's own history.
@@ -2446,7 +2465,7 @@ func TestAgentCallsItsOwnDeclaredTool(t *testing.T) {
 func TestAgentCannotCallAnUndeclaredTool(t *testing.T) {
 	le := newLoopEnv(t)
 	agent := mealPlannerAgent()
-	agent.SkillRefs = nil
+	agent.Skills, agent.Tools = nil, nil
 	le.agents = []catalog.AgentDescriptor{agent}
 	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
 	le.agentTools = nil // declares nothing
@@ -2473,8 +2492,8 @@ func TestAgentCannotCallAnUndeclaredTool(t *testing.T) {
 func TestAgentDeclaredToolStillPassesTheIdentityGate(t *testing.T) {
 	le := newLoopEnv(t)
 	agent := mealPlannerAgent()
-	agent.SkillRefs = nil
-	agent.ToolRefs = []string{"github"}
+	agent.Skills, agent.Tools = nil, nil
+	agent.Tools = []catalog.AgentTool{{Name: "github", Kind: catalog.ToolKindTool, Target: "github", Execution: "job"}}
 	le.agents = []catalog.AgentDescriptor{agent}
 	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
 	le.agentTools = []catalog.ToolDescriptor{{

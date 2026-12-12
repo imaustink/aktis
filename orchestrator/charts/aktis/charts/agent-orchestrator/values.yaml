@@ -82,7 +82,7 @@ config:
   # API group/version for the EventTrigger CRD. Must match
   # charts/core-controller's installed CRDs.
   crdGroup: core.aktis.ai
-  crdVersion: v1alpha1
+  crdVersion: v1alpha2
   # Leave empty for the orchestrator's own defaults (8h, 25s).
   #
   # agentRunTimeoutSeconds bounds how long one turn's poll of the engine runs

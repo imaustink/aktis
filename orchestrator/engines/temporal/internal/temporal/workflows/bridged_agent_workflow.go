@@ -3,7 +3,6 @@ package workflows
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,13 +16,13 @@ import (
 	"github.com/aktisai/orchestrator/engines/temporal/internal/toolrun"
 )
 
-// BridgedAgentWorkflow drives an UNMODIFIED Aktis pod agent
-// (claude-code-swe-agent, opencode-swe-agent) from a Temporal workflow.
-//
-// The agent runs as the AgentRun Job it always has, speaking the same
-// bidirectional protocol. What changes is which side of the conversation is
-// durable: the wait lives here, not in a pod that a deploy can take out from
-// under it.
+// BridgedAgentWorkflow drives a pod agent: any Agent whose runtime type is
+// claudeCode, opencode or byo (docs/adr/0065 §1, §4). It launches an AgentRun
+// of the Agent's serving revision and speaks runtime contract v2 with it: the
+// revision's config down after `ready`, the goal as the first prompt, and
+// every tool_call checked against the revision and the caller, gated on
+// approval, and run here. The wait lives here, not in a pod that a deploy can
+// take out from under it.
 //
 // The carrier is HTTP on the engine gateway's callback listener (docs/adr/
 // 0064 §3). The agent POSTs each up-message, which the gateway delivers here as
@@ -36,10 +35,9 @@ import (
 // Runs started before 0064 replay the NATS path (see the "agent-http-channel"
 // version below) against stub activities, and end through the silence timeout.
 //
-// This is the third execution style, alongside the declarative AgentWorkflow
-// and checkpoint-resume PodAgentWorkflow. Every one of them speaks the same
-// parent-facing up/down signal protocol, so a conversation cannot tell them
-// apart.
+// The other execution style is the builtin AgentWorkflow. Both speak the
+// same parent-facing up/down signal protocol, so a conversation cannot tell
+// them apart.
 const BridgedAgentWorkflowName = "BridgedAgentWorkflow"
 
 const (
@@ -133,19 +131,10 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
 	})
 
-	// The agent's declared toolRefs, resolved once (ADR 0028). Unfiltered by
-	// caller roles: the question is what the operator declared this agent may
-	// call, not what the walk-in caller can reach.
-	var declared []catalog.ToolDescriptor
-	if len(in.Agent.ToolRefs) > 0 {
-		if err := workflow.ExecuteActivity(actx, activities.ResolveAgentToolsActivityName, activities.ResolveAgentToolsInput{
-			AgentID:  in.Agent.ID,
-			ToolRefs: in.Agent.ToolRefs,
-		}).Get(ctx, &declared); err != nil {
-			logger.Warn("could not resolve the agent's declared toolRefs; tool_call will be refused",
-				"agentId", in.Agent.ID, "error", err)
-		}
-	}
+	// The revision's tool manifest, narrowed to what this caller may have
+	// called, resolved once: the run's config offers exactly these, and a
+	// tool_call for anything else is refused (docs/adr/0065 §3.3).
+	declared := resolveAgentTools(ctx, actx, in)
 
 	var runID string
 	if err := workflow.SideEffect(ctx, func(workflow.Context) any {
@@ -159,6 +148,7 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 	launch := workflow.ExecuteActivity(actx, activities.LaunchAgentRunActivityName, activities.LaunchAgentRunInput{
 		RunID:                runID,
 		AgentRef:             in.Agent.ID,
+		RevisionRef:          in.Agent.Revision,
 		Goal:                 in.Goal,
 		WorkflowID:           selfID,
 		TimeoutSeconds:       bridgedRunTimeoutSeconds,
@@ -393,10 +383,10 @@ func BridgedAgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 			up(AgentUp{Progress: true, Message: line})
 
 		case agentrun.UpToolCall:
-			// A sub-agent calling a Tool from its own toolRefs (ADR 0028). The
-			// dispatch is the ordinary one — this workflow runs the tool and
-			// answers on the correlated callId.
-			handleBridgedToolCall(ctx, actx, in, declared, runID, msg, send, up)
+			// A tool from the revision's manifest (docs/adr/0065 §3.3). This
+			// workflow checks it, asks for approval when the revision says so,
+			// runs it and answers on the correlated callId.
+			handleBridgedToolCall(ctx, actx, in, declared, runID, msg, send, up, prompts)
 
 		case agentrun.UpReply:
 			if handledSeq[msg.Seq] {
@@ -478,17 +468,18 @@ func downMessage(runID string, seq int, now time.Time, d activities.AgentDownInp
 	return msg, nil
 }
 
-// runConfig compiles the run's `config` (docs/adr/0065 §3) from what this
-// workflow already holds: the Agent's catalog record, its declared tools as
-// resolved for this run, and the run's own settings. Pure, so it is
-// deterministic on replay.
+// runConfig compiles the run's `config` (docs/adr/0065 §3) from the Agent's
+// serving revision, as its descriptor carries it, the tools this run may call
+// (the revision's manifest narrowed to the caller), and the run's own
+// settings. Pure, so it is deterministic on replay.
 //
 // captureContent is the launch's decision after the deployment ceiling
 // (LaunchedAgentRun.ContentCapture), formerly AGENT_TRACE_CONTENT.
 func runConfig(in AgentWorkflowInput, declared []catalog.ToolDescriptor, captureContent bool) agentrun.RunConfig {
 	cfg := agentrun.RunConfig{
 		Version:      agentrun.ContractVersion,
-		SystemPrompt: in.Agent.AgentPrompt,
+		SystemPrompt: in.Agent.SystemPrompt,
+		OutputSchema: in.Agent.OutputSchema,
 		ReadOnly:     in.ReadOnly,
 		Params:       in.Params,
 		Outcome:      in.Outcome,
@@ -497,28 +488,29 @@ func runConfig(in AgentWorkflowInput, declared []catalog.ToolDescriptor, capture
 		IdentityMode:   in.Launch.IdentityMode,
 		CaptureContent: captureContent,
 	}
-	if in.Agent.Model != "" {
-		// spec.model is a bare model id; the runtime knows its provider.
-		cfg.Model = &agentrun.ModelConfig{Model: in.Agent.Model}
+	if m := in.Agent.Model; m != nil {
+		// No credential: the pod gets a placeholder from the egress proxy
+		// (docs/adr/0065 §5), never the key.
+		cfg.Model = &agentrun.ModelConfig{Provider: m.Provider, Model: m.Model, Endpoint: m.Endpoint}
 	}
 	if in.Agent.MaxIterations > 0 {
 		cfg.MaxIterations = uint32(in.Agent.MaxIterations)
 	}
 	for _, t := range declared {
-		tc := agentrun.ToolConfig{
+		cfg.Tools = append(cfg.Tools, agentrun.ToolConfig{
+			// The name the runtime sends back as tool_call.tool: the Tool's
+			// name, or "<server>__<tool>" for an MCP tool.
 			Name:            t.ID,
 			Description:     t.Description,
 			Input:           t.Input,
-			RequireApproval: approval.RequiresHuman(approval.Resolve(t.Approval, in.Agent.ApprovalDefault)),
-		}
-		if t.MCPExec != nil && json.Valid([]byte(t.MCPExec.InputSchema)) &&
-			strings.HasPrefix(strings.TrimSpace(t.MCPExec.InputSchema), "{") {
-			tc.InputSchema = json.RawMessage(t.MCPExec.InputSchema)
-		}
-		cfg.Tools = append(cfg.Tools, tc)
+			InputSchema:     t.InputSchema,
+			RequireApproval: toolNeedsApproval(t),
+		})
 	}
-	for _, name := range in.Agent.FileSkills {
-		cfg.Skills = append(cfg.Skills, agentrun.SkillConfig{Name: name, Path: catalog.AgentSkillsDir + "/" + name})
+	for _, sk := range in.Agent.Skills {
+		// Where core-controller mounts the revision's skills (its
+		// SkillsMountDir/<name>; the revision records the path).
+		cfg.Skills = append(cfg.Skills, agentrun.SkillConfig{Name: sk.Name, Path: sk.Path})
 	}
 	return cfg
 }
@@ -595,12 +587,18 @@ func newAgentRunName(agentID string) string {
 	return "agentrun-" + agentID[:budget] + "-" + suffix
 }
 
-// handleBridgedToolCall runs a Tool on a sub-agent's behalf and answers the
-// correlated callId.
+// handleBridgedToolCall runs a tool on a pod agent's behalf and answers the
+// correlated callId (docs/adr/0065 §3.3, §3.4). In order:
 //
-// The gate applies here too: a Tool declaring identityProviders must not run
-// credential-less merely because a pod agent asked for it rather than the
-// planner.
+//  1. The tool must be in declared: the revision's manifest narrowed to the
+//     caller's access. Anything else is refused. The runtime's own manifest
+//     is not the authorization boundary; this is.
+//  2. A tool the revision marks for approval pauses for a human, as a
+//     question up to the parent, and runs only once approved. A denial, or no
+//     answer within the agent's approval timeout, answers ok=false and the
+//     tool never runs. The runtime is never trusted to have asked.
+//  3. The tool runs by its kind (callAgentTool), behind the same identity
+//     gate as any other caller's.
 func handleBridgedToolCall(
 	ctx workflow.Context,
 	actx workflow.Context,
@@ -610,6 +608,7 @@ func handleBridgedToolCall(
 	msg agentrun.UpMessage,
 	send func(activities.AgentDownInput) error,
 	up func(AgentUp),
+	prompts workflow.ReceiveChannel,
 ) {
 	answer := func(ok bool, result, errText string) {
 		if err := send(activities.AgentDownInput{
@@ -621,39 +620,28 @@ func handleBridgedToolCall(
 		}
 	}
 
-	// Re-validated against what the OPERATOR declared, at call time. The CRD
-	// check upstream performs on these refs is a static-config sanity check,
-	// not the authorization boundary — this is.
 	tool := findToolByID(msg.Tool, declared)
 	if tool == nil {
 		answer(false, "", fmt.Sprintf("tool %q is not available to this agent", msg.Tool))
 		return
 	}
 
-	// And the identity gate: a Tool declaring identityProviders must not run
-	// credential-less merely because a pod agent asked for it rather than the
-	// planner.
-	creds, refusal := toolCredentials(ctx, actx, TurnInput{Caller: in.Caller, ReadOnly: in.ReadOnly}, *tool)
-	if refusal != "" {
-		answer(false, "", refusal)
-		return
+	if toolNeedsApproval(*tool) {
+		if d := requestAgentApproval(ctx, up, prompts, msg.Tool, agentApprovalTimeout(in.Agent)); d != approval.DecisionApproved {
+			answer(false, "", approvalRefusal(d))
+			return
+		}
 	}
 
 	up(AgentUp{Progress: true, Message: "Running " + msg.Tool + "…"})
-	outcome, err := runTool(ctx, RunToolParams{
-		ToolRef:              msg.Tool,
-		Args:                 []string{msg.Input},
-		CredentialSecretName: creds.SecretName,
-		CredentialEnvVars:    creds.EnvVars,
-		ReadOnly:             in.ReadOnly,
-	})
+	outcome, err := callAgentTool(ctx, actx, in, *tool, msg.Input, nil)
 	switch {
 	case err != nil:
 		answer(false, "", err.Error())
 	case outcome.Succeeded:
 		answer(true, outcome.Result, "")
 	default:
-		answer(false, "", outcome.ErrorCode+": "+outcome.ErrorMessage)
+		answer(false, "", outcomeError(outcome))
 	}
 }
 

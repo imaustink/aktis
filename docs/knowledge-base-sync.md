@@ -92,7 +92,7 @@ Two are worth keeping because they cost real debugging time:
 
 ## Credentials
 
-Per ADR 0038 §7, v1alpha1 uses shared, operator-provisioned credentials — one
+Per ADR 0038 §7, the API uses shared, operator-provisioned credentials — one
 Secret per system, referenced by name from the chart, never a literal. Two Slack
 Connections share one bot token.
 

@@ -1,52 +1,39 @@
 package catalog
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
+	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// Spec mirrors of the upstream v1alpha1 types (catalog fields only; launch
-// fields like image/env/resources are ignored — the controller owns those).
+// Spec mirrors of the core-controller api/v1alpha2 types: catalog fields and
+// what a workflow needs to dispatch. Launch fields (image, env, resources)
+// are core-controller's.
 
-type toolSpec struct {
-	Description       string   `json:"description"`
-	Input             string   `json:"input"`
-	Output            string   `json:"output"`
+type accessSpec struct {
 	AllowedRoles      []string `json:"allowedRoles"`
 	AllowedPrincipals []string `json:"allowedPrincipals,omitempty"`
 	Tier              string   `json:"tier,omitempty"`
-	Approval          string   `json:"approval,omitempty"`
-	AgentRef          string   `json:"agentRef,omitempty"`
+}
+
+type toolIdentitySpec struct {
 	IdentityProviders []string `json:"identityProviders,omitempty"`
 	DefaultIdentity   string   `json:"defaultIdentity,omitempty"`
 }
 
-type agentSpec struct {
-	Description            string   `json:"description"`
-	Input                  string   `json:"input"`
-	Output                 string   `json:"output"`
-	AllowedRoles           []string `json:"allowedRoles"`
-	AllowedPrincipals      []string `json:"allowedPrincipals,omitempty"`
-	Tier                   string   `json:"tier,omitempty"`
-	ApprovalDefault        string   `json:"approvalDefault,omitempty"`
-	ApprovalTimeoutSeconds int32    `json:"approvalTimeoutSeconds,omitempty"`
-	OrchestratorPrompt     string   `json:"orchestratorPrompt,omitempty"`
-	AgentPrompt            string   `json:"agentPrompt,omitempty"`
-	SkillRefs              []string `json:"skillRefs,omitempty"`
-	Model                  string   `json:"model,omitempty"`
-	MaxIterations          int32    `json:"maxIterations,omitempty"`
-	IdentityProviders      []string `json:"identityProviders,omitempty"`
-	ToolRefs               []string `json:"toolRefs,omitempty"`
-	DefaultIdentity        string   `json:"defaultIdentity,omitempty"`
-	AllowedIdentities      []string `json:"allowedIdentities,omitempty"`
-	Observability          *struct {
-		Capture string `json:"capture,omitempty"`
-	} `json:"observability,omitempty"`
-	Skills []struct {
-		Name string `json:"name"`
-	} `json:"skills,omitempty"`
+type catalogSpec struct {
+	Description        string `json:"description"`
+	Input              string `json:"input,omitempty"`
+	Output             string `json:"output,omitempty"`
+	OrchestratorPrompt string `json:"orchestratorPrompt,omitempty"`
 }
 
 type envVarSpec struct {
@@ -54,63 +41,160 @@ type envVarSpec struct {
 	Value string `json:"value"`
 }
 
+type secretKeySpec struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
+}
+
 type secretEnvVarSpec struct {
+	Name      string        `json:"name"`
+	SecretRef secretKeySpec `json:"secretRef"`
+}
+
+// localPackageSpec mirrors api/v1alpha2 LocalToolPackage (ADR 0014): the
+// packaging/execution fields the engine forwards to the executor sidecar.
+type localPackageSpec struct {
+	Runtime   string             `json:"runtime"`
+	Package   string             `json:"package,omitempty"`
+	Version   string             `json:"version,omitempty"`
+	Entry     string             `json:"entry,omitempty"`
+	SourceURL string             `json:"sourceURL,omitempty"`
+	Checksum  string             `json:"checksum,omitempty"`
+	Env       []envVarSpec       `json:"env,omitempty"`
+	SecretEnv []secretEnvVarSpec `json:"secretEnv,omitempty"`
+	Network   bool               `json:"network,omitempty"`
+}
+
+type toolSpec struct {
+	Kind string `json:"kind"`
+	catalogSpec
+	InputSchema    json.RawMessage   `json:"inputSchema,omitempty"`
+	Access         accessSpec        `json:"access"`
+	Approval       string            `json:"approval,omitempty"`
+	Identity       *toolIdentitySpec `json:"identity,omitempty"`
+	TimeoutSeconds int32             `json:"timeoutSeconds,omitempty"`
+	Local          *localPackageSpec `json:"local,omitempty"`
+}
+
+type mcpToolPolicySpec struct {
+	Name     string      `json:"name"`
+	Disabled bool        `json:"disabled,omitempty"`
+	Access   *accessSpec `json:"access,omitempty"`
+	Approval string      `json:"approval,omitempty"`
+	Hidden   bool        `json:"hidden,omitempty"`
+}
+
+type mcpServerObject struct {
+	Spec struct {
+		Access              accessSpec          `json:"access"`
+		Approval            string              `json:"approval,omitempty"`
+		Identity            *toolIdentitySpec   `json:"identity,omitempty"`
+		Tools               []mcpToolPolicySpec `json:"tools,omitempty"`
+		ExposeUnlistedTools bool                `json:"exposeUnlistedTools,omitempty"`
+	} `json:"spec"`
+	Status struct {
+		DiscoveredTools []struct {
+			Name        string          `json:"name"`
+			Description string          `json:"description,omitempty"`
+			InputSchema json.RawMessage `json:"inputSchema,omitempty"`
+		} `json:"discoveredTools,omitempty"`
+	} `json:"status"`
+}
+
+type objectRefSpec struct {
 	Name      string `json:"name"`
-	SecretRef struct {
-		Name string `json:"name"`
-		Key  string `json:"key"`
-	} `json:"secretRef"`
+	Namespace string `json:"namespace,omitempty"`
 }
 
-// localToolSpec mirrors orchestrator/controllers/core-controller/api/v1alpha1.LocalToolSpec
-// (ADR 0014) — catalog fields plus the packaging/execution fields the
-// engine forwards verbatim to the executor sidecar.
-type localToolSpec struct {
-	Description       string             `json:"description"`
-	Input             string             `json:"input"`
-	Output            string             `json:"output"`
-	AllowedRoles      []string           `json:"allowedRoles"`
-	AllowedPrincipals []string           `json:"allowedPrincipals,omitempty"`
-	Tier              string             `json:"tier,omitempty"`
-	Approval          string             `json:"approval,omitempty"`
-	Runtime           string             `json:"runtime"`
-	Package           string             `json:"package,omitempty"`
-	Version           string             `json:"version,omitempty"`
-	Entry             string             `json:"entry,omitempty"`
-	SourceURL         string             `json:"sourceURL,omitempty"`
-	Checksum          string             `json:"checksum,omitempty"`
-	Env               []envVarSpec       `json:"env,omitempty"`
-	SecretEnv         []secretEnvVarSpec `json:"secretEnv,omitempty"`
-	Network           bool               `json:"network,omitempty"`
-	TimeoutSeconds    int32              `json:"timeoutSeconds,omitempty"`
-}
-
-// mcpToolSpec mirrors orchestrator/controllers/core-controller/api/v1alpha1.MCPToolSpec
-// (ADR 0045) — catalog fields plus the proxy coordinates the engine forwards to
-// the mcp-broker. These objects are broker-written and owned by an MCPServer.
-type mcpToolSpec struct {
-	ServerRef         string   `json:"serverRef"`
-	RemoteToolName    string   `json:"remoteToolName"`
-	Description       string   `json:"description"`
-	InputSchema       string   `json:"inputSchema,omitempty"`
-	AllowedRoles      []string `json:"allowedRoles"`
-	AllowedPrincipals []string `json:"allowedPrincipals,omitempty"`
-	Hidden            bool     `json:"hidden,omitempty"`
-	Tier              string   `json:"tier,omitempty"`
-	Approval          string   `json:"approval,omitempty"`
-	IdentityProviders []string `json:"identityProviders,omitempty"`
-	DefaultIdentity   string   `json:"defaultIdentity,omitempty"`
+type toolBindingSpec struct {
+	ToolRef struct {
+		Kind      string `json:"kind"`
+		Name      string `json:"name"`
+		Namespace string `json:"namespace,omitempty"`
+	} `json:"toolRef"`
+	Tools           []string `json:"tools,omitempty"`
+	RequireApproval []string `json:"requireApproval,omitempty"`
+	Approval        string   `json:"approval,omitempty"`
 }
 
 type skillSpec struct {
-	Description       string   `json:"description"`
-	Input             string   `json:"input,omitempty"`
-	Output            string   `json:"output,omitempty"`
-	Markdown          string   `json:"markdown"`
-	ToolRefs          []string `json:"toolRefs,omitempty"`
-	AgentRefs         []string `json:"agentRefs,omitempty"`
+	catalogSpec
+	Markdown     string `json:"markdown,omitempty"`
+	MarkdownFrom *struct {
+		ConfigMapKeyRef secretKeySpec `json:"configMapKeyRef"`
+	} `json:"markdownFrom,omitempty"`
+	Source    *json.RawMessage  `json:"source,omitempty"`
+	Tools     []toolBindingSpec `json:"tools,omitempty"`
+	SubAgents []struct {
+		AgentRef struct {
+			Name string `json:"name"`
+		} `json:"agentRef"`
+	} `json:"subAgents,omitempty"`
 	AllowedPrincipals []string `json:"allowedPrincipals,omitempty"`
 	AllowCallerTools  *bool    `json:"allowCallerTools,omitempty"`
+}
+
+type agentRevisionObject struct {
+	Spec struct {
+		Agent struct {
+			Name string `json:"name"`
+			UID  string `json:"uid"`
+		} `json:"agent"`
+		Runtime struct {
+			Type string `json:"type"`
+		} `json:"runtime"`
+		Catalog      catalogSpec `json:"catalog"`
+		SystemPrompt string      `json:"systemPrompt,omitempty"`
+		Model        *struct {
+			ConfigRef  objectRefSpec `json:"configRef"`
+			Provider   string        `json:"provider"`
+			Model      string        `json:"model"`
+			Endpoint   string        `json:"endpoint,omitempty"`
+			Credential *struct {
+				SecretKeyRef     *secretKeySpec `json:"secretKeyRef,omitempty"`
+				IdentityProvider string         `json:"identityProvider,omitempty"`
+			} `json:"credential,omitempty"`
+		} `json:"model,omitempty"`
+		Tools []struct {
+			Name        string            `json:"name"`
+			Kind        string            `json:"kind"`
+			Target      objectRefSpec     `json:"target"`
+			Execution   string            `json:"execution,omitempty"`
+			RemoteName  string            `json:"remoteName,omitempty"`
+			Description string            `json:"description,omitempty"`
+			Input       string            `json:"input,omitempty"`
+			InputSchema json.RawMessage   `json:"inputSchema,omitempty"`
+			Approval    string            `json:"approval"`
+			Access      accessSpec        `json:"access"`
+			Identity    *toolIdentitySpec `json:"identity,omitempty"`
+			GrantedBy   string            `json:"grantedBy"`
+		} `json:"tools,omitempty"`
+		Skills []struct {
+			Name        string `json:"name"`
+			Description string `json:"description,omitempty"`
+			Markdown    string `json:"markdown,omitempty"`
+			Path        string `json:"path"`
+		} `json:"skills,omitempty"`
+		SubAgents []struct {
+			Name        string `json:"name"`
+			Description string `json:"description,omitempty"`
+		} `json:"subAgents,omitempty"`
+		OutputSchema           json.RawMessage `json:"outputSchema,omitempty"`
+		MaxIterations          int32           `json:"maxIterations,omitempty"`
+		ApprovalTimeoutSeconds int32           `json:"approvalTimeoutSeconds,omitempty"`
+		Access                 accessSpec      `json:"access"`
+		Identity               *struct {
+			IdentityProviders []string `json:"identityProviders,omitempty"`
+			DefaultIdentity   string   `json:"defaultIdentity,omitempty"`
+			AllowedIdentities []string `json:"allowedIdentities,omitempty"`
+		} `json:"identity,omitempty"`
+		Observability *struct {
+			Capture string `json:"capture,omitempty"`
+		} `json:"observability,omitempty"`
+	} `json:"spec"`
+	Status struct {
+		Conditions []metav1.Condition `json:"conditions,omitempty"`
+	} `json:"status"`
 }
 
 func decodeSpec(obj *unstructured.Unstructured, into any) error {
@@ -121,166 +205,381 @@ func decodeSpec(obj *unstructured.Unstructured, into any) error {
 	return runtime.DefaultUnstructuredConverter.FromUnstructured(spec, into)
 }
 
+// decodeJSON decodes a whole object (spec and status) through JSON, which
+// keeps schemaless fields (inputSchema, outputSchema) as raw JSON.
+func decodeJSON(obj *unstructured.Unstructured, into any) error {
+	raw, err := json.Marshal(obj.Object)
+	if err != nil {
+		return fmt.Errorf("%s %q: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		return fmt.Errorf("%s %q: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	return nil
+}
+
+func decodeSpecJSON(obj *unstructured.Unstructured, into any) error {
+	spec, found, err := unstructured.NestedMap(obj.Object, "spec")
+	if err != nil || !found {
+		return fmt.Errorf("%s %q has no spec: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return fmt.Errorf("%s %q: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		return fmt.Errorf("%s %q: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	return nil
+}
+
+// schemaObject is raw when it is a JSON object, else nil: a schema stored as
+// anything else is dropped rather than handed to a model API.
+func schemaObject(raw json.RawMessage) json.RawMessage {
+	trimmed := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(trimmed, "{") || !json.Valid([]byte(trimmed)) {
+		return nil
+	}
+	return json.RawMessage(trimmed)
+}
+
+// DecodeTool reads a Tool (kind job or local, ADR 0010/0014/0065). A local
+// Tool carries LocalExec, which selects the sidecar dispatch path.
 func DecodeTool(obj *unstructured.Unstructured) (ToolDescriptor, error) {
 	var spec toolSpec
-	if err := decodeSpec(obj, &spec); err != nil {
+	if err := decodeSpecJSON(obj, &spec); err != nil {
 		return ToolDescriptor{}, err
 	}
-	return ToolDescriptor{
+	d := ToolDescriptor{
 		ID:                obj.GetName(),
 		Description:       spec.Description,
 		Input:             spec.Input,
 		Output:            spec.Output,
-		AllowedRoles:      spec.AllowedRoles,
-		AllowedPrincipals: spec.AllowedPrincipals,
-		Tier:              spec.Tier,
+		InputSchema:       schemaObject(spec.InputSchema),
+		AllowedRoles:      spec.Access.AllowedRoles,
+		AllowedPrincipals: spec.Access.AllowedPrincipals,
+		Tier:              spec.Access.Tier,
 		Approval:          spec.Approval,
-		AgentRef:          spec.AgentRef,
-		IdentityProviders: spec.IdentityProviders,
-		DefaultIdentity:   spec.DefaultIdentity,
-	}, nil
+	}
+	if spec.Identity != nil {
+		d.IdentityProviders = spec.Identity.IdentityProviders
+		d.DefaultIdentity = spec.Identity.DefaultIdentity
+	}
+	switch spec.Kind {
+	case "job":
+	case "local":
+		if spec.Local == nil {
+			return ToolDescriptor{}, fmt.Errorf("tool %q is kind local without spec.local", obj.GetName())
+		}
+		d.LocalExec = localExec(*spec.Local, spec.TimeoutSeconds)
+	default:
+		return ToolDescriptor{}, fmt.Errorf("tool %q has unknown kind %q", obj.GetName(), spec.Kind)
+	}
+	return d, nil
 }
 
-// DecodeLocalTool reads a LocalTool CR (ADR 0014) into the same
-// ToolDescriptor shape a container Tool produces, so a skill's toolRefs can
-// reference either kind transparently — LocalExec is the marker that
-// distinguishes it, mirroring how AgentRef marks an agent-backed Tool.
-func DecodeLocalTool(obj *unstructured.Unstructured) (ToolDescriptor, error) {
-	var spec localToolSpec
-	if err := decodeSpec(obj, &spec); err != nil {
-		return ToolDescriptor{}, err
-	}
-
+func localExec(l localPackageSpec, timeoutSeconds int32) *LocalExecSpec {
 	var env map[string]string
-	if len(spec.Env) > 0 {
-		env = make(map[string]string, len(spec.Env))
-		for _, e := range spec.Env {
+	if len(l.Env) > 0 {
+		env = make(map[string]string, len(l.Env))
+		for _, e := range l.Env {
 			env[e.Name] = e.Value
 		}
 	}
 	var secretEnv []SecretEnvRef
-	for _, e := range spec.SecretEnv {
+	for _, e := range l.SecretEnv {
 		secretEnv = append(secretEnv, SecretEnvRef{Name: e.Name, SecretName: e.SecretRef.Name, SecretKey: e.SecretRef.Key})
 	}
-
-	return ToolDescriptor{
-		ID:                obj.GetName(),
-		Description:       spec.Description,
-		Input:             spec.Input,
-		Output:            spec.Output,
-		AllowedRoles:      spec.AllowedRoles,
-		AllowedPrincipals: spec.AllowedPrincipals,
-		Tier:              spec.Tier,
-		Approval:          spec.Approval,
-		LocalExec: &LocalExecSpec{
-			Runtime:        spec.Runtime,
-			Package:        spec.Package,
-			Version:        spec.Version,
-			Entry:          spec.Entry,
-			SourceURL:      spec.SourceURL,
-			Checksum:       spec.Checksum,
-			Env:            env,
-			SecretEnv:      secretEnv,
-			Network:        spec.Network,
-			TimeoutSeconds: spec.TimeoutSeconds,
-		},
-	}, nil
-}
-
-// DecodeMCPTool reads an MCPTool CR (ADR 0045) into the same ToolDescriptor
-// shape every other tool kind produces, so a skill's toolRefs reference it
-// transparently — MCPExec is the marker that distinguishes it, as LocalExec
-// marks a LocalTool and AgentRef an agent-backed Tool. The IdentityProviders it
-// carries are resolved into the caller's own delegated token at dispatch, never
-// baked in here.
-func DecodeMCPTool(obj *unstructured.Unstructured) (ToolDescriptor, error) {
-	var spec mcpToolSpec
-	if err := decodeSpec(obj, &spec); err != nil {
-		return ToolDescriptor{}, err
+	return &LocalExecSpec{
+		Runtime:        l.Runtime,
+		Package:        l.Package,
+		Version:        l.Version,
+		Entry:          l.Entry,
+		SourceURL:      l.SourceURL,
+		Checksum:       l.Checksum,
+		Env:            env,
+		SecretEnv:      secretEnv,
+		Network:        l.Network,
+		TimeoutSeconds: timeoutSeconds,
 	}
-	return ToolDescriptor{
-		ID:          obj.GetName(),
-		Description: spec.Description,
-		// Input carries the schema so EmbeddingText() vectorizes
-		// "description\n\nInput: <schema>" — byte-identical to the text the TS
-		// engine embeds (toMCPToolDescriptor folds inputSchema into the embedded
-		// description), so the same MCPTool CR ranks the same in retrieval on
-		// either engine (ADR 0045 §2).
-		Input:             spec.InputSchema,
-		AllowedRoles:      spec.AllowedRoles,
-		AllowedPrincipals: spec.AllowedPrincipals,
-		Tier:              spec.Tier,
-		Approval:          spec.Approval,
-		Hidden:            spec.Hidden,
-		IdentityProviders: spec.IdentityProviders,
-		DefaultIdentity:   spec.DefaultIdentity,
-		MCPExec: &MCPExecSpec{
-			ServerRef:      spec.ServerRef,
-			RemoteToolName: spec.RemoteToolName,
-			InputSchema:    spec.InputSchema,
-		},
-	}, nil
 }
 
-func DecodeAgent(obj *unstructured.Unstructured) (AgentDescriptor, error) {
-	var spec agentSpec
-	if err := decodeSpec(obj, &spec); err != nil {
-		return AgentDescriptor{}, err
+// MCPToolName is an MCP tool's descriptor id and manifest name:
+// "<server>__<tool>", characters outside [A-Za-z0-9_-] replaced, capped at 64.
+// Mirrors core-controller's mcpToolName, so an id in the catalog is the name
+// in every AgentRevision.
+func MCPToolName(server, tool string) string {
+	clean := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+				return r
+			}
+			return '_'
+		}, s)
 	}
-	return AgentDescriptor{
-		ID:                     obj.GetName(),
-		StepToolRef:            obj.GetAnnotations()[StepToolAnnotation],
-		Bridged:                obj.GetAnnotations()[BridgedAnnotation] == "true",
-		Description:            spec.Description,
-		Input:                  spec.Input,
-		Output:                 spec.Output,
-		AllowedRoles:           spec.AllowedRoles,
-		AllowedPrincipals:      spec.AllowedPrincipals,
-		Tier:                   spec.Tier,
-		ApprovalDefault:        spec.ApprovalDefault,
-		ApprovalTimeoutSeconds: spec.ApprovalTimeoutSeconds,
-		OrchestratorPrompt:     spec.OrchestratorPrompt,
-		AgentPrompt:            spec.AgentPrompt,
-		SkillRefs:              spec.SkillRefs,
-		Model:                  spec.Model,
-		MaxIterations:          spec.MaxIterations,
-		IdentityProviders:      spec.IdentityProviders,
-		DefaultIdentity:        spec.DefaultIdentity,
-		AllowedIdentities:      spec.AllowedIdentities,
-		ContentCapture: func() string {
-			if spec.Observability == nil {
-				return ""
-			}
-			return spec.Observability.Capture
-		}(),
-		ToolRefs: spec.ToolRefs,
-		FileSkills: func() []string {
-			var names []string
-			for _, s := range spec.Skills {
-				names = append(names, s.Name)
-			}
-			return names
-		}(),
-	}, nil
+	name := clean(server) + "__" + clean(tool)
+	if len(name) <= 64 {
+		return name
+	}
+	sum := sha256.Sum256([]byte(server + "/" + tool))
+	return name[:55] + "_" + hex.EncodeToString(sum[:])[:8]
 }
 
-// DecodeSkill returns the skill without EffectiveRoles/Unrestricted;
-// DeriveSkillAccess fills those in against the current tool/agent catalogs.
-func DecodeSkill(obj *unstructured.Unstructured) (SkillDescriptor, error) {
+// DecodeMCPServer reads the tools an MCPServer exposes (ADR 0045, 0065), one
+// descriptor each, sorted by id. Exposure is default-deny: a discovered tool
+// is exposed when spec.tools lists it (and it is not disabled), or when it is
+// unlisted and exposeUnlistedTools is set. A tool not yet discovered has no
+// schema to offer, so it is not exposed until the broker reports it.
+func DecodeMCPServer(obj *unstructured.Unstructured) ([]ToolDescriptor, error) {
+	var s mcpServerObject
+	if err := decodeJSON(obj, &s); err != nil {
+		return nil, err
+	}
+	server := obj.GetName()
+	policy := map[string]mcpToolPolicySpec{}
+	for _, p := range s.Spec.Tools {
+		policy[p.Name] = p
+	}
+	var out []ToolDescriptor
+	for _, d := range s.Status.DiscoveredTools {
+		p, listed := policy[d.Name]
+		if (listed && p.Disabled) || (!listed && !s.Spec.ExposeUnlistedTools) {
+			continue
+		}
+		acc := s.Spec.Access
+		if p.Access != nil {
+			acc = *p.Access
+		}
+		approval := p.Approval
+		if approval == "" {
+			approval = s.Spec.Approval
+		}
+		schema := schemaObject(d.InputSchema)
+		td := ToolDescriptor{
+			ID:          MCPToolName(server, d.Name),
+			Description: d.Description,
+			// Input carries the schema so EmbeddingText() vectorizes
+			// "description\n\nInput: <schema>", as it did for MCPTool.
+			Input:             string(schema),
+			InputSchema:       schema,
+			AllowedRoles:      acc.AllowedRoles,
+			AllowedPrincipals: acc.AllowedPrincipals,
+			Tier:              acc.Tier,
+			Approval:          approval,
+			Hidden:            p.Hidden,
+			MCPExec:           &MCPExecSpec{ServerRef: server, RemoteToolName: d.Name, InputSchema: string(schema)},
+		}
+		if s.Spec.Identity != nil {
+			td.IdentityProviders = s.Spec.Identity.IdentityProviders
+			td.DefaultIdentity = s.Spec.Identity.DefaultIdentity
+		}
+		out = append(out, td)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// ConfigMapReader reads one ConfigMap key, for a Skill's markdownFrom.
+type ConfigMapReader func(name, key string) (string, error)
+
+// ErrSkillNotInEngine is returned for a Skill whose content is a file bundle
+// (spec.source): only a pod runtime can mount one, so the in-engine planner
+// is never offered it. A revision still carries it to its pod.
+var ErrSkillNotInEngine = errors.New("a file-bundle skill (spec.source) is mounted into agent pods and is not offered in-engine")
+
+// approvalRank orders approvals: never < auto < always.
+func approvalRank(a string) int {
+	switch strings.ToLower(strings.TrimSpace(a)) {
+	case "always":
+		return 2
+	case "auto":
+		return 1
+	}
+	return 0
+}
+
+// StricterApproval returns the stricter of two approvals ("" counts as none).
+func StricterApproval(a, b string) string {
+	if approvalRank(b) > approvalRank(a) {
+		return b
+	}
+	return a
+}
+
+// DecodeSkill reads a Skill (ADR 0065 §1). EffectiveRoles and the private
+// scope are left to DeriveSkillAccess, which also expands whole-server MCP
+// bindings into tool ids. readCM resolves markdownFrom; nil refuses one.
+func DecodeSkill(obj *unstructured.Unstructured, readCM ConfigMapReader) (SkillDescriptor, error) {
 	var spec skillSpec
-	if err := decodeSpec(obj, &spec); err != nil {
+	if err := decodeSpecJSON(obj, &spec); err != nil {
 		return SkillDescriptor{}, err
 	}
-	return SkillDescriptor{
+	d := SkillDescriptor{
 		ID:               obj.GetName(),
 		Description:      spec.Description,
 		Input:            spec.Input,
 		Output:           spec.Output,
 		Markdown:         spec.Markdown,
-		ToolIDs:          spec.ToolRefs,
-		AgentIDs:         spec.AgentRefs,
 		AllowCallerTools: spec.AllowCallerTools,
 		// Copied as authored; DeriveSkillAccess turns it into the effective scope.
 		AllowedPrincipals: spec.AllowedPrincipals,
-	}, nil
+	}
+	switch {
+	case spec.Source != nil:
+		return SkillDescriptor{}, ErrSkillNotInEngine
+	case spec.MarkdownFrom != nil:
+		if readCM == nil {
+			return SkillDescriptor{}, fmt.Errorf("skill %q reads its markdown from a ConfigMap, and no ConfigMap reader is configured", obj.GetName())
+		}
+		ref := spec.MarkdownFrom.ConfigMapKeyRef
+		text, err := readCM(ref.Name, ref.Key)
+		if err != nil {
+			return SkillDescriptor{}, fmt.Errorf("skill %q markdownFrom %s/%s: %w", obj.GetName(), ref.Name, ref.Key, err)
+		}
+		d.Markdown = text
+	}
+
+	approve := func(id, a string) {
+		if a == "" {
+			return
+		}
+		if d.ToolApprovals == nil {
+			d.ToolApprovals = map[string]string{}
+		}
+		d.ToolApprovals[id] = StricterApproval(d.ToolApprovals[id], a)
+	}
+	for _, b := range spec.Tools {
+		switch b.ToolRef.Kind {
+		case ToolKindMCPServer:
+			if len(b.Tools) == 0 {
+				d.ToolServers = append(d.ToolServers, b.ToolRef.Name)
+				approve(serverApprovalKey(b.ToolRef.Name), b.Approval)
+				continue
+			}
+			for _, t := range b.Tools {
+				id := MCPToolName(b.ToolRef.Name, t)
+				d.ToolIDs = append(d.ToolIDs, id)
+				approve(id, b.Approval)
+			}
+			for _, t := range b.RequireApproval {
+				approve(MCPToolName(b.ToolRef.Name, t), "always")
+			}
+		default: // Tool
+			d.ToolIDs = append(d.ToolIDs, b.ToolRef.Name)
+			approve(b.ToolRef.Name, b.Approval)
+		}
+	}
+	for _, s := range spec.SubAgents {
+		d.AgentIDs = append(d.AgentIDs, s.AgentRef.Name)
+	}
+	return d, nil
+}
+
+// serverApprovalKey is the ToolApprovals key of a whole-server binding's
+// approval, applied to each of its tools when the binding is expanded.
+func serverApprovalKey(server string) string { return "mcpserver:" + server }
+
+// ServingRevision is an Agent's status.servingRevision: the revision new runs
+// use. Empty when it has none.
+func ServingRevision(agent *unstructured.Unstructured) string {
+	name, _, _ := unstructured.NestedString(agent.Object, "status", "servingRevision")
+	return name
+}
+
+// DecodeAgentRevision reads the descriptor of Agent agent from its serving
+// AgentRevision rev (docs/adr/0065 §2). It refuses a revision that is not
+// Ready or was compiled from another Agent, so an Agent is offered only when
+// it can be launched.
+func DecodeAgentRevision(agent, rev *unstructured.Unstructured) (AgentDescriptor, error) {
+	var r agentRevisionObject
+	if err := decodeJSON(rev, &r); err != nil {
+		return AgentDescriptor{}, err
+	}
+	if r.Spec.Agent.Name != agent.GetName() || (r.Spec.Agent.UID != "" && agent.GetUID() != "" && r.Spec.Agent.UID != string(agent.GetUID())) {
+		return AgentDescriptor{}, fmt.Errorf("AgentRevision %q belongs to Agent %q, not %q", rev.GetName(), r.Spec.Agent.Name, agent.GetName())
+	}
+	if c := condition(r.Status.Conditions, "Ready"); c == nil || c.Status != metav1.ConditionTrue {
+		return AgentDescriptor{}, fmt.Errorf("AgentRevision %q is not Ready", rev.GetName())
+	}
+	spec := r.Spec
+	d := AgentDescriptor{
+		ID:                     agent.GetName(),
+		Description:            spec.Catalog.Description,
+		Input:                  spec.Catalog.Input,
+		Output:                 spec.Catalog.Output,
+		OrchestratorPrompt:     spec.Catalog.OrchestratorPrompt,
+		AllowedRoles:           spec.Access.AllowedRoles,
+		AllowedPrincipals:      spec.Access.AllowedPrincipals,
+		Tier:                   spec.Access.Tier,
+		Revision:               rev.GetName(),
+		Runtime:                spec.Runtime.Type,
+		SystemPrompt:           spec.SystemPrompt,
+		OutputSchema:           schemaObject(spec.OutputSchema),
+		MaxIterations:          spec.MaxIterations,
+		ApprovalTimeoutSeconds: spec.ApprovalTimeoutSeconds,
+	}
+	if m := spec.Model; m != nil {
+		ref := &ModelRef{Provider: m.Provider, Model: m.Model, Endpoint: m.Endpoint, Namespace: m.ConfigRef.Namespace}
+		if ref.Namespace == "" {
+			ref.Namespace = rev.GetNamespace()
+		}
+		if c := m.Credential; c != nil {
+			if c.SecretKeyRef != nil {
+				ref.SecretName, ref.SecretKey = c.SecretKeyRef.Name, c.SecretKeyRef.Key
+			}
+			ref.IdentityProvider = c.IdentityProvider
+		}
+		d.Model = ref
+	}
+	if id := spec.Identity; id != nil {
+		d.IdentityProviders = id.IdentityProviders
+		d.DefaultIdentity = id.DefaultIdentity
+		d.AllowedIdentities = id.AllowedIdentities
+	}
+	if spec.Observability != nil {
+		d.ContentCapture = spec.Observability.Capture
+	}
+	for _, t := range spec.Tools {
+		at := AgentTool{
+			Name:              t.Name,
+			Kind:              t.Kind,
+			Target:            t.Target.Name,
+			TargetNamespace:   t.Target.Namespace,
+			Execution:         t.Execution,
+			RemoteName:        t.RemoteName,
+			Description:       t.Description,
+			Input:             t.Input,
+			InputSchema:       schemaObject(t.InputSchema),
+			Approval:          t.Approval,
+			AllowedRoles:      t.Access.AllowedRoles,
+			AllowedPrincipals: t.Access.AllowedPrincipals,
+			Tier:              t.Access.Tier,
+			GrantedBy:         t.GrantedBy,
+		}
+		if t.Identity != nil {
+			at.IdentityProviders = t.Identity.IdentityProviders
+			at.DefaultIdentity = t.Identity.DefaultIdentity
+		}
+		d.Tools = append(d.Tools, at)
+	}
+	for _, s := range spec.Skills {
+		path := s.Path
+		if path == "" {
+			path = SkillsDir + "/" + s.Name
+		}
+		d.Skills = append(d.Skills, AgentSkill{Name: s.Name, Description: s.Description, Markdown: s.Markdown, Path: path})
+	}
+	for _, s := range spec.SubAgents {
+		d.SubAgents = append(d.SubAgents, AgentSubAgent{Name: s.Name, Description: s.Description})
+	}
+	return d, nil
+}
+
+func condition(conds []metav1.Condition, t string) *metav1.Condition {
+	for i := range conds {
+		if conds[i].Type == t {
+			return &conds[i]
+		}
+	}
+	return nil
 }

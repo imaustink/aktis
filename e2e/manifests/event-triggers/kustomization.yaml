@@ -19,7 +19,7 @@ patches:
   - target: { kind: EventTrigger, name: factory-intake }
     patch: |
       $patch: delete
-      apiVersion: core.aktis.ai/v1alpha1
+      apiVersion: core.aktis.ai/v1alpha2
       kind: EventTrigger
       metadata:
         name: factory-intake
@@ -44,7 +44,7 @@ patches:
   - target: { kind: EventTrigger, name: "factory-(checks|coordinate|fix|handoff|park|phase|plan|review|triage|triage-stacked)" }
     patch: |
       $patch: delete
-      apiVersion: core.aktis.ai/v1alpha1
+      apiVersion: core.aktis.ai/v1alpha2
       kind: EventTrigger
       metadata:
         name: ignored
@@ -54,14 +54,14 @@ patches:
   - target: { kind: EventSource, name: pr-conflicts }
     patch: |
       $patch: delete
-      apiVersion: core.aktis.ai/v1alpha1
+      apiVersion: core.aktis.ai/v1alpha2
       kind: EventSource
       metadata:
         name: pr-conflicts
   - target: { kind: EventTrigger, name: factory-resync }
     patch: |
       $patch: delete
-      apiVersion: core.aktis.ai/v1alpha1
+      apiVersion: core.aktis.ai/v1alpha2
       kind: EventTrigger
       metadata:
         name: factory-resync

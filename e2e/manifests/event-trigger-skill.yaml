@@ -18,10 +18,10 @@
 # until the next run re-applies it -- the trigger controller watches Skills, so
 # re-applying re-resolves it without touching the trigger.
 #
-# No toolRefs/agentRefs: an UNRESTRICTED skill (ADR 0011) -- reachable by the
+# No tools/subAgents: an UNRESTRICTED skill (ADR 0011) -- reachable by the
 # gateway's own service identity, which is what a CI event (a source with no
 # `sender`) runs as, and needing no authorization pre-flight.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Skill
 metadata:
   name: e2e-ci-failure-skill

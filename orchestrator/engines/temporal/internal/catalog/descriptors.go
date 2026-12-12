@@ -1,11 +1,14 @@
-// Package catalog decodes Aktis's Tool/Skill/Agent custom
-// resources (core.aktis.ai/v1alpha1) into the descriptors this
-// system indexes and retrieves. Launch details (image, env, resources) stay
-// with the upstream controller — a ToolRun only needs the tool's name — so
-// descriptors carry catalog metadata only.
+// Package catalog decodes Aktis's catalog custom resources
+// (core.aktis.ai/v1alpha2: Tool, Skill, MCPServer, and each Agent's serving
+// AgentRevision) into the descriptors this system indexes and retrieves.
+// Launch details (image, env, resources) stay with core-controller — a ToolRun
+// only needs the tool's name, an AgentRun its revision — so descriptors carry
+// catalog metadata plus what a workflow needs to check and dispatch a call.
 package catalog
 
 import (
+	"encoding/json"
+
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/access"
@@ -13,15 +16,27 @@ import (
 
 const (
 	Group   = "core.aktis.ai"
-	Version = "v1alpha1"
+	Version = "v1alpha2"
 )
 
 var (
-	ToolGVR      = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "tools"}
-	SkillGVR     = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "skills"}
-	AgentGVR     = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "agents"}
-	LocalToolGVR = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "localtools"}
-	MCPToolGVR   = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "mcptools"}
+	ToolGVR          = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "tools"}
+	SkillGVR         = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "skills"}
+	AgentGVR         = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "agents"}
+	AgentRevisionGVR = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "agentrevisions"}
+	MCPServerGVR     = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "mcpservers"}
+)
+
+// AgentRuntime types (AgentRuntime.spec.type, docs/adr/0065 §1). The type,
+// copied into each AgentRevision, picks the workflow an agent runs on.
+const (
+	// RuntimeBuiltin is the engine-hosted loop (AgentWorkflow): no pod.
+	RuntimeBuiltin = "builtin"
+	// RuntimeClaudeCode, RuntimeOpencode and RuntimeBYO are pod runtimes
+	// driven over runtime contract v2 (BridgedAgentWorkflow).
+	RuntimeClaudeCode = "claudeCode"
+	RuntimeOpencode   = "opencode"
+	RuntimeBYO        = "byo"
 )
 
 type ToolDescriptor struct {
@@ -43,12 +58,19 @@ type ToolDescriptor struct {
 	// see workflows.resolveApproval.
 	Approval string `json:"approval,omitempty"`
 
-	AgentRef string `json:"agentRef,omitempty"` // set = agent-backed tool
+	// InputSchema is the tool's JSON Schema (Tool.spec.inputSchema, or an MCP
+	// tool's discovered schema), when it has one.
+	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
 
-	// Hidden keeps a tool REFERENCEABLE by id (a Skill's/Agent's refs, an
-	// MCPServer exposure marked hidden) but out of semantic retrieval
-	// (ADR 0008). Container Tools and LocalTools leave it false; a knowledge
-	// base's scoped tools and hidden MCPTools set it.
+	// AgentRef marks an agent offered as a tool: a Skill's subAgents, adapted
+	// by the workflow (adaptAgentAsTool). No Tool CR sets it: v1alpha2 removed
+	// the agent-backed Tool (docs/adr/0065).
+	AgentRef string `json:"agentRef,omitempty"`
+
+	// Hidden keeps a tool REFERENCEABLE by id (a Skill's bindings, an
+	// MCPServer tool marked hidden) but out of semantic retrieval (ADR 0008).
+	// Tools leave it false; a knowledge base's scoped tools and hidden MCP
+	// tools set it.
 	Hidden bool `json:"hidden,omitempty"`
 
 	// IdentityProviders names the external identities the caller must have
@@ -64,9 +86,10 @@ type ToolDescriptor struct {
 	// (docs/adr/0049 step 5). Container Tools and MCPTools only.
 	DefaultIdentity string `json:"defaultIdentity,omitempty"`
 
-	// LocalExec, when set, means this descriptor came from a LocalTool CR
-	// (ADR 0014) rather than a Tool CR: it is never launched as a k8s Job,
-	// but dispatched in-pod to the matching per-language executor sidecar.
+	// LocalExec, when set, means this descriptor came from a Tool of kind
+	// local (ADR 0014; formerly the LocalTool kind): it is never launched as a
+	// k8s Job, but dispatched in-pod to the matching per-language executor
+	// sidecar.
 	LocalExec *LocalExecSpec `json:"localExec,omitempty"`
 
 	// KnowledgeBaseExec, when set, means this descriptor was DERIVED from a
@@ -75,8 +98,8 @@ type ToolDescriptor struct {
 	// of launch — and carries what that path needs.
 	KnowledgeBaseExec *KnowledgeBaseExecSpec `json:"knowledgeBaseExec,omitempty"`
 
-	// MCPExec, when set, means this descriptor came from an MCPTool CR
-	// (ADR 0045): the tool is proxied to a Model Context Protocol server through
+	// MCPExec, when set, means this descriptor is one tool an MCPServer
+	// exposes (ADR 0045, 0065): the tool is proxied to a Model Context Protocol server through
 	// the mcp-broker rather than launched. Like LocalExec/AgentRef it is the
 	// marker that selects a dispatch path — here, one tools/call relayed through
 	// the broker under the caller's own delegated token. The engine never speaks
@@ -84,9 +107,8 @@ type ToolDescriptor struct {
 	MCPExec *MCPExecSpec `json:"mcpExec,omitempty"`
 }
 
-// MCPExecSpec mirrors the dispatch-relevant fields of MCPToolSpec
-// (orchestrator/controllers/core-controller/api/v1alpha1/mcptool_types.go, ADR 0045): which
-// server to reach and which remote tool to call. The broker holds the MCP
+// MCPExecSpec is what a call to one MCP server tool needs (ADR 0045, 0065):
+// which MCPServer to reach and which remote tool to call. The broker holds the MCP
 // session; this carries only what the proxy call needs. The caller's delegated
 // token is resolved from ToolDescriptor.IdentityProviders at dispatch and never
 // rides this descriptor.
@@ -124,7 +146,7 @@ type KnowledgeBaseExecMember struct {
 // the generated tool rather than looked up again at call time.
 //
 // The tool descriptor is already the contract between indexing and execution,
-// and it is already resolved by the selected skill's toolRefs — so putting the
+// and it is already resolved by the selected skill's tools — so putting the
 // membership here means the executing side needs no second source of truth that
 // could disagree with the one the planner was offered.
 type KnowledgeBaseExecSpec struct {
@@ -147,8 +169,8 @@ type SecretEnvRef struct {
 	SecretKey  string `json:"secretKey"`
 }
 
-// LocalExecSpec mirrors LocalToolSpec (orchestrator/controllers/core-controller/api/
-// v1alpha1/localtool_types.go, ADR 0014): packaged code fetched by and run
+// LocalExecSpec mirrors a local Tool's spec.local (core-controller api/v1alpha2
+// LocalToolPackage, ADR 0014) plus its timeoutSeconds: packaged code fetched by and run
 // inside a per-language executor sidecar, over a pod-local unix socket,
 // instead of a k8s Job.
 type LocalExecSpec struct {
@@ -164,26 +186,115 @@ type LocalExecSpec struct {
 	TimeoutSeconds int32             `json:"timeoutSeconds,omitempty"`
 }
 
-// StepToolAnnotation on an Agent CR marks it as a checkpoint-resume pod
-// agent: each work step runs the named Tool as a one-shot Job speaking the
-// messaging.AgentStepResult envelope. This is a durable-agents extension —
-// upstream's Agent.spec.image/AgentRun launch path is unused for these.
-const StepToolAnnotation = "durable-agents.dev/step-tool"
+// ModelRef is an agent's model as its revision resolved it (ModelConfig,
+// docs/adr/0065 §1): the only place a model is named. Credential fields are
+// references, never values; the builtin loop reads the Secret per call.
+type ModelRef struct {
+	// Provider is anthropic, openai or openai-compatible.
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	// Endpoint is the API base URL, when not the provider's default.
+	Endpoint string `json:"endpoint,omitempty"`
+	// Namespace is the ModelConfig's, where its credential Secret lives.
+	Namespace string `json:"namespace,omitempty"`
+	// SecretName/SecretKey: the credential's Secret key (secretKeyRef).
+	SecretName string `json:"secretName,omitempty"`
+	SecretKey  string `json:"secretKey,omitempty"`
+	// IdentityProvider: a per-caller credential instead of a Secret.
+	IdentityProvider string `json:"identityProvider,omitempty"`
+}
 
-// BridgedAnnotation on an Agent CR marks it as an UNMODIFIED upstream pod
-// agent: launched as an ordinary AgentRun and driven over the existing
-// bidirectional agent protocol (over HTTP to the engine gateway, docs/adr/0064
-// §3), with a workflow holding the durable half of the conversation.
-//
-// This is how claude-code-swe-agent and opencode-swe-agent run here without
-// being rewritten. Their images, their protocol, their CR — only the thing
-// waiting on them changes.
-const BridgedAnnotation = "durable-agents.dev/bridged"
+// Tool binding kinds (ToolBinding.toolRef.kind, AgentRevision tools[].kind).
+const (
+	ToolKindTool      = "Tool"
+	ToolKindMCPServer = "MCPServer"
+)
 
-// AgentSkillsDir is where core-controller mounts an Agent's file skills in its
-// run pod, one directory per skill (its skillsMountDir; docs/adr/0051).
-const AgentSkillsDir = "/etc/aktis/skills"
+// AgentTool is one entry of a revision's tool manifest (AgentRevision
+// spec.tools): a tool the agent may call, with its effective approval and
+// access already worked out by core-controller.
+type AgentTool struct {
+	// Name is what the agent calls it: the Tool's name, or
+	// "<server>__<tool>" for an MCP tool.
+	Name string `json:"name"`
+	// Kind is Tool or MCPServer.
+	Kind string `json:"kind"`
+	// Target and TargetNamespace name the Tool or MCPServer.
+	Target          string `json:"target"`
+	TargetNamespace string `json:"targetNamespace,omitempty"`
+	// Execution is a Tool's kind: job or local. Empty for MCP.
+	Execution string `json:"execution,omitempty"`
+	// RemoteName is the MCP tool's name on its server.
+	RemoteName  string          `json:"remoteName,omitempty"`
+	Description string          `json:"description,omitempty"`
+	Input       string          `json:"input,omitempty"`
+	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
+	// Approval is the effective policy (never, auto, always).
+	Approval          string   `json:"approval,omitempty"`
+	AllowedRoles      []string `json:"allowedRoles"`
+	AllowedPrincipals []string `json:"allowedPrincipals,omitempty"`
+	Tier              string   `json:"tier,omitempty"`
+	IdentityProviders []string `json:"identityProviders,omitempty"`
+	DefaultIdentity   string   `json:"defaultIdentity,omitempty"`
+	// GrantedBy is "template" or "skill:<namespace>/<name>".
+	GrantedBy string `json:"grantedBy,omitempty"`
+}
 
+// Audience is who may call this tool through the agent.
+func (t AgentTool) Audience() access.Audience {
+	return access.Of(t.AllowedRoles, t.AllowedPrincipals)
+}
+
+// Descriptor is the tool as the dispatch paths take it. A job Tool runs as a
+// ToolRun of its target; an MCP tool through the mcp-broker. A local Tool's
+// package is not in the revision: the caller fills LocalExec from the Tool
+// (activities.ResolveAgentTools).
+func (t AgentTool) Descriptor() ToolDescriptor {
+	d := ToolDescriptor{
+		ID:                t.Name,
+		Description:       t.Description,
+		Input:             t.Input,
+		InputSchema:       t.InputSchema,
+		AllowedRoles:      t.AllowedRoles,
+		AllowedPrincipals: t.AllowedPrincipals,
+		Tier:              t.Tier,
+		Approval:          t.Approval,
+		IdentityProviders: t.IdentityProviders,
+		DefaultIdentity:   t.DefaultIdentity,
+	}
+	if t.Kind == ToolKindMCPServer {
+		d.MCPExec = &MCPExecSpec{ServerRef: t.Target, RemoteToolName: t.RemoteName, InputSchema: string(t.InputSchema)}
+	}
+	return d
+}
+
+// AgentSkill is one skill of a revision (AgentRevision spec.skills).
+type AgentSkill struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Markdown is the text of a markdown or markdownFrom skill; the builtin
+	// loop folds it into the system prompt.
+	Markdown string `json:"markdown,omitempty"`
+	// Path is the skill's directory in an agent pod (under SkillsDir), where
+	// core-controller mounts the revision's skills.
+	Path string `json:"path"`
+}
+
+// AgentSubAgent is an Agent this one may delegate to (AgentRevision
+// spec.subAgents). It runs from its own serving revision at call time.
+type AgentSubAgent struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// SkillsDir is where core-controller mounts a revision's skills in its run
+// pod, one directory per skill (core-controller api/v1alpha2 SkillsMountDir,
+// docs/adr/0065 §3.5).
+const SkillsDir = "/etc/aktis/skills"
+
+// AgentDescriptor is an Agent as its serving AgentRevision compiled it
+// (docs/adr/0065 §2). An Agent with no Ready serving revision has no
+// descriptor: it is neither offered nor launchable.
 type AgentDescriptor struct {
 	ID           string   `json:"id"`
 	Description  string   `json:"description"`
@@ -196,22 +307,25 @@ type AgentDescriptor struct {
 	// on top of AllowedRoles (ADR 0060). Empty means public.
 	AllowedPrincipals []string `json:"allowedPrincipals,omitempty"`
 
-	// ApprovalDefault is the fallback tool-approval policy (ADR 0003) for tools
-	// this agent calls that do not set their own Approval. A tool's own Approval
-	// wins over this default (most-specific-wins; see workflows.resolveApproval).
-	ApprovalDefault string `json:"approvalDefault,omitempty"`
+	// Revision is the AgentRevision this descriptor was read from: the one a
+	// new run of this agent starts on (AgentRun.spec.revisionRef).
+	Revision string `json:"revision,omitempty"`
+
+	// Runtime is the revision's runtime type (RuntimeBuiltin, ...). It picks
+	// the workflow: builtin runs in-engine, every other type is a pod.
+	Runtime string `json:"runtime,omitempty"`
 
 	// ApprovalTimeoutSeconds bounds how long this agent's tool calls wait for a
 	// human approval decision before degrading gracefully (ADR 0003). Zero means
 	// the engine default (15m).
 	ApprovalTimeoutSeconds int32 `json:"approvalTimeoutSeconds,omitempty"`
 
-	OrchestratorPrompt string   `json:"orchestratorPrompt,omitempty"`
-	AgentPrompt        string   `json:"agentPrompt,omitempty"`
-	SkillRefs          []string `json:"skillRefs,omitempty"`
-	Model              string   `json:"model,omitempty"`
-	MaxIterations      int32    `json:"maxIterations,omitempty"`
-	IdentityProviders  []string `json:"identityProviders,omitempty"`
+	OrchestratorPrompt string          `json:"orchestratorPrompt,omitempty"`
+	SystemPrompt       string          `json:"systemPrompt,omitempty"`
+	Model              *ModelRef       `json:"model,omitempty"`
+	OutputSchema       json.RawMessage `json:"outputSchema,omitempty"`
+	MaxIterations      int32           `json:"maxIterations,omitempty"`
+	IdentityProviders  []string        `json:"identityProviders,omitempty"`
 
 	// DefaultIdentity / AllowedIdentities are the Agent's identity mode
 	// declarations (docs/adr/0049): which identity its runs act as on their
@@ -226,40 +340,51 @@ type AgentDescriptor struct {
 	// traces, up to the deployment ceiling. Anything else is metadata.
 	ContentCapture string `json:"contentCapture,omitempty"`
 
-	// ToolRefs names the Tool CRs this agent's OWN loop may call (upstream
-	// ADR 0028), as opposed to SkillRefs, which is prompt material. Resolved
-	// by id against the whole catalog rather than through RBAC-filtered
-	// retrieval: the question is which tools the OPERATOR declared this agent
-	// may call, not which tools the walk-in caller may reach. Re-validated at
-	// call time — the CRD-level check upstream performs is a static-config
-	// sanity check, not the authorization boundary.
-	ToolRefs []string `json:"toolRefs,omitempty"`
+	// Tools is the revision's tool manifest: every tool this agent may call,
+	// with effective approval and access. A call is checked against it, and
+	// against the caller's access to the entry, every time.
+	Tools []AgentTool `json:"tools,omitempty"`
 
-	// FileSkills names the Agent's file-based skill bundles (spec.skills,
-	// docs/adr/0051), which core-controller mounts in the run pod at
-	// AgentSkillsDir/<name>. Listed in the run's `config` (docs/adr/0065 §3).
-	FileSkills []string `json:"fileSkills,omitempty"`
+	// Skills are the revision's skills.
+	Skills []AgentSkill `json:"skills,omitempty"`
 
-	// StepToolRef (from StepToolAnnotation) switches execution from the
-	// declarative agent loop to checkpoint-resume Jobs of the named tool.
-	StepToolRef string `json:"stepToolRef,omitempty"`
+	// SubAgents are the agents this one may delegate to.
+	SubAgents []AgentSubAgent `json:"subAgents,omitempty"`
 
-	// Bridged (from BridgedAnnotation) runs this agent as an unmodified
-	// upstream AgentRun over the agent protocol. Mutually exclusive with
-	// StepToolRef; if both are set, StepToolRef wins, because a step tool is a
-	// concrete statement about how the image behaves while Bridged is a
-	// statement about which transport to use.
-	Bridged bool `json:"bridged,omitempty"`
+	// LegacyStepToolRef and LegacyBridged are the v1alpha1 annotations as
+	// descriptors recorded them in workflow history before v1alpha2. Never
+	// set now; read only so a conversation replaying a turn from before the
+	// cutover starts the same child workflow type it did then.
+	LegacyStepToolRef string `json:"stepToolRef,omitempty"`
+	LegacyBridged     bool   `json:"bridged,omitempty"`
+}
+
+// PodRuntime reports whether the agent runs in a pod (an AgentRun).
+func (a AgentDescriptor) PodRuntime() bool {
+	switch a.Runtime {
+	case RuntimeClaudeCode, RuntimeOpencode, RuntimeBYO:
+		return true
+	}
+	return false
 }
 
 type SkillDescriptor struct {
-	ID          string   `json:"id"`
-	Description string   `json:"description"`
-	Input       string   `json:"input,omitempty"`
-	Output      string   `json:"output,omitempty"`
-	Markdown    string   `json:"markdown"`
-	ToolIDs     []string `json:"toolIds,omitempty"`
-	AgentIDs    []string `json:"agentIds,omitempty"`
+	ID          string `json:"id"`
+	Description string `json:"description"`
+	Input       string `json:"input,omitempty"`
+	Output      string `json:"output,omitempty"`
+	Markdown    string `json:"markdown"`
+	// ToolIDs are the tools the skill binds, by descriptor id: a Tool's name,
+	// or "<server>__<tool>" for an MCP tool. A binding of a whole MCPServer
+	// is expanded into its exposed tools when the skill is derived.
+	ToolIDs []string `json:"toolIds,omitempty"`
+	// ToolServers are MCPServers the skill binds without naming tools: every
+	// tool they expose. Expanded into ToolIDs by DeriveSkillAccess.
+	ToolServers []string `json:"toolServers,omitempty"`
+	// ToolApprovals are the bindings' own approvals (ToolBinding.approval and
+	// requireApproval), by tool id. They only tighten the tool's own.
+	ToolApprovals map[string]string `json:"toolApprovals,omitempty"`
+	AgentIDs      []string          `json:"agentIds,omitempty"`
 
 	// AllowedPrincipals is the skill's OWN private scope as authored
 	// (ADR 0060). Not used for visibility directly: DeriveSkillAccess folds

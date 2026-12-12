@@ -117,7 +117,7 @@ func (a *MCPActivities) RunMCPTool(ctx context.Context, in RunMCPToolInput) (Run
 		delegated = credential.Token
 	}
 
-	result, isError, err := a.callThroughBroker(ctx, exec.ServerRef, exec.RemoteToolName, in.Arguments, delegated)
+	result, isError, err := a.callThroughBroker(ctx, exec.ServerRef, exec.RemoteToolName, in.Arguments, delegated, brokerCallerOf(in.Caller))
 	if err != nil {
 		return RunMCPToolOutput{}, err
 	}
@@ -154,6 +154,29 @@ func (a *MCPActivities) agentToken(ctx context.Context, providers []string) (tok
 // validation against the remote tool's schema.
 type brokerCallRequest struct {
 	Arguments json.RawMessage `json:"arguments"`
+	// Caller is who the call is for. The broker checks it against the
+	// MCPServer's per-tool access itself and refuses (403) a call without it,
+	// so a call reaching the broker some other way cannot skip the gate.
+	Caller brokerCaller `json:"caller"`
+}
+
+// brokerCaller is the caller's roles and the principals that identify one
+// human (Caller.Viewer, ADR 0060), as the broker's access check takes them.
+type brokerCaller struct {
+	Roles      []string `json:"roles"`
+	Principals []string `json:"principals"`
+}
+
+func brokerCallerOf(c Caller) brokerCaller {
+	v := c.Viewer()
+	out := brokerCaller{Roles: v.Roles, Principals: v.Principals}
+	if out.Roles == nil {
+		out.Roles = []string{}
+	}
+	if out.Principals == nil {
+		out.Principals = []string{}
+	}
+	return out
 }
 
 // brokerCallResponse is the broker's normalized tools/call result: the MCP
@@ -170,6 +193,7 @@ type brokerCallResponse struct {
 func (a *MCPActivities) callThroughBroker(
 	ctx context.Context,
 	server, remoteTool, arguments, delegated string,
+	caller brokerCaller,
 ) (result string, isError bool, err error) {
 	endpoint := fmt.Sprintf("%s/servers/%s/tools/%s/call",
 		strings.TrimRight(a.BrokerURL, "/"), url.PathEscape(server), url.PathEscape(remoteTool))
@@ -178,7 +202,7 @@ func (a *MCPActivities) callThroughBroker(
 	if args == "" {
 		args = "{}"
 	}
-	body, err := json.Marshal(brokerCallRequest{Arguments: json.RawMessage(args)})
+	body, err := json.Marshal(brokerCallRequest{Arguments: json.RawMessage(args), Caller: caller})
 	if err != nil {
 		// The planner handed non-JSON arguments. That is a tool-level problem the
 		// model can correct, not a broker fault — prose, not a Go error.

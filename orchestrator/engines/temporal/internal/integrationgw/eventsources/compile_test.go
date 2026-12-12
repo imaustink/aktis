@@ -19,7 +19,7 @@ func obj(name string, spec map[string]any) *unstructured.Unstructured {
 		meta["name"] = name
 	}
 	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "core.aktis.ai/v1alpha1",
+		"apiVersion": "core.aktis.ai/v1alpha2",
 		"kind":       "EventSource",
 		"metadata":   meta,
 		"spec":       spec,

@@ -20,18 +20,25 @@ import (
 func ptr[T any](v T) *T { return &v }
 
 func serverCR(identityProviders []string, expose bool) *resource.MCPServer {
-	return &resource.MCPServer{
+	cr := &resource.MCPServer{
 		Metadata: resource.ObjectMeta{Name: "github-mcp", UID: "u"},
 		Spec: resource.MCPServerSpec{
-			Transport:         "streamable-http",
-			URL:               "https://mcp.example/",
-			IdentityProviders: identityProviders,
-			Exposure: []resource.MCPToolExposure{
-				{RemoteToolName: "search_issues", AllowedRoles: []string{"eng"}, Expose: ptr(expose)},
+			Transport: "streamable-http",
+			URL:       "https://mcp.example/",
+			Access:    resource.Access{AllowedRoles: []string{"eng"}},
+			Tools: []resource.MCPToolPolicy{
+				{Name: "search_issues", Disabled: !expose},
 			},
 		},
 	}
+	if identityProviders != nil {
+		cr.Spec.Identity = &resource.ToolIdentity{IdentityProviders: identityProviders}
+	}
+	return cr
 }
+
+// engCaller is the caller block every default request carries.
+const engCaller = `"caller":{"roles":["eng"]}`
 
 // fakeClient records every tools/call and answers with a fixed result or error.
 type fakeClient struct {
@@ -86,7 +93,7 @@ func do(t *testing.T, base string, req request) response {
 	if method == "" {
 		method = http.MethodPost
 	}
-	body := `{"arguments":{"q":"bug"}}`
+	body := `{"arguments":{"q":"bug"},` + engCaller + `}`
 	if req.body != nil {
 		body = *req.body
 	}
@@ -160,11 +167,11 @@ func TestLookup(t *testing.T) {
 		message string
 	}{
 		{"404s an unknown server", true, "/servers/other/tools/search_issues/call", "no such server: other"},
-		// The operator's exposure map is truth for permission (§6): the broker
-		// refuses to proxy a tool no exposure entry covers.
-		{"404s a tool that is not exposed, even if the server advertises it", false, callPath,
+		// The operator's spec.tools policy is truth for permission: the broker
+		// refuses to proxy a disabled or unlisted tool.
+		{"404s a disabled tool, even if the server advertises it", false, callPath,
 			"no such tool on github-mcp: search_issues"},
-		{"404s a tool name not in the exposure map at all", true, "/servers/github-mcp/tools/delete_repo/call",
+		{"404s a tool name not in spec.tools at all", true, "/servers/github-mcp/tools/delete_repo/call",
 			"no such tool on github-mcp: delete_repo"},
 		{"decodes percent-encoded segments", true, "/servers/github-mcp/tools/a%2Fb/call", "no such tool on github-mcp: a/b"},
 	}
@@ -288,22 +295,24 @@ func TestResultMapping(t *testing.T) {
 }
 
 func TestArgumentsBody(t *testing.T) {
-	big := `{"arguments":{"pad":"` + strings.Repeat("x", maxBodyBytes) + `"}}`
+	big := `{` + engCaller + `,"arguments":{"pad":"` + strings.Repeat("x", maxBodyBytes) + `"}}`
 	cases := []struct {
 		name   string
 		body   string
 		status int
 		args   map[string]any
 	}{
-		{"tolerates a malformed body", "not json", 200, map[string]any{}},
-		{"tolerates an empty body", "", 200, map[string]any{}},
-		{"tolerates a non-object body", `[1,2]`, 200, map[string]any{}},
-		{"tolerates a null body", `null`, 200, map[string]any{}},
-		{"tolerates missing arguments", `{}`, 200, map[string]any{}},
-		{"tolerates array arguments", `{"arguments":[1]}`, 200, map[string]any{}},
-		{"tolerates null arguments", `{"arguments":null}`, 200, map[string]any{}},
-		{"tolerates scalar arguments", `{"arguments":"x"}`, 200, map[string]any{}},
-		{"passes nested arguments through, numbers verbatim", `{"arguments":{"n":12345678901234567890,"o":{"a":[true]}}}`, 200,
+		// No caller in the body is no access: these fail closed.
+		{"refuses a malformed body", "not json", 403, nil},
+		{"refuses an empty body", "", 403, nil},
+		{"refuses a non-object body", `[1,2]`, 403, nil},
+		{"refuses a null body", `null`, 403, nil},
+		{"refuses a malformed caller", `{"caller":"eng"}`, 403, nil},
+		{"tolerates missing arguments", `{` + engCaller + `}`, 200, map[string]any{}},
+		{"tolerates array arguments", `{"arguments":[1],` + engCaller + `}`, 200, map[string]any{}},
+		{"tolerates null arguments", `{"arguments":null,` + engCaller + `}`, 200, map[string]any{}},
+		{"tolerates scalar arguments", `{"arguments":"x",` + engCaller + `}`, 200, map[string]any{}},
+		{"passes nested arguments through, numbers verbatim", `{"arguments":{"n":12345678901234567890,"o":{"a":[true]}},` + engCaller + `}`, 200,
 			map[string]any{"n": json.Number("12345678901234567890"), "o": map[string]any{"a": []any{true}}}},
 		{"refuses an over-limit body", big, 500, nil},
 	}
@@ -324,6 +333,54 @@ func TestArgumentsBody(t *testing.T) {
 			}
 			if len(client.calls) != 1 || !reflect.DeepEqual(client.calls[0].Arguments, tc.args) {
 				t.Fatalf("arguments = %#v", client.calls)
+			}
+		})
+	}
+}
+
+func TestCallerAccess(t *testing.T) {
+	override := func(cr *resource.MCPServer) *resource.MCPServer {
+		cr.Spec.Tools[0].Access = &resource.Access{AllowedRoles: []string{"admin"}, AllowedPrincipals: []string{"openwebui:alice"}}
+		return cr
+	}
+	unlisted := func(cr *resource.MCPServer) *resource.MCPServer {
+		cr.Spec.Tools = nil
+		cr.Spec.ExposeUnlistedTools = true
+		return cr
+	}
+	cases := []struct {
+		name   string
+		cr     *resource.MCPServer
+		caller string
+		status int
+	}{
+		{"admits a caller with one of the server's roles", serverCR(nil, true), `{"roles":["support","eng"]}`, 200},
+		{"refuses a caller without one", serverCR(nil, true), `{"roles":["support"]}`, 403},
+		{"refuses a call that names no caller", serverCR(nil, true), ``, 403},
+		{"a tool's own access replaces the server's", override(serverCR(nil, true)), `{"roles":["eng"]}`, 403},
+		{"and needs a matching principal when private", override(serverCR(nil, true)),
+			`{"roles":["admin"],"principals":["openwebui:bob"]}`, 403},
+		{"admits the named principal with the tool's role", override(serverCR(nil, true)),
+			`{"roles":["admin"],"principals":["openwebui:alice"]}`, 200},
+		{"an unlisted tool under exposeUnlistedTools uses the server's access", unlisted(serverCR(nil, true)), `{"roles":["eng"]}`, 200},
+		{"and refuses a caller the server's access does not admit", unlisted(serverCR(nil, true)), `{"roles":["x"]}`, 403},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := okClient()
+			base := start(t, tc.cr, client, "svc-token")
+			body := `{"arguments":{}}`
+			if tc.caller != "" {
+				body = `{"arguments":{},"caller":` + tc.caller + `}`
+			}
+			res := do(t, base, request{path: callPath, body: &body})
+			if res.status != tc.status {
+				t.Fatalf("status = %d %v", res.status, res.body)
+			}
+			if tc.status == 403 {
+				if res.body["message"] != "the caller may not use search_issues on github-mcp" || len(client.calls) != 0 {
+					t.Fatalf("body = %v calls = %+v", res.body, client.calls)
+				}
 			}
 		})
 	}

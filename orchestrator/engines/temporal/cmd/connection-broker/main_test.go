@@ -22,7 +22,7 @@ func TestConfigFromEnv(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "default", cfg.Namespace)
 		assert.Equal(t, "core.aktis.ai", cfg.CRDGroup)
-		assert.Equal(t, "v1alpha1", cfg.CRDVersion)
+		assert.Equal(t, "v1alpha2", cfg.CRDVersion)
 		assert.Equal(t, 8080, cfg.Port)
 		assert.Equal(t, "", cfg.TemporalAddress)
 		assert.Equal(t, "default", cfg.TemporalNamespace)

@@ -85,9 +85,6 @@ func main() {
 	w.RegisterWorkflowWithOptions(workflows.AgentWorkflow, workflow.RegisterOptions{
 		Name: workflows.AgentWorkflowName,
 	})
-	w.RegisterWorkflowWithOptions(workflows.PodAgentWorkflow, workflow.RegisterOptions{
-		Name: workflows.PodAgentWorkflowName,
-	})
 	w.RegisterWorkflowWithOptions(workflows.BridgedAgentWorkflow, workflow.RegisterOptions{
 		Name: workflows.BridgedAgentWorkflowName,
 	})
@@ -118,8 +115,23 @@ func main() {
 		Name: activities.PresignAttachmentsActivityName,
 	})
 
+	// A builtin agent's loop runs on its revision's ModelConfig (docs/adr/0065
+	// §4), whose credential Secret is read per call. Without a kube config no
+	// builtin agent can plan; the conversation itself still runs on
+	// OPENAI_MODEL.
+	var models activities.ModelResolver
+	if kubeCfg, err := kubeconfig.Load(); err == nil {
+		if dynamicClient, err := dynamic.NewForConfig(kubeCfg); err == nil {
+			models = activities.K8sModels{Kube: dynamicClient}
+		} else {
+			log.Printf("no dynamic client for ModelConfig credentials: %v", err)
+		}
+	} else {
+		log.Printf("no kube config for ModelConfig credentials: %v (builtin agents cannot plan)", err)
+	}
 	agentLoop := &activities.AgentLoopActivities{
 		LLM:         activities.NonRetryableAnswers(llmClient),
+		Models:      models,
 		Attachments: attachmentResolver,
 		// Resolves a repository a chat request names without its owner, for a
 		// deployment that belongs to one organization. Unset, such a request
@@ -281,12 +293,12 @@ func main() {
 		log.Printf("QDRANT_HOST not set; retrieval activities disabled")
 	}
 
-	// Bridged pod agents (D2): an unmodified AgentRun, with this workflow
-	// holding the durable half of the conversation. The agent talks to it over
+	// Pod agents (runtime types claudeCode, opencode, byo): an AgentRun of the
+	// Agent's serving revision, with BridgedAgentWorkflow holding the durable
+	// half of the conversation. The agent talks to it over
 	// the gateway's callback listener (docs/adr/0064 §3), so all this needs is
 	// that listener's address and a way to create AgentRuns. Without
-	// CALLBACK_BASE_URL only the declarative loop and checkpoint-resume step
-	// tools are available.
+	// CALLBACK_BASE_URL only builtin agents can run.
 	if callbackBaseURL := os.Getenv("CALLBACK_BASE_URL"); callbackBaseURL != "" {
 		kubeCfg, err := kubeconfig.Load()
 		if err != nil {

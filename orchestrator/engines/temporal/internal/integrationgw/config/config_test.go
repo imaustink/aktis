@@ -18,7 +18,7 @@ func TestEventSourceCRDDefaults(t *testing.T) {
 	c := load(nil)
 	assert.Equal(t, "", c.CRDNamespace)
 	assert.Equal(t, "core.aktis.ai", c.CRDGroup)
-	assert.Equal(t, "v1alpha1", c.CRDVersion)
+	assert.Equal(t, "v1alpha2", c.CRDVersion)
 
 	c = load(map[string]string{"CRD_NAMESPACE": "agents", "CRD_GROUP": "core.aktis.ai", "CRD_VERSION": "v1beta1"})
 	assert.Equal(t, []string{"agents", "core.aktis.ai", "v1beta1"}, []string{c.CRDNamespace, c.CRDGroup, c.CRDVersion})

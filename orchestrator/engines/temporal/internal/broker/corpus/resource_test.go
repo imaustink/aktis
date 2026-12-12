@@ -78,7 +78,7 @@ func connectionObj(name string, spec map[string]any) map[string]any {
 		}
 	}
 	return map[string]any{
-		"apiVersion": "core.aktis.ai/v1alpha1", "kind": "Connection",
+		"apiVersion": "core.aktis.ai/v1alpha2", "kind": "Connection",
 		"metadata": map[string]any{"name": name, "namespace": "clients"},
 		"spec":     base,
 	}
@@ -95,7 +95,7 @@ func corpusObj(name string, spec map[string]any) map[string]any {
 		base[k] = v
 	}
 	return map[string]any{
-		"apiVersion": "core.aktis.ai/v1alpha1", "kind": "Corpus",
+		"apiVersion": "core.aktis.ai/v1alpha2", "kind": "Corpus",
 		"metadata": map[string]any{"name": name, "namespace": "clients"},
 		"spec":     base,
 		"status":   map[string]any{"collection": "corpus_clients_" + name},

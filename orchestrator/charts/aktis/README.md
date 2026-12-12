@@ -7,7 +7,7 @@ independently:
 | Subchart (values key) | What it deploys | Default |
 | --------------------- | --------------- | ------- |
 | `agent-orchestrator` | Parent orchestrator Deployment, invoke/callback Services, RBAC; bundles an optional [Qdrant](charts/agent-orchestrator/) under `agent-orchestrator.qdrant.*` | on |
-| `core-controller` | The Go/kubebuilder operator + the Tool/Skill/ToolRun/Agent/AgentRun/LocalTool CRDs (from its `crds/` dir) | on |
+| `core-controller` | The Go/kubebuilder operator + the `core.aktis.ai/v1alpha2` CRDs (AgentRuntime, ModelConfig, AgentTemplate, Agent, AgentRevision, AgentRun, Tool, ToolRun, Skill, MCPServer, ...; from its `crds/` dir) | on |
 | `openwebui` | Optional [Open WebUI](https://github.com/open-webui/open-webui) chat UI in front of the orchestrator's OpenAI-compatible facade | off |
 | `reloader` | Optional [Stakater Reloader](https://github.com/stakater/Reloader), scoped to the release namespace: restarts the chart's workloads when a Secret or ConfigMap they use changes | off |
 

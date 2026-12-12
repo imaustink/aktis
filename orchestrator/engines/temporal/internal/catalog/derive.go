@@ -1,6 +1,10 @@
 package catalog
 
-import "github.com/aktisai/orchestrator/engines/temporal/internal/access"
+import (
+	"sort"
+
+	"github.com/aktisai/orchestrator/engines/temporal/internal/access"
+)
 
 // DeriveSkillAccess computes a skill's retrieval audience (Aktis
 // ADR 0011: skills carry no RBAC of their own — "skills aren't dangerous,
@@ -21,6 +25,7 @@ import "github.com/aktisai/orchestrator/engines/temporal/internal/access"
 // So a skill can narrow its tools' audience but never widen a private tool's,
 // and a disjoint intersection fails closed (private, no one listed).
 func DeriveSkillAccess(skill SkillDescriptor, tools map[string]ToolDescriptor, agents map[string]AgentDescriptor) SkillDescriptor {
+	skill = expandToolServers(skill, tools)
 	skill.Unrestricted = false
 	skill.EffectiveRoles = nil
 	skill.EffectivePrivate, skill.EffectivePrincipals = access.Narrow(false, nil,
@@ -55,6 +60,47 @@ func DeriveSkillAccess(skill SkillDescriptor, tools map[string]ToolDescriptor, a
 	}
 
 	skill.EffectiveRoles = intersect(roleSets)
+	return skill
+}
+
+// expandToolServers adds every tool a whole-server MCP binding grants (a
+// Skill binding an MCPServer without naming tools) to ToolIDs, with the
+// binding's approval. A server exposing nothing yet contributes nothing; it
+// is not a dangling ref. Re-run on every tool change (scheduleSkillReindex),
+// so the skill follows the server's discovered tools.
+func expandToolServers(skill SkillDescriptor, tools map[string]ToolDescriptor) SkillDescriptor {
+	if len(skill.ToolServers) == 0 {
+		return skill
+	}
+	ids := append([]string{}, skill.ToolIDs...)
+	seen := map[string]bool{}
+	for _, id := range ids {
+		seen[id] = true
+	}
+	approvals := map[string]string{}
+	for k, v := range skill.ToolApprovals {
+		approvals[k] = v
+	}
+	for _, server := range skill.ToolServers {
+		var granted []string
+		for id, t := range tools {
+			if t.MCPExec != nil && t.MCPExec.ServerRef == server && !seen[id] {
+				granted = append(granted, id)
+			}
+		}
+		sort.Strings(granted)
+		for _, id := range granted {
+			seen[id] = true
+			ids = append(ids, id)
+			if a := skill.ToolApprovals[serverApprovalKey(server)]; a != "" {
+				approvals[id] = StricterApproval(approvals[id], a)
+			}
+		}
+	}
+	skill.ToolIDs = ids
+	if len(approvals) > 0 {
+		skill.ToolApprovals = approvals
+	}
 	return skill
 }
 

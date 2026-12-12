@@ -13,7 +13,6 @@ import (
 	"github.com/aktisai/orchestrator/engines/temporal/internal/audit"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/catalog"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/continuation"
-	"github.com/aktisai/orchestrator/engines/temporal/internal/messaging"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/temporal/activities"
 )
 
@@ -45,21 +44,12 @@ const (
 	// the graceful approval timeout below.
 	agentEpisodeTimeout = time.Hour
 
-	// defaultApprovalTimeout bounds how long a sub-agent waits for a human to
-	// approve one of its tool calls (ADR 0003) before degrading gracefully. An
-	// Agent CR may override it via approvalTimeoutSeconds. Kept well under
+	// defaultApprovalTimeout bounds how long an agent waits for a human to
+	// approve one of its tool calls (ADR 0003) before degrading gracefully. A
+	// template may override it via approvalTimeoutSeconds. Kept well under
 	// agentEpisodeTimeout so the graceful path fires before the hard backstop.
 	defaultApprovalTimeout = 15 * time.Minute
 )
-
-// agentApprovalTimeout resolves how long this agent's tool-approval waits before
-// timing out gracefully: the Agent CR's approvalTimeoutSeconds, else the default.
-func agentApprovalTimeout(agent catalog.AgentDescriptor) time.Duration {
-	if agent.ApprovalTimeoutSeconds > 0 {
-		return time.Duration(agent.ApprovalTimeoutSeconds) * time.Second
-	}
-	return defaultApprovalTimeout
-}
 
 // AgentUp is one child→parent message.
 type AgentUp struct {
@@ -92,8 +82,7 @@ type AgentWorkflowInput struct {
 	// never re-decides authorization, it only carries the reference to the
 	// Jobs it launches.
 	//
-	// PodAgentWorkflow attaches it to its step Jobs, which is the per-user
-	// token injection docs/pod-agents.md recorded as blocked. The declarative
+	// BridgedAgentWorkflow attaches it to its AgentRun. The builtin
 	// AgentWorkflow has no pod of its own to inject into: for it, an Agent's
 	// identityProviders act purely as a launch gate, and the tools it calls
 	// carry their own (ADR 0032).
@@ -141,74 +130,38 @@ func AgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3},
 	})
 
-	// Assemble the agent's working set from its skillRefs: merged
-	// role-visible tools + concatenated skill markdown under agentPrompt.
-	prompt := in.Agent.AgentPrompt
-	var tools []catalog.ToolDescriptor
-	seenTools := map[string]bool{}
-	for _, skillRef := range in.Agent.SkillRefs {
-		var resolved *activities.SkillTools
-		if err := workflow.ExecuteActivity(actx, activities.ResolveSkillToolsActivityName, activities.ResolveSkillToolsInput{
-			Caller:  in.Caller,
-			SkillID: skillRef,
-		}).Get(ctx, &resolved); err != nil || resolved == nil {
-			continue // fail closed per ref: an invisible skill contributes nothing
-		}
-		prompt += "\n\n" + resolved.Skill.Markdown
-		for _, t := range resolved.Tools {
-			if !seenTools[t.ID] {
-				seenTools[t.ID] = true
-				tools = append(tools, t)
-			}
+	// The agent's working set, all from its revision (docs/adr/0065 §2): the
+	// system prompt with every skill's markdown under it, and the tool
+	// manifest narrowed to what this caller may have called.
+	prompt := in.Agent.SystemPrompt
+	for _, sk := range in.Agent.Skills {
+		if sk.Markdown != "" {
+			prompt += "\n\n" + sk.Markdown
 		}
 	}
+	tools := resolveAgentTools(ctx, actx, in)
 
-	// The agent's OWN declared tools (upstream ADR 0028). Additive to whatever
-	// its skillRefs contributed, and resolved by id without a role filter:
-	// skillRefs is prompt material the caller must be able to see, while
-	// toolRefs is what the operator declared this agent may call.
-	//
-	// Cheaper here than upstream by construction. There it needs a
-	// tool_call/tool_result message pair, a callId-keyed pending map, an
-	// SDK method, and a dispatch path duplicated from the parent's runTool —
-	// because the sub-agent is a separate process. A child workflow simply
-	// calls runTool, so "let an agent call a tool" is a lookup plus a merge.
-	if len(in.Agent.ToolRefs) > 0 {
-		var declared []catalog.ToolDescriptor
-		if err := workflow.ExecuteActivity(actx, activities.ResolveAgentToolsActivityName, activities.ResolveAgentToolsInput{
-			AgentID:  in.Agent.ID,
-			ToolRefs: in.Agent.ToolRefs,
-		}).Get(ctx, &declared); err != nil {
-			// Not fatal: the agent keeps whatever its skills gave it, and the
-			// planner simply has fewer options. Failing the episode over a
-			// catalog read would be worse than a narrower toolset.
-			logger.Warn("could not resolve the agent's declared toolRefs", "agentId", in.Agent.ID, "error", err)
-		}
-		for _, t := range declared {
-			if !seenTools[t.ID] {
-				seenTools[t.ID] = true
-				tools = append(tools, t)
-			}
-		}
-	}
-
-	// Delegable agents for recursion, gated by depth.
+	// The revision's sub-agents, each resolved under the caller's CURRENT
+	// roles from its own serving revision, gated by depth. One the caller
+	// cannot see (or with no serving revision) is simply not offered.
 	var delegable []catalog.AgentDescriptor
 	if in.Depth < maxAgentDepth {
-		if err := workflow.ExecuteActivity(actx, activities.RetrieveAgentsActivityName, activities.RetrieveInput{
-			Caller:  in.Caller,
-			Request: in.Goal,
-		}).Get(ctx, &delegable); err != nil {
-			delegable = nil
-		}
-		// Never offer self-delegation.
-		filtered := delegable[:0]
-		for _, ag := range delegable {
-			if ag.ID != in.Agent.ID {
-				filtered = append(filtered, ag)
+		for _, sub := range in.Agent.SubAgents {
+			if sub.Name == in.Agent.ID {
+				continue // never self-delegation
 			}
+			var ag *catalog.AgentDescriptor
+			if err := workflow.ExecuteActivity(actx, activities.ResolveAgentActivityName, activities.ResolveAgentInput{
+				Caller:  in.Caller,
+				AgentID: sub.Name,
+			}).Get(ctx, &ag); err != nil || ag == nil {
+				continue
+			}
+			if sub.Description != "" {
+				ag.Description = sub.Description
+			}
+			delegable = append(delegable, *ag)
 		}
-		delegable = filtered
 	}
 
 	goal := in.Goal
@@ -229,6 +182,7 @@ func AgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 			Tools:       tools,
 			Agents:      delegable,
 			History:     history,
+			Model:       in.Agent.Model,
 		}).Get(ctx, &plan); err != nil {
 			return fail("planner_error", err.Error())
 		}
@@ -257,42 +211,21 @@ func AgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 				continue
 			}
 
-			// Approval gate (ADR 0003), mirroring the parent loop. Here the human
-			// wait is in-workflow (prompts.Receive), exactly like ask_user: the
-			// question bubbles to the parent as an AgentUp and the answer returns
-			// as the next AgentPrompt. The governing agent's approvalDefault is the
-			// fallback when the tool sets no policy of its own. The wait is bounded
-			// by the agent's approvalTimeout so a never-answered approval degrades
-			// gracefully (a failed action the agent reasons over) instead of
-			// pinning the episode until the 1h backstop.
-			if approval.RequiresHuman(approval.Resolve(tool.Approval, in.Agent.ApprovalDefault)) {
-				switch requestAgentApproval(ctx, up, prompts, plan.ToolID, agentApprovalTimeout(in.Agent)) {
-				case approval.DecisionDenied:
+			// Approval gate (ADR 0003, 0065 §3.4), mirroring the parent loop.
+			// Here the human wait is in-workflow (prompts.Receive), exactly like
+			// ask_user: the question bubbles to the parent as an AgentUp and the
+			// answer returns as the next AgentPrompt. The revision's approval is
+			// already the effective one. The wait is bounded by the agent's
+			// approvalTimeout so a never-answered approval degrades gracefully (a
+			// failed action the agent reasons over) instead of pinning the
+			// episode until the 1h backstop.
+			if toolNeedsApproval(*tool) {
+				if d := requestAgentApproval(ctx, up, prompts, plan.ToolID, agentApprovalTimeout(in.Agent)); d != approval.DecisionApproved {
 					history = append(history, activities.ActionRecord{
-						ToolID: plan.ToolID, Input: plan.ToolInput,
-						Error: approval.DeniedCode + ": " + approval.DeniedMessage,
-					})
-					continue
-				case approval.DecisionTimeout:
-					history = append(history, activities.ActionRecord{
-						ToolID: plan.ToolID, Input: plan.ToolInput,
-						Error: approval.TimeoutCode + ": " + approval.TimeoutMessage,
+						ToolID: plan.ToolID, Input: plan.ToolInput, Error: approvalRefusal(d),
 					})
 					continue
 				}
-			}
-
-			// A container Tool that declares identityProviders must not run
-			// credential-less here either (ADR 0032 §5). Upstream's sub-agent
-			// dispatch path skips this check; a Tool meant to act as a specific
-			// human would then run with whatever static token its template
-			// carries, which is the gap that ADR closed on the parent's path.
-			creds, refusal := toolCredentials(ctx, actx, TurnInput{Caller: in.Caller, ReadOnly: in.ReadOnly}, *tool)
-			if refusal != "" {
-				history = append(history, activities.ActionRecord{
-					ToolID: plan.ToolID, Input: plan.ToolInput, Error: refusal,
-				})
-				continue
 			}
 
 			toolInput := plan.ToolInput
@@ -300,20 +233,8 @@ func AgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 				toolInput = continuation.Prepend(token, toolInput)
 			}
 			up(AgentUp{Progress: true, Message: "Running " + plan.ToolID + "…"})
-			outcome, err := runTool(ctx, RunToolParams{
-				ToolRef:              plan.ToolID,
-				Args:                 []string{toolInput},
-				CredentialSecretName: creds.SecretName,
-				CredentialEnvVars:    creds.EnvVars,
-				ReadOnly:             in.ReadOnly,
-				OnProgress: func(e messaging.Event) {
-					line := e.Message
-					if e.Stage != "" {
-						line = e.Stage + ": " + line
-					}
-					up(AgentUp{Progress: true, Message: line})
-				},
-			})
+			outcome, err := callAgentTool(ctx, actx, in, *tool, toolInput,
+				func(line string) { up(AgentUp{Progress: true, Message: line}) })
 			if err != nil {
 				return fail("tool_launch_error", err.Error())
 			}
@@ -325,7 +246,7 @@ func AgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 				}
 				record.Result = stripped
 			} else {
-				record.Error = outcome.ErrorCode + ": " + outcome.ErrorMessage
+				record.Error = outcomeError(outcome)
 			}
 			history = append(history, record)
 
@@ -443,26 +364,38 @@ func superviseChildAgent(
 	}
 }
 
-// agentWorkflowNameFor routes by execution style. All three speak the same
+// agentWorkflowNameFor picks the workflow from the agent's runtime type
+// (AgentRuntime.spec.type, docs/adr/0065 §1). Both speak the same
 // parent-facing up/down signal protocol, so a conversation cannot tell them
 // apart:
 //
-//   - step-tool annotation → checkpoint-resume Jobs (docs/pod-agents.md)
-//   - bridged annotation   → an unmodified upstream AgentRun over the agent channel
-//   - neither              → the declarative agent loop
+//   - builtin                  → AgentWorkflow, the in-engine loop (no pod)
+//   - claudeCode, opencode, byo → BridgedAgentWorkflow, an AgentRun driven
+//     over runtime contract v2
 //
-// StepToolRef wins a conflict: it is a concrete statement about how the image
-// behaves, where Bridged only says which transport to use.
+// A descriptor with no runtime was recorded before v1alpha2, in the history
+// of a turn being replayed: it starts what that turn started then, from the
+// retired annotations' fields, so the replay matches. Such a child is not
+// started again; only its workflow type is compared.
 func agentWorkflowNameFor(agent catalog.AgentDescriptor) string {
 	switch {
-	case agent.StepToolRef != "":
-		return PodAgentWorkflowName
-	case agent.Bridged:
+	case agent.Runtime == catalog.RuntimeBuiltin:
+		return AgentWorkflowName
+	case agent.PodRuntime():
+		return BridgedAgentWorkflowName
+	case agent.LegacyStepToolRef != "":
+		return legacyPodAgentWorkflowName
+	case agent.LegacyBridged:
 		return BridgedAgentWorkflowName
 	default:
 		return AgentWorkflowName
 	}
 }
+
+// legacyPodAgentWorkflowName was the checkpoint-resume step-tool workflow,
+// removed with v1alpha2 (no agent used it). Kept only so agentWorkflowNameFor
+// can name it when replaying a turn that started one.
+const legacyPodAgentWorkflowName = "PodAgentWorkflow"
 
 func newChildAgentID(ctx workflow.Context, agentID string) (string, error) {
 	var id string

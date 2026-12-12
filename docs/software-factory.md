@@ -147,7 +147,7 @@ machinery; the factory itself is just EventTrigger CRs.
     - `RUN_EVENT_MAX_SEGMENTS`, 8 by default, which bounds those restarts.
 - **Identity:** every hop acts as the human who applied the label, re-verified
   each hop. If their access is revoked mid-chain, the chain stops. The
-  Agent's `allowedRoles` and `identityProviders` apply on every hop.
+  Agent's `access` and `identity` apply on every hop.
 
 ## 3. Prerequisites
 

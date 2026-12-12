@@ -102,9 +102,10 @@ agent-orchestrator:
   # every object it renders.
 
 # ---------------------------------------------------------------------------
-# Core-controller operator (charts/core-controller). Installs the Tool/Skill/
-# ToolRun/Agent/AgentRun/LocalTool CRDs (from its crds/ dir) before anything
-# else in the release.
+# Core-controller operator (charts/core-controller). Installs the
+# core.aktis.ai/v1alpha2 CRDs (AgentRuntime, ModelConfig, AgentTemplate, Agent,
+# AgentRevision, AgentRun, Tool, ToolRun, Skill, MCPServer, ...; from its crds/
+# dir) before anything else in the release.
 # ---------------------------------------------------------------------------
 core-controller:
   enabled: true
@@ -331,8 +332,9 @@ connection-broker:
 # deliberately. Enabling it is only half the switch — also set
 # temporal-engine.mcp.enabled / the engine's AGENT_MCP_ENABLED so the catalog
 # actually indexes MCP tools, and point the engines' MCP_BROKER_URL at this
-# Service (`<release>-mcp-broker:8080`). It writes derived MCPTool CRs into the
-# MCP namespace (global.knowledgeBaseNamespace, or mcp-broker.mcpNamespace).
+# Service (`<release>-mcp-broker:8080`). It reads MCPServers in, and writes
+# their status.discoveredTools in, the MCP namespace
+# (global.knowledgeBaseNamespace, or mcp-broker.mcpNamespace).
 mcp-broker:
   enabled: false
 

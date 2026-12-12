@@ -10,6 +10,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/agentrun"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/approval"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/authz"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/catalog"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/temporal/activities"
@@ -21,7 +22,8 @@ func bridgedAgent() catalog.AgentDescriptor {
 	return catalog.AgentDescriptor{
 		ID:          "claude-code-swe-agent",
 		Description: "makes code changes on request",
-		Bridged:     true,
+		Revision:    "claude-code-swe-agent-0123456789",
+		Runtime:     catalog.RuntimeClaudeCode,
 	}
 }
 
@@ -300,7 +302,7 @@ func TestConcurrentReattachDoesNotLoseTheReplyToAStaleListener(t *testing.T) {
 func TestBridgedAgentToolCall(t *testing.T) {
 	le := newLoopEnv(t)
 	agent := bridgedAgent()
-	agent.ToolRefs = []string{"kubectl-readonly"}
+	agent.Tools = []catalog.AgentTool{{Name: "kubectl-readonly", Kind: catalog.ToolKindTool, Target: "kubectl-readonly", Execution: "job"}}
 	le.agents = []catalog.AgentDescriptor{agent}
 	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
 	le.agentTools = []catalog.ToolDescriptor{kubectlTool()}
@@ -803,7 +805,7 @@ func TestBridgedAgentOverHTTPNeverReattaches(t *testing.T) {
 func TestBridgedAgentActsOnARepeatedMessageOnce(t *testing.T) {
 	le := newLoopEnv(t)
 	agent := bridgedAgent()
-	agent.ToolRefs = []string{"kubectl-readonly"}
+	agent.Tools = []catalog.AgentTool{{Name: "kubectl-readonly", Kind: catalog.ToolKindTool, Target: "kubectl-readonly", Execution: "job"}}
 	le.agents = []catalog.AgentDescriptor{agent}
 	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
 	le.agentTools = []catalog.ToolDescriptor{kubectlTool()}
@@ -867,15 +869,17 @@ func TestBridgedAgentOutboxIsOrderedAndComplete(t *testing.T) {
 func TestBridgedAgentSendsConfigThenGoalOnReady(t *testing.T) {
 	le := newLoopEnv(t)
 	agent := bridgedAgent()
-	agent.AgentPrompt = "You fix flaky tests."
-	agent.Model = "claude-sonnet-4-5"
+	agent.SystemPrompt = "You fix flaky tests."
+	agent.Model = &catalog.ModelRef{Provider: "anthropic", Model: "claude-sonnet-4-5"}
 	agent.MaxIterations = 30
-	agent.FileSkills = []string{"triage"}
-	agent.ToolRefs = []string{"kubectl-readonly"}
-	agent.ApprovalDefault = "always"
+	agent.OutputSchema = []byte(`{"type":"object"}`)
+	agent.Skills = []catalog.AgentSkill{{Name: "triage", Path: "/etc/aktis/skills/triage"}}
+	agent.Tools = []catalog.AgentTool{
+		{Name: "kubectl-readonly", Kind: catalog.ToolKindTool, Target: "kubectl-readonly", Execution: "job", Approval: "always", Description: "read the cluster"},
+		{Name: "signoz__query", Kind: catalog.ToolKindMCPServer, Target: "signoz", RemoteName: "query", Approval: "never", InputSchema: []byte(`{"type":"object"}`)},
+	}
 	le.agents = []catalog.AgentDescriptor{agent}
 	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
-	le.agentTools = []catalog.ToolDescriptor{kubectlTool()}
 
 	var result workflows.TurnResult
 	le.sendTurn(t, "turn-1", "fix the flaky test", &result, time.Millisecond)
@@ -895,12 +899,18 @@ func TestBridgedAgentSendsConfigThenGoalOnReady(t *testing.T) {
 	require.NotNil(t, cfg)
 	require.Equal(t, uint32(agentrun.ContractVersion), cfg.Version)
 	require.Equal(t, "You fix flaky tests.", cfg.SystemPrompt)
-	require.Equal(t, &agentrun.ModelConfig{Model: "claude-sonnet-4-5"}, cfg.Model)
+	require.Equal(t, "anthropic", cfg.Model.Provider)
+	require.Equal(t, "claude-sonnet-4-5", cfg.Model.Model)
 	require.Equal(t, uint32(30), cfg.MaxIterations)
+	require.JSONEq(t, `{"type":"object"}`, string(cfg.OutputSchema))
 	require.Equal(t, []agentrun.SkillConfig{{Name: "triage", Path: "/etc/aktis/skills/triage"}}, cfg.Skills)
-	require.Len(t, cfg.Tools, 1)
+	require.Len(t, cfg.Tools, 2)
 	require.Equal(t, "kubectl-readonly", cfg.Tools[0].Name)
-	require.True(t, cfg.Tools[0].RequireApproval, "the agent's approvalDefault applies to a tool without its own")
+	require.Equal(t, "read the cluster", cfg.Tools[0].Description)
+	require.True(t, cfg.Tools[0].RequireApproval, "the revision's effective approval")
+	require.Equal(t, "signoz__query", cfg.Tools[1].Name, "MCP tools carry their <server>__<tool> name")
+	require.False(t, cfg.Tools[1].RequireApproval)
+	require.Equal(t, "claude-code-swe-agent-0123456789", le.agentRunLaunches[0].RevisionRef, "the run is of the serving revision")
 	require.False(t, cfg.CaptureContent)
 
 	require.Equal(t, agentrun.DownPrompt, le.agentOutbox[1].Type)
@@ -1020,4 +1030,109 @@ func TestBridgedAgentStartedBeforeTheChangeKeepsTheNATSPath(t *testing.T) {
 		RunID: le.agentRunLaunches[0].RunID, Type: agentrun.DownPrompt, Message: "fix",
 	})
 	require.Empty(t, le.agentRunTraces)
+}
+
+// --- v1alpha2: the revision's tool list, the caller's access, approvals ---
+
+func gatedBridgedAgent() catalog.AgentDescriptor {
+	agent := bridgedAgent()
+	agent.Tools = []catalog.AgentTool{{
+		Name: "kubectl-readonly", Kind: catalog.ToolKindTool, Target: "kubectl-readonly", Execution: "job", Approval: "always",
+	}}
+	return agent
+}
+
+// toolResult finds the tool_result the agent got for callID.
+func toolResult(t *testing.T, outbox []agentrun.DownMessage, callID string) agentrun.DownMessage {
+	t.Helper()
+	for _, down := range outbox {
+		if down.Type == agentrun.DownToolResult && down.CallID == callID {
+			return down
+		}
+	}
+	require.FailNow(t, "no tool_result for "+callID)
+	return agentrun.DownMessage{}
+}
+
+// A tool_call naming a tool outside the revision's list (or one the caller's
+// access filtered out) is answered ok=false and never runs.
+func TestBridgedAgentRefusesAToolOutsideItsRevision(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := gatedBridgedAgent() // kubectl-readonly only
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "wipe the cluster", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpToolCall, CallID: "c1", Tool: "kubectl-admin", Input: "delete ns prod"}, 2*time.Second)
+	le.readOutbox(t, 3*time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Final: true, Message: "Not allowed."}, 4*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Empty(t, le.launches)
+	res := toolResult(t, le.agentOutbox, "c1")
+	require.False(t, *res.OK)
+	require.Contains(t, res.Error, "not available to this agent")
+	require.Len(t, le.resolveAgentToolsInputs, 1)
+	require.Equal(t, "user:1", le.resolveAgentToolsInputs[0].Caller.Subject, "the revision's tools are narrowed to this caller")
+}
+
+// A tool whose effective approval is "always" pauses the run for a human:
+// the turn's reply is the approval prompt, and the next turn's "approve" runs
+// the tool and answers the agent's tool_call.
+func TestBridgedAgentToolCallWaitsForApproval(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := gatedBridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var paused, resumed workflows.TurnResult
+	le.sendTurn(t, "turn-1", "why is the deploy stuck?", &paused, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpToolCall, CallID: "c1", Tool: "kubectl-readonly", Input: "get pods"}, 2*time.Second)
+	le.sendTurn(t, "turn-2", "approve", &resumed, 3*time.Second)
+	le.env.RegisterDelayedCallback(func() { le.signalToolSuccess(0, `"pod-a Running"`) }, 4*time.Second)
+	le.readOutbox(t, 5*time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Final: true, Message: "All running."}, 6*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Equal(t, approval.Prompt("kubectl-readonly"), paused.Reply)
+	require.Equal(t, "All running.", resumed.Reply)
+	require.Len(t, le.launches, 1, "run once, after approval")
+	res := toolResult(t, le.agentOutbox, "c1")
+	require.True(t, *res.OK)
+	for _, down := range le.agentOutbox {
+		require.NotEqual(t, "approve", down.Message, "the approval answer is the engine's, not a prompt for the agent")
+	}
+}
+
+// "deny" answers the tool_call ok=false; the tool never runs and the run
+// goes on.
+func TestBridgedAgentDeniedToolCallAnswersNotOK(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := gatedBridgedAgent()
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var paused, resumed workflows.TurnResult
+	le.sendTurn(t, "turn-1", "why is the deploy stuck?", &paused, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpToolCall, CallID: "c1", Tool: "kubectl-readonly", Input: "get pods"}, 2*time.Second)
+	le.sendTurn(t, "turn-2", "deny", &resumed, 3*time.Second)
+	le.readOutbox(t, 4*time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 3, Type: agentrun.UpReply, Final: true, Message: "OK, stopped."}, 5*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Empty(t, le.launches)
+	res := toolResult(t, le.agentOutbox, "c1")
+	require.False(t, *res.OK)
+	require.Contains(t, res.Error, approval.DeniedCode)
+	require.Equal(t, "OK, stopped.", resumed.Reply)
 }

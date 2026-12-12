@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -35,10 +36,10 @@ func knowledgeBasesEnabled() bool {
 	return os.Getenv("AGENT_KNOWLEDGE_BASES_ENABLED") == "true"
 }
 
-// mcpEnabled gates the MCPTool watch, off unless explicitly turned on, for the
-// same reason knowledgeBasesEnabled exists: an MCPTool descriptor carries no
-// image, no agentRef and no localExec — only an mcpExec that dispatches through
-// the mcp-broker. Indexing one before the broker is deployed lets the planner
+// mcpEnabled gates the MCPServer watch, off unless explicitly turned on, for
+// the same reason knowledgeBasesEnabled exists: an MCP tool descriptor carries
+// no image and no localExec — only an mcpExec that dispatches through the
+// mcp-broker. Indexing one before the broker is deployed lets the planner
 // select it and then fail at dispatch, a confusing runtime error rather than a
 // clean "not configured" (ADR 0045).
 func mcpEnabled() bool {
@@ -71,11 +72,16 @@ func planWatchGroups(namespace, kbNamespace string, catalog, kb []watchSpec) []w
 }
 
 // RunWatch starts shared dynamic informers on the catalog CRs and feeds every
-// event into the indexer. Tool/Skill/Agent/LocalTool are watched in namespace;
-// Corpus/KnowledgeBase in kbNamespace (which may be the same). The initial
-// informer list doubles as the startup full sync. Blocks until ctx is done.
+// event into the indexer. Tool/Skill/Agent/AgentRevision are watched in
+// namespace; Corpus/KnowledgeBase/MCPServer in kbNamespace (which may be the
+// same). The initial informer list doubles as the startup full sync. Blocks
+// until ctx is done.
 func RunWatch(ctx context.Context, client dynamic.Interface, namespace, kbNamespace string, ix *Indexer) error {
+	agents := newAgentAssembler(ix)
+	readCM := configMapReader(ctx, client, namespace)
 	catalogWatches := []watchSpec{
+		// Tools of both kinds (job and local) share one collection; a local
+		// Tool is told apart by ToolDescriptor.LocalExec.
 		{ToolGVR,
 			func(ctx context.Context, obj *unstructured.Unstructured) error {
 				tool, err := DecodeTool(obj)
@@ -86,32 +92,18 @@ func RunWatch(ctx context.Context, client dynamic.Interface, namespace, kbNamesp
 			},
 			ix.DeleteTool,
 		},
-		{AgentGVR,
-			func(ctx context.Context, obj *unstructured.Unstructured) error {
-				agent, err := DecodeAgent(obj)
-				if err != nil {
-					return err
-				}
-				return ix.UpsertAgent(ctx, agent)
-			},
-			ix.DeleteAgent,
-		},
-		// LocalTool CRs (ADR 0014) union into the SAME Tools collection as
-		// container Tools — a skill's toolRefs reference either kind
-		// transparently, distinguished only by ToolDescriptor.LocalExec.
-		{LocalToolGVR,
-			func(ctx context.Context, obj *unstructured.Unstructured) error {
-				tool, err := DecodeLocalTool(obj)
-				if err != nil {
-					return err
-				}
-				return ix.UpsertTool(ctx, tool)
-			},
-			ix.DeleteTool,
-		},
+		// An Agent is offered from its serving AgentRevision (docs/adr/0065
+		// §2), so both kinds feed one assembler.
+		{AgentGVR, agents.upsertAgent, agents.deleteAgent},
+		{AgentRevisionGVR, agents.upsertRevision, agents.deleteRevision},
 		{SkillGVR,
 			func(ctx context.Context, obj *unstructured.Unstructured) error {
-				skill, err := DecodeSkill(obj)
+				skill, err := DecodeSkill(obj, readCM)
+				if errors.Is(err, ErrSkillNotInEngine) {
+					// A file-bundle skill reaches pod agents through their
+					// revisions; the in-engine planner cannot load one.
+					return ix.DeleteSkill(ctx, obj.GetName())
+				}
 				if err != nil {
 					return err
 				}
@@ -121,15 +113,9 @@ func RunWatch(ctx context.Context, client dynamic.Interface, namespace, kbNamesp
 		},
 	}
 
-	// Corpora, KnowledgeBases (ADR 0038, 0039) and MCPTools (ADR 0045) are all
-	// watched in the KB namespace, which may differ from the catalog namespace.
-	// Neither a Corpus nor a KnowledgeBase is retrievable in its own right; an
-	// MCPTool unions into the SAME Tools collection as container Tools and
-	// LocalTools — a skill's toolRefs reference any kind transparently,
-	// distinguished only by ToolDescriptor.MCPExec. MCPTools live beside the
-	// Connection/Corpus CRs (one catalog namespace, ADR 0045), so they are
-	// watched here rather than in the catalog group, which is where the broker
-	// writes them.
+	// Corpora and KnowledgeBases (ADR 0038, 0039) are watched in the KB
+	// namespace, which may differ from the catalog namespace. Neither is
+	// retrievable in its own right.
 	var kbWatches []watchSpec
 	if knowledgeBasesEnabled() {
 		kbWatches = []watchSpec{
@@ -156,23 +142,15 @@ func RunWatch(ctx context.Context, client dynamic.Interface, namespace, kbNamesp
 		}
 	}
 
-	// MCPTools (ADR 0045), gated independently of knowledge bases: a deployment
-	// may run MCP servers without any knowledge base, or vice versa. Off until
-	// the mcp-broker is present to dispatch to, for the same reason the KB gate
-	// exists — an indexed tool whose dispatch path is absent is a confusing
-	// runtime error rather than a clean "not configured".
+	// MCPServers (ADR 0045, 0065), gated independently of knowledge bases: a
+	// deployment may run MCP servers without any knowledge base, or vice
+	// versa. Each exposed tool becomes a descriptor "<server>__<tool>" in the
+	// Tools collection, the name every AgentRevision uses for it. MCPServers
+	// live beside the Connection/Corpus CRs (one catalog namespace, ADR 0045),
+	// so they are watched in the KB group.
 	if mcpEnabled() {
-		kbWatches = append(kbWatches, watchSpec{
-			MCPToolGVR,
-			func(ctx context.Context, obj *unstructured.Unstructured) error {
-				tool, err := DecodeMCPTool(obj)
-				if err != nil {
-					return err
-				}
-				return ix.UpsertTool(ctx, tool)
-			},
-			ix.DeleteTool,
-		})
+		servers := newMCPServerIndex(ix)
+		kbWatches = append(kbWatches, watchSpec{MCPServerGVR, servers.upsert, servers.delete})
 	}
 
 	groups := planWatchGroups(namespace, kbNamespace, catalogWatches, kbWatches)

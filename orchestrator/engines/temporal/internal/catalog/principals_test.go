@@ -21,7 +21,7 @@ const (
 
 func cr(kind, name string, spec map[string]any) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "core.aktis.ai/v1alpha1",
+		"apiVersion": "core.aktis.ai/v1alpha2",
 		"kind":       kind,
 		"metadata":   map[string]any{"name": name},
 		"spec":       spec,
@@ -29,37 +29,35 @@ func cr(kind, name string, spec map[string]any) *unstructured.Unstructured {
 }
 
 func TestDecodeAllowedPrincipals(t *testing.T) {
-	private := map[string]any{
-		"description":       "d",
-		"allowedRoles":      []any{"eng"},
-		"allowedPrincipals": []any{alice},
-	}
+	private := map[string]any{"allowedRoles": []any{"eng"}, "allowedPrincipals": []any{alice}}
 
-	tool, err := catalog.DecodeTool(cr("Tool", "t", private))
+	tool, err := catalog.DecodeTool(cr("Tool", "t", map[string]any{"kind": "job", "description": "d", "access": private}))
 	require.NoError(t, err)
 	require.Equal(t, []string{alice}, tool.AllowedPrincipals)
 
-	local, err := catalog.DecodeLocalTool(cr("LocalTool", "l", map[string]any{
-		"description": "d", "allowedRoles": []any{"eng"}, "allowedPrincipals": []any{alice},
-		"runtime": "node", "package": "p", "version": "1",
+	local, err := catalog.DecodeTool(cr("Tool", "l", map[string]any{
+		"kind": "local", "description": "d", "access": private,
+		"local": map[string]any{"runtime": "node", "package": "p", "version": "1"},
 	}))
 	require.NoError(t, err)
 	require.Equal(t, []string{alice}, local.AllowedPrincipals)
 
-	mcp, err := catalog.DecodeMCPTool(cr("MCPTool", "m", map[string]any{
-		"serverRef": "s", "remoteToolName": "r", "description": "d",
-		"allowedRoles": []any{"eng"}, "allowedPrincipals": []any{alice},
-	}))
+	server := cr("MCPServer", "m", map[string]any{"access": private, "tools": []any{map[string]any{"name": "r"}}})
+	server.Object["status"] = map[string]any{"discoveredTools": []any{map[string]any{"name": "r", "description": "d"}}}
+	mcp, err := catalog.DecodeMCPServer(server)
 	require.NoError(t, err)
-	require.Equal(t, []string{alice}, mcp.AllowedPrincipals)
+	require.Len(t, mcp, 1)
+	require.Equal(t, []string{alice}, mcp[0].AllowedPrincipals)
 
-	agent, err := catalog.DecodeAgent(cr("Agent", "a", private))
+	agent, err := catalog.DecodeAgentRevision(agentCR("a", "a-1"), revisionCR("a-1", "a", true, map[string]any{
+		"runtime": map[string]any{"type": "builtin"}, "catalog": map[string]any{"description": "d"}, "access": private,
+	}))
 	require.NoError(t, err)
 	require.Equal(t, []string{alice}, agent.AllowedPrincipals)
 
 	skill, err := catalog.DecodeSkill(cr("Skill", "s", map[string]any{
 		"description": "d", "markdown": "m", "allowedPrincipals": []any{alice},
-	}))
+	}), nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{alice}, skill.AllowedPrincipals)
 	require.False(t, skill.EffectivePrivate, "effective scope is derived at index time, not decoded")
@@ -71,7 +69,7 @@ func TestDecodeAllowedPrincipals(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{alice}, corpus.AllowedPrincipals)
 
-	public, err := catalog.DecodeTool(cr("Tool", "p", map[string]any{"description": "d", "allowedRoles": []any{"eng"}}))
+	public, err := catalog.DecodeTool(cr("Tool", "p", map[string]any{"kind": "job", "description": "d", "access": map[string]any{"allowedRoles": []any{"eng"}}}))
 	require.NoError(t, err)
 	require.Empty(t, public.AllowedPrincipals)
 	require.False(t, public.Audience().Private, "unset means public")

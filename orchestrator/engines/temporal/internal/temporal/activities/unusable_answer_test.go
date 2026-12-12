@@ -79,7 +79,8 @@ func TestAnUnusableAnswerStillFailsThePlanners(t *testing.T) {
 	_, err := a.PlanAction(ctx, activities.PlanActionInput{Request: "hi"})
 	require.ErrorIs(t, err, llm.ErrRefused)
 
-	_, err = a.PlanAgentAction(ctx, activities.PlanAgentActionInput{Goal: "hi"})
+	a.Models = staticModels{a.LLM}
+	_, err = a.PlanAgentAction(ctx, activities.PlanAgentActionInput{Goal: "hi", Model: &catalog.ModelRef{Provider: "openai", Model: "m"}})
 	require.ErrorIs(t, err, llm.ErrRefused)
 }
 

@@ -51,8 +51,8 @@ drift between declaration and reality invisible.
 
 ## System architecture
 
-![core-controller: agent-orchestrator selects skills from Qdrant, reads Tool and Skill CRs, creates ToolRun and AgentRun CRs; core-controller reconciles all five kinds and creates Tool and Agent Jobs with secret injection; Jobs POST HMAC callbacks to the CallbackReceiver, which resolves the pending turn](../../../docs/diagrams/core-controller-light.svg#gh-light-mode-only)
-![core-controller: agent-orchestrator selects skills from Qdrant, reads Tool and Skill CRs, creates ToolRun and AgentRun CRs; core-controller reconciles all five kinds and creates Tool and Agent Jobs with secret injection; Jobs POST HMAC callbacks to the CallbackReceiver, which resolves the pending turn](../../../docs/diagrams/core-controller-dark.svg#gh-dark-mode-only)
+![core-controller: agent-orchestrator selects skills from Qdrant, reads Tool, Skill and AgentRevision CRs, creates ToolRun and AgentRun CRs; core-controller compiles each Agent into an AgentRevision and creates Tool and Agent Jobs (from the revision) with secret injection; Jobs POST HMAC callbacks to the CallbackReceiver, which resolves the pending turn](../../../docs/diagrams/core-controller-light.svg#gh-light-mode-only)
+![core-controller: agent-orchestrator selects skills from Qdrant, reads Tool, Skill and AgentRevision CRs, creates ToolRun and AgentRun CRs; core-controller compiles each Agent into an AgentRevision and creates Tool and Agent Jobs (from the revision) with secret injection; Jobs POST HMAC callbacks to the CallbackReceiver, which resolves the pending turn](../../../docs/diagrams/core-controller-dark.svg#gh-dark-mode-only)
 
 ## Custom resource kinds
 

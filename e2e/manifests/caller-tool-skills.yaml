@@ -19,10 +19,10 @@
 # unrelated turns -- turning this file into a source of failures in specs that
 # never heard of it. `afterAll` deletes them regardless.
 #
-# Neither declares toolRefs/agentRefs, which makes both UNRESTRICTED (ADR 0011):
+# Neither declares tools/subAgents, which makes both UNRESTRICTED (ADR 0011):
 # visible to any caller with a resolved identity, and needing no authorization
 # pre-flight. That is what lets these specs run without seeding a credential.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Skill
 metadata:
   name: e2e-caller-tool-telemetry
@@ -52,7 +52,7 @@ spec:
   # spec pass without exercising the unset-means-allowed path at all, which is
   # the one every existing Skill CR in the world takes.
 ---
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Skill
 metadata:
   name: e2e-caller-tool-refused

@@ -21,7 +21,7 @@ const (
 )
 
 // GVRs returns the Corpus and Connection resources in group/version
-// (CRD_GROUP / CRD_VERSION, default core.aktis.ai/v1alpha1).
+// (CRD_GROUP / CRD_VERSION, default core.aktis.ai/v1alpha2).
 func GVRs(group, version string) (corpora, connections schema.GroupVersionResource) {
 	return schema.GroupVersionResource{Group: group, Version: version, Resource: CorpusPlural},
 		schema.GroupVersionResource{Group: group, Version: version, Resource: ConnectionPlural}
