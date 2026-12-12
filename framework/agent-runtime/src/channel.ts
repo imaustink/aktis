@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { AgentDownMessageSchema, type AgentDownMessage, type AgentUpMessage } from "@aktis/messaging";
 import { AgentConfigError, type AgentRuntimeConfig } from "./config.js";
 
@@ -67,7 +67,9 @@ export class HttpChannelError extends Error {
  *   never sends one itself.
  * - **Down:** a loop of signed `POST <callbackUrl>/down` with
  *   `{"after": <highest down seq received>}`, answered with
- *   `{"messages": [...]}` (empty after ~25 s of nothing). Failures back off
+ *   `{"messages": [...]}` (empty after ~25 s of nothing), signed by the gateway
+ *   the same way over its exact body. An unsigned or mis-signed answer, or a
+ *   message for another run, is never delivered. Failures back off
  *   1 s doubling to 10 s.
  *
  * A 410 from either side means the workflow is gone: the run is over, and it
@@ -208,11 +210,18 @@ export class HttpChannel implements AgentChannel {
           return;
         }
         if (res.ok) {
-          this.receive(await res.json());
-          backoff = this.minBackoffMs;
-          continue;
+          // The answer carries the run's config, its write gate among it, so
+          // it is only used when the gateway signed its exact body.
+          const text = await res.text();
+          if (this.signatureMatches(text, res.headers.get("x-signature"))) {
+            this.receive(JSON.parse(text));
+            backoff = this.minBackoffMs;
+            continue;
+          }
+          failure = "the response is unsigned or its signature does not match";
+        } else {
+          failure = `HTTP ${res.status}`;
         }
-        failure = `HTTP ${res.status}`;
       } catch (err) {
         if (this.closed) return;
         failure = err instanceof Error ? err.message : String(err);
@@ -223,7 +232,23 @@ export class HttpChannel implements AgentChannel {
     }
   }
 
-  /** Delivers a poll's messages in seq order, dropping any already seen. */
+  /** Whether `header` is this channel's HMAC of `body` (timing-safe). */
+  private signatureMatches(body: string, header: string | null): boolean {
+    if (!header) return false;
+    const expected = Buffer.from(this.sign(body));
+    const got = Buffer.from(header);
+    return got.length === expected.length && timingSafeEqual(got, expected);
+  }
+
+  private sign(body: string): string {
+    return `sha256=${createHmac("sha256", this.secret).update(body).digest("hex")}`;
+  }
+
+  /**
+   * Delivers a poll's messages in seq order, dropping any already seen and
+   * any addressed to another run (the callback secret is not per run, so a
+   * signed answer captured from another run must not be replayed into this one).
+   */
   private receive(body: unknown): void {
     const raw = (body as { messages?: unknown } | null)?.messages;
     if (!Array.isArray(raw)) return;
@@ -232,7 +257,12 @@ export class HttpChannel implements AgentChannel {
       const parsed = AgentDownMessageSchema.safeParse(m);
       // Drop messages that don't match the protocol rather than crashing the
       // agent loop on a malformed control message.
-      if (parsed.success) msgs.push(parsed.data as AgentDownMessage);
+      if (!parsed.success) continue;
+      if (parsed.data.agent_run_id !== this.runId) {
+        console.error(`[agent-runtime] dropping a down-message (seq ${parsed.data.seq}) addressed to run ${parsed.data.agent_run_id}, not ${this.runId}`);
+        continue;
+      }
+      msgs.push(parsed.data as AgentDownMessage);
     }
     msgs.sort((a, b) => a.seq - b.seq);
     for (const m of msgs) {
@@ -255,7 +285,7 @@ export class HttpChannel implements AgentChannel {
   }
 
   private async post(url: string, body: string, timeoutMs: number): Promise<Response> {
-    const signature = `sha256=${createHmac("sha256", this.secret).update(body).digest("hex")}`;
+    const signature = this.sign(body);
     return this.doFetch(url, {
       method: "POST",
       headers: { "content-type": "application/json", "x-signature": signature },
