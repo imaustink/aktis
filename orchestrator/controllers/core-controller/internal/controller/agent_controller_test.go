@@ -340,6 +340,33 @@ var _ = Describe("Agent Controller", func() {
 		Expect(getRevision(got.Status.LatestRevision).Spec.Tools).To(HaveLen(1))
 	})
 
+	It("refuses a ConfigMap skill whose source has no content", func() {
+		create(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "skill-binary-only", Namespace: "default"},
+			BinaryData: map[string][]byte{"blob": {0x1}},
+		})
+		create(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "skill-empty-key", Namespace: "default"},
+			Data:       map[string]string{"SKILL.md": ""},
+		})
+		noData := testSkill("no-data", "")
+		noData.Spec.Source = &aktisv1alpha2.SkillSource{ConfigMap: &aktisv1alpha2.SkillConfigMapSource{Name: "skill-binary-only"}}
+		create(ctx, noData)
+		emptyKey := testSkill("empty-key", "")
+		emptyKey.Spec.MarkdownFrom = &aktisv1alpha2.SkillMarkdownSource{ConfigMapKeyRef: aktisv1alpha2.ConfigMapKeySelector{Name: "skill-empty-key", Key: "SKILL.md"}}
+		create(ctx, emptyKey)
+		create(ctx, testRuntime("empty-skill-rt", aktisv1alpha2.RuntimeTypeOpencode, "opencode"))
+		for _, name := range []string{"no-data", "empty-key"} {
+			agent := testAgent("empty-skill-"+name, "empty-skill-rt", aktisv1alpha2.AgentTemplateSpec{
+				Skills: []aktisv1alpha2.SkillBinding{{SkillRef: aktisv1alpha2.ObjectReference{Name: name}}},
+			})
+			create(ctx, agent)
+			got := reconcileAgent(agent, 0)
+			Expect(cond(got, aktisv1alpha2.ConditionResolvedRefs).Reason).To(Equal("SkillContentNotFound"), name)
+			Expect(got.Status.LatestRevision).To(BeEmpty(), name)
+		}
+	})
+
 	It("keeps a bounded history, sparing revisions live runs use", func() {
 		create(ctx, testRuntime("gc-rt", aktisv1alpha2.RuntimeTypeOpencode, "opencode"))
 		agent := testAgent("gc-agent", "gc-rt", aktisv1alpha2.AgentTemplateSpec{SystemPrompt: "v1"})

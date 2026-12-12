@@ -571,6 +571,12 @@ func (cp *compiler) skill(ctx context.Context, sb aktisv1alpha2.SkillBinding) er
 			cp.report.refs("SkillContentNotFound", "Skill %s/%s: ConfigMap %q key %q not found", ns, sk.Name, sk.Spec.MarkdownFrom.ConfigMapKeyRef.Name, sk.Spec.MarkdownFrom.ConfigMapKeyRef.Key)
 			return nil
 		}
+		if text == "" {
+			// An empty key would leave the skill with no files, and an
+			// items-less ConfigMap volume mounts every other skill's keys.
+			cp.report.refs("SkillContentNotFound", "Skill %s/%s: ConfigMap %q key %q is empty", ns, sk.Name, sk.Spec.MarkdownFrom.ConfigMapKeyRef.Name, sk.Spec.MarkdownFrom.ConfigMapKeyRef.Key)
+			return nil
+		}
 		rs.Markdown = text
 	case sk.Spec.Source != nil && sk.Spec.Source.OCI != nil:
 		rs.OCIReference = sk.Spec.Source.OCI.Reference
@@ -587,6 +593,12 @@ func (cp *compiler) skill(ctx context.Context, sb aktisv1alpha2.SkillBinding) er
 			return nil
 		}
 		if len(src.Files) == 0 {
+			// With no data keys the skill would have no files, and an
+			// items-less ConfigMap volume mounts every other skill's keys.
+			if len(cm.Data) == 0 {
+				cp.report.refs("SkillContentNotFound", "Skill %s/%s: ConfigMap %q has no data keys", ns, sk.Name, src.Name)
+				return nil
+			}
 			for k, v := range cm.Data {
 				files[k] = v
 			}
