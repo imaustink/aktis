@@ -226,9 +226,9 @@ export async function resolveDelegatedToken(
  * placeholders the proxy swaps -- the user's linked token for reads, the App
  * placeholder (the proxy mints) for writes. The authorization check still
  * runs, on the user's placeholder: the proxy injects their token, so GitHub
- * answers for them. Nothing is minted here, so a continuation's write token is
- * scoped to the run's target repository when it has one and is
- * installation-wide otherwise (the proxy doesn't know `repo`).
+ * answers for them. Nothing is minted here: the proxy scopes the write token
+ * to the run's target repository, so a continuation runs only when that is
+ * its repository ({@link RepositoryScopeError} otherwise).
  */
 async function resolveProxiedDelegatedToken(
   config: SweSettings,
@@ -238,6 +238,14 @@ async function resolveProxiedDelegatedToken(
   if (repo) {
     const [owner, name] = repo.split("/");
     if (!owner || !name) throw new Error(`Expected "owner/repo", got: ${repo}`);
+    // The proxy scopes the App token to the run's target repository and
+    // nothing else; without one it would be installation-wide. The engine
+    // pins a continuation to the repository its previous episode reported,
+    // so the two match. When they don't, writing would need a wider token
+    // than this repository: refuse rather than hold one.
+    if (repo.toLowerCase() !== (config.targetRepository ?? "").toLowerCase()) {
+      throw new RepositoryScopeError(repo, config.targetRepository || null);
+    }
     const { login, id } = config.actorLogin
       ? { login: config.actorLogin, id: undefined as number | undefined }
       : await fetchGithubUser(config.githubToken, config.githubApiUrl);
@@ -252,6 +260,24 @@ async function resolveProxiedDelegatedToken(
   }
   const { login, id } = await fetchGithubUser(config.githubToken, config.githubApiUrl);
   return { readToken: config.githubToken, writeToken: appToken, attribution: { githubLogin: login, githubId: id } };
+}
+
+/**
+ * A continuation behind the egress proxy whose repository isn't the run's
+ * target repository: the App token the proxy mints would not be scoped to it.
+ */
+export class RepositoryScopeError extends Error {
+  constructor(
+    readonly repo: string,
+    readonly targetRepository: string | null,
+  ) {
+    super(
+      targetRepository
+        ? `this run is scoped to ${targetRepository}, not ${repo}`
+        : `this run has no target repository, so its GitHub App token can't be scoped to ${repo}`,
+    );
+    this.name = "RepositoryScopeError";
+  }
 }
 
 export type PostFlightOutcome =

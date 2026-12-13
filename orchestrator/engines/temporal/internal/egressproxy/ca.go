@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -207,4 +208,41 @@ func EnsureCA(ctx context.Context, core kubernetes.Interface, namespace, secretN
 		return nil, fmt.Errorf("egress CA ConfigMap %s/%s: %w", namespace, configMapName, err)
 	}
 	return ca, nil
+}
+
+// keyBytes is the length of a generated HMAC key: 64 random bytes,
+// base64url-encoded so the Secret stays printable.
+const keyBytes = 64
+
+// EnsureKey loads the HMAC key run credentials are derived from, generating
+// its Secret on first start. Like EnsureCA it is safe with several replicas:
+// creating the Secret is the race, and a replica that loses it reads the
+// winner's. The proxy owns the key so a GitOps render (where Helm `lookup` is
+// empty) never rotates it; operators who manage the Secret themselves create
+// it first, and it is only read.
+func EnsureKey(ctx context.Context, core kubernetes.Interface, namespace, secretName, dataKey string) ([]byte, error) {
+	secrets := core.CoreV1().Secrets(namespace)
+	sec, err := secrets.Get(ctx, secretName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		raw := make([]byte, keyBytes)
+		if _, genErr := rand.Read(raw); genErr != nil {
+			return nil, genErr
+		}
+		sec, err = secrets.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace, Labels: map[string]string{"app.kubernetes.io/component": "egress-proxy-key"}},
+			Type:       corev1.SecretTypeOpaque,
+			Data:       map[string][]byte{dataKey: []byte(base64.RawURLEncoding.EncodeToString(raw))},
+		}, metav1.CreateOptions{})
+		if apierrors.IsAlreadyExists(err) {
+			sec, err = secrets.Get(ctx, secretName, metav1.GetOptions{})
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("egress key Secret %s/%s: %w", namespace, secretName, err)
+	}
+	key := sec.Data[dataKey]
+	if len(key) < 32 {
+		return nil, fmt.Errorf("egress key Secret %s/%s: key %q is missing or shorter than 32 bytes", namespace, secretName, dataKey)
+	}
+	return key, nil
 }

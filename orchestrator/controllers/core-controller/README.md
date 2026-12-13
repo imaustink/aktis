@@ -194,7 +194,6 @@ make lint-fix
 ```
 orchestrator/controllers/core-controller/
   api/v1alpha2/             CRD schemas (*_types.go); shared_types.go holds the shared blocks
-  api/v1alpha1/             unserved placeholders kept for storedVersions (docs/crds.md)
   internal/controller/
     agent_compile.go        Agent -> AgentRevision compiler
     agent_controller.go     Agent reconciler: revisions, conditions, history

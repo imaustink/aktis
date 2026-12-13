@@ -36,7 +36,14 @@ const (
 // placeholder; the egress proxy sets the real header (ADR 0065 §5).
 // +kubebuilder:validation:XValidation:rule="has(self.secretKeyRef) != has(self.identityProvider)",message="exactly one of secretKeyRef or identityProvider must be set"
 type ModelCredential struct {
-	// secretKeyRef is a Secret key in the ModelConfig's namespace.
+	// secretKeyRef is a Secret key in the ModelConfig's namespace. The
+	// Secret must be labelled core.aktis.ai/model-credential=true: the
+	// ModelConfig's author also chooses the endpoint the key is sent to, so
+	// the Secret's own owner opting in is what stops a ModelConfig from
+	// sending an unrelated Secret to a host its author controls. The builtin
+	// runtime reads it from the engine's catalog namespace only, so a
+	// builtin agent cannot use a ModelConfig shared from another namespace
+	// with a secretKeyRef.
 	// +optional
 	SecretKeyRef *SecretKeySelector `json:"secretKeyRef,omitempty"`
 
@@ -46,6 +53,10 @@ type ModelCredential struct {
 	// +kubebuilder:validation:MinLength=1
 	IdentityProvider string `json:"identityProvider,omitempty"`
 }
+
+// ModelCredentialSecretLabel must be "true" on a Secret named by a
+// ModelConfig's credential.secretKeyRef (see ModelCredential).
+const ModelCredentialSecretLabel = "core.aktis.ai/model-credential"
 
 // ModelConfigSpec names a model and how to reach it. It is the only place a
 // model is named (docs/adr/0065 §1).

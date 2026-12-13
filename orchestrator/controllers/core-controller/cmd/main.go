@@ -217,6 +217,13 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "agent")
 		os.Exit(1)
 	}
+	if err := (&controller.AgentRevisionReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "agentrevision")
+		os.Exit(1)
+	}
 	if err := (&controller.AgentRuntimeReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),

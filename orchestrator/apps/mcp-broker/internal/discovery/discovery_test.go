@@ -40,11 +40,13 @@ func toUnstructured(v any) (*unstructured.Unstructured, error) {
 	if err != nil {
 		return nil, err
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil {
+	// Decoded as the API client does, so integers (metadata.generation)
+	// stay int64 rather than float64.
+	u := &unstructured.Unstructured{}
+	if err := u.UnmarshalJSON(raw); err != nil {
 		return nil, err
 	}
-	return &unstructured.Unstructured{Object: obj}, nil
+	return u, nil
 }
 
 func newFakeK8s(t *testing.T, servers ...*resource.MCPServer) *fakeK8s {
@@ -373,6 +375,27 @@ func TestDiscoverySkipsDuplicateAndNamelessTools(t *testing.T) {
 	status, _ := k.status("github-mcp")
 	if len(status.DiscoveredTools) != 1 || status.DiscoveredTools[0].Description != "" {
 		t.Fatalf("discoveredTools = %+v", status.DiscoveredTools)
+	}
+}
+
+// A pass from an older snapshot (the periodic sweep, started before an edit)
+// leaves the newer generation's status alone; a pass for the live generation
+// writes it.
+func TestDiscoveryDoesNotOverwriteANewerGeneration(t *testing.T) {
+	live := makeServer(resource.MCPToolPolicy{Name: "search_issues"})
+	live.Metadata.Generation = ptr(int64(4))
+	k := newFakeK8s(t, live)
+
+	stale := makeServer(resource.MCPToolPolicy{Name: "missing"})
+	discoveryWith(k, listing(liveTools), t0).RunServer(ctx, bind(stale))
+	if status, _ := k.status("github-mcp"); status.ObservedGeneration != nil || len(status.Conditions) != 0 || len(status.DiscoveredTools) != 0 {
+		t.Fatalf("a generation-3 pass wrote over generation 4: %+v", status)
+	}
+
+	discoveryWith(k, listing(liveTools), t0).RunServer(ctx, bind(live))
+	status, _ := k.status("github-mcp")
+	if status.ObservedGeneration == nil || *status.ObservedGeneration != 4 {
+		t.Fatalf("observedGeneration = %v", status.ObservedGeneration)
 	}
 }
 

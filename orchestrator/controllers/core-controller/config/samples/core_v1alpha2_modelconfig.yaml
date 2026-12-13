@@ -1,5 +1,6 @@
 # A model and how to reach it. Shared across namespaces only when
-# allowedNamespaces says so.
+# allowedNamespaces says so. The credential Secret must be labelled
+# core.aktis.ai/model-credential=true.
 apiVersion: core.aktis.ai/v1alpha2
 kind: ModelConfig
 metadata:

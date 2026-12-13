@@ -16,6 +16,5 @@ spec:
       name: pr-reviewer
   access:
     allowedRoles: [engineering]
-  identity:
-    identityProviders: [github]
-    defaultIdentity: delegated
+  # The identity providers (here github) come from the AgentRuntime.
+  defaultIdentity: delegated

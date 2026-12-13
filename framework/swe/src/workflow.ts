@@ -25,6 +25,7 @@ import {
   finalizeDelegatedWrite,
   identityModeOf,
   IdentityModeError,
+  RepositoryScopeError,
   resolveDelegatedToken,
   resolveUndelegatedToken,
 } from "./identityDelegation.js";
@@ -142,6 +143,9 @@ export async function runSweWorkflow(
       writeToken = resolved.writeToken;
       attribution = resolved.attribution;
     } catch (err) {
+      if (err instanceof RepositoryScopeError) {
+        return { message: `I couldn't continue in \`${err.repo}\`: ${err.message}. Start a new task for \`${err.repo}\` instead of continuing this one.` };
+      }
       if (err instanceof AuthorizationError) {
         return { message: `You don't have write access to \`${marker?.repo}\`: ${err.message}` };
       }

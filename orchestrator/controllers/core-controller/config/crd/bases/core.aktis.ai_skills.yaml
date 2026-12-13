@@ -14,39 +14,6 @@ spec:
     singular: skill
   scope: Namespaced
   versions:
-  - name: v1alpha1
-    schema:
-      openAPIV3Schema:
-        description: Skill is the unserved v1alpha1 placeholder; see the package comment.
-        properties:
-          apiVersion:
-            description: |-
-              APIVersion defines the versioned schema of this representation of an object.
-              Servers should convert recognized schemas to the latest internal value, and
-              may reject unrecognized values.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
-            type: string
-          kind:
-            description: |-
-              Kind is a string value representing the REST resource this object represents.
-              Servers may infer this from the endpoint the client submits requests to.
-              Cannot be updated.
-              In CamelCase.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
-            type: string
-          metadata:
-            type: object
-          spec:
-            type: object
-            x-kubernetes-preserve-unknown-fields: true
-          status:
-            type: object
-            x-kubernetes-preserve-unknown-fields: true
-        required:
-        - metadata
-        type: object
-    served: false
-    storage: false
   - name: v1alpha2
     schema:
       openAPIV3Schema:
@@ -76,7 +43,8 @@ spec:
               SkillSpec is one concept (docs/adr/0065 §1): trusted instructions, as
               markdown or a file bundle, plus the tools and sub-agents they may use. A
               Skill is never run as a pod. It carries no allowedRoles: its audience is
-              derived from what it binds (ADR 0011).
+              derived from what it binds (ADR 0011). Skills are bound only from their
+              own namespace, so they carry no allowedNamespaces.
             properties:
               allowCallerTools:
                 description: |-
@@ -85,15 +53,6 @@ spec:
                   allowed (the OpenAI wire-contract default). Not an authorization
                   boundary.
                 type: boolean
-              allowedNamespaces:
-                description: |-
-                  allowedNamespaces lists the namespaces whose Agents and AgentTemplates
-                  may bind this skill. Its own namespace always may; "*" is every
-                  namespace.
-                items:
-                  type: string
-                type: array
-                x-kubernetes-list-type: set
               allowedPrincipals:
                 description: |-
                   allowedPrincipals privately scopes this skill (ADR 0060); intersected

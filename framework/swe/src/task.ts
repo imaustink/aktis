@@ -1,4 +1,6 @@
 import { Ajv } from "ajv";
+import { Ajv2019 } from "ajv/dist/2019.js";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import { AgentFailure, type AgentReply, type AgentSession } from "@aktis/agent-runtime";
 import type { CodingAgent } from "./codingAgent.js";
 import { ensureDir } from "./git.js";
@@ -100,9 +102,13 @@ export function extractJsonResult(text: string): unknown {
   return undefined;
 }
 
-/** Null when `value` satisfies `schema`, else the validation errors as text. */
+/**
+ * Null when `value` satisfies `schema`, else the validation errors as text.
+ * The JSON Schema draft follows the schema's `$schema`: 2020-12 and 2019-09
+ * get Ajv's validators for those drafts, anything else (or none) draft-07.
+ */
 export function validateResult(schema: Readonly<Record<string, unknown>>, value: unknown): string | null {
-  const ajv = new Ajv({ allErrors: true, strict: false });
+  const ajv = ajvFor(schema.$schema);
   let validate;
   try {
     validate = ajv.compile(schema as Record<string, unknown>);
@@ -110,4 +116,11 @@ export function validateResult(schema: Readonly<Record<string, unknown>>, value:
     return `the output schema itself is invalid: ${err instanceof Error ? err.message : String(err)}`;
   }
   return validate(value) ? null : ajv.errorsText(validate.errors);
+}
+
+function ajvFor(draft: unknown): Ajv | Ajv2019 | Ajv2020 {
+  const opts = { allErrors: true, strict: false };
+  if (typeof draft === "string" && draft.includes("/2020-12/")) return new Ajv2020(opts);
+  if (typeof draft === "string" && draft.includes("/2019-09/")) return new Ajv2019(opts);
+  return new Ajv(opts);
 }

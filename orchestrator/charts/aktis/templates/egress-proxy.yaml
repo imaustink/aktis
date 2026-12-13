@@ -12,22 +12,25 @@
     (static claudeOAuth logins it renews). Its own ServiceAccount token stays
     mounted: it is the proxy's cluster identity, and its ca.crt is the cluster
     CA it verifies the API server with.
-  - The HMAC key Secret a run's proxy credential is derived from (generated
-    once and kept).
+  - The HMAC key Secret a run's proxy credential is derived from is created
+    by the proxy on first start, like its CA, never rendered here: under
+    Argo CD / `helm template` `lookup` is empty, so a rendered random key
+    would rotate on every sync. Set egress.keySecret.name to bring your own.
   - `<release>-egress`: the EGRESS_* settings core-controller reads (envFrom,
     optional) to give each AgentRun its NetworkPolicy, proxy env, CA and
     credential placeholders. Rendered with EGRESS_ENABLED=false when egress
     is off, so the controller turns it off too.
 
   Agent runs, their policies and their credential Secrets live in
-  egress.runNamespace (default the release namespace): where the engine
-  creates AgentRuns (temporal-engine catalog.namespace).
+  egress.runNamespace: where the engine creates AgentRuns, so it defaults to
+  temporal-engine's catalog.namespace, then the release namespace.
 */ -}}
 {{- $name := printf "%s-egress-proxy" .Release.Name | trunc 63 | trimSuffix "-" }}
 {{- $keySecret := .Values.egress.keySecret.name | default (printf "%s-egress-proxy-key" .Release.Name) }}
 {{- $caSecret := .Values.egress.caSecretName | default (printf "%s-egress-proxy-ca" .Release.Name) }}
 {{- $caConfigMap := .Values.egress.caConfigMapName | default (printf "%s-egress-ca" .Release.Name) }}
-{{- $runNS := .Values.egress.runNamespace | default .Release.Namespace }}
+{{- $engineCatalog := (index .Values "temporal-engine" | default dict).catalog | default dict }}
+{{- $runNS := .Values.egress.runNamespace | default $engineCatalog.namespace | default .Release.Namespace }}
 {{- $selector := dict "app.kubernetes.io/name" "egress-proxy" "app.kubernetes.io/instance" .Release.Name }}
 {{- $callbackLabels := .Values.egress.networkPolicy.callback.podLabels }}
 {{- if not $callbackLabels }}
@@ -65,30 +68,6 @@ data:
   EGRESS_NO_PROXY: {{ join "," .Values.egress.noProxy | quote }}
   {{- end }}
 {{- if .Values.egress.enabled }}
-{{- if not .Values.egress.keySecret.name }}
----
-{{- /* Generated once, then kept: a new key on every upgrade would cut off
-  every run in flight. */}}
-{{- $existing := lookup "v1" "Secret" .Release.Namespace $keySecret }}
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ $keySecret }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    app.kubernetes.io/name: egress-proxy
-    app.kubernetes.io/instance: {{ .Release.Name }}
-    app.kubernetes.io/managed-by: {{ .Release.Service }}
-  annotations:
-    helm.sh/resource-policy: keep
-type: Opaque
-data:
-  {{- if and $existing (index $existing.data .Values.egress.keySecret.key) }}
-  {{ .Values.egress.keySecret.key }}: {{ index $existing.data .Values.egress.keySecret.key }}
-  {{- else }}
-  {{ .Values.egress.keySecret.key }}: {{ randAlphaNum 64 | b64enc }}
-  {{- end }}
-{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -147,13 +126,13 @@ rules:
     {{- end }}
     verbs: ["create"]
   {{- else }}
-  # Its CA keypair: created on first start, read after.
+  # Its CA keypair and HMAC key: created on first start, read after.
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: [{{ $caSecret | quote }}]
+    resourceNames: [{{ $caSecret | quote }}, {{ $keySecret | quote }}]
     verbs: ["get"]
   # The CA ConfigMap agent pods mount.
   - apiGroups: [""]
@@ -251,6 +230,9 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ $name }}
+      # Open tunnels (model streams, git pushes) are drained on SIGTERM for
+      # SHUTDOWN_GRACE, ten seconds less than this.
+      terminationGracePeriodSeconds: {{ .Values.egress.terminationGracePeriodSeconds }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -299,11 +281,10 @@ spec:
             - name: CLAUDE_CREDENTIAL_URL
               value: {{ . | quote }}
             {{- end }}
-            - name: EGRESS_PROXY_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $keySecret }}
-                  key: {{ .Values.egress.keySecret.key }}
+            - name: KEY_SECRET
+              value: {{ $keySecret | quote }}
+            - name: KEY_SECRET_KEY
+              value: {{ .Values.egress.keySecret.key | quote }}
             - name: WATCH_NAMESPACE
               value: {{ $runNS | quote }}
             - name: CA_SECRET
@@ -316,6 +297,8 @@ spec:
               value: ":9090"
             - name: SECRET_CACHE_TTL
               value: {{ .Values.egress.secretCacheTTL | quote }}
+            - name: SHUTDOWN_GRACE
+              value: {{ printf "%ds" (sub (int .Values.egress.terminationGracePeriodSeconds) 10 | max 1) | quote }}
             - name: VERIFY_SOURCE_IP
               value: {{ .Values.egress.verifySourceIP | ternary "true" "false" | quote }}
             {{- if .Values.egress.upstreamCA.configMapName }}

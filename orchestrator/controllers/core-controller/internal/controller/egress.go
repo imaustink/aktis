@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -96,7 +97,7 @@ func EgressConfigFromEnv() (EgressConfig, error) {
 		CallbackNamespace: os.Getenv("EGRESS_CALLBACK_NAMESPACE"),
 		DNSPodLabels:      parseLabels(os.Getenv("EGRESS_DNS_POD_LABELS")),
 	}
-	for _, h := range strings.Split(os.Getenv("EGRESS_NO_PROXY"), ",") {
+	for h := range strings.SplitSeq(os.Getenv("EGRESS_NO_PROXY"), ",") {
 		if h = strings.TrimSpace(h); h != "" {
 			c.NoProxy = append(c.NoProxy, h)
 		}
@@ -149,7 +150,7 @@ func envPort(name string, def int32) (int32, error) {
 // parseLabels reads "k=v,k2=v2".
 func parseLabels(s string) map[string]string {
 	out := map[string]string{}
-	for _, kv := range strings.Split(s, ",") {
+	for kv := range strings.SplitSeq(s, ",") {
 		k, v, ok := strings.Cut(strings.TrimSpace(kv), "=")
 		if ok && k != "" {
 			out[k] = v
@@ -352,11 +353,17 @@ func noProxyCovers(entry, host string) bool {
 	return entry != "" && (host == entry || strings.HasSuffix(host, "."+entry))
 }
 
-// egressNotReady means a prerequisite the proxy creates (its CA ConfigMap)
-// does not exist yet: the run waits instead of failing.
+// egressNotReady means a prerequisite the proxy creates (its CA ConfigMap
+// or its key Secret) does not exist yet: the run waits instead of failing.
 type egressNotReady struct{ msg string }
 
 func (e *egressNotReady) Error() string { return e.msg }
+
+// egressUnsupported means the run can't work behind the egress proxy as
+// configured: it fails, with the reason, instead of retrying.
+type egressUnsupported struct{ msg string }
+
+func (e *egressUnsupported) Error() string { return e.msg }
 
 // prepareEgress readies a run for egress mode: its placeholders, its proxy
 // credential Secret, the CA ConfigMap in its namespace and its NetworkPolicy,
@@ -388,8 +395,12 @@ func (r *AgentRunReconciler) prepareEgress(ctx context.Context, run *aktisv1alph
 
 	// The run's proxy credential: HMAC(key, namespace/name), checked by the
 	// proxy statelessly. In a Secret owned by the run, never in the Job spec.
+	// The proxy creates the key Secret on first start, like its CA.
 	var key corev1.Secret
 	if err := reader.Get(ctx, types.NamespacedName{Namespace: cfg.ProxyNamespace, Name: cfg.KeySecret}, &key); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, &egressNotReady{fmt.Sprintf("egress proxy key Secret %s/%s does not exist yet", cfg.ProxyNamespace, cfg.KeySecret)}
+		}
 		return nil, fmt.Errorf("egress proxy key Secret %s/%s: %w", cfg.ProxyNamespace, cfg.KeySecret, err)
 	}
 	k := key.Data[cfg.KeySecretKey]
@@ -522,28 +533,39 @@ func (r *AgentRunReconciler) egressPlaceholders(ctx context.Context, run *aktisv
 		}
 	}
 
-	// The ModelConfig credential: an implied destination with auth, so the
-	// pod always gets the env var its CLI reads, as a placeholder.
-	if m := rev.Spec.Model; m != nil && m.Credential != nil {
-		ns := m.ConfigRef.Namespace
-		if ns == "" {
-			ns = run.Namespace
+	return r.modelPlaceholder(run, rev, idpEnv, pod)
+}
+
+// modelPlaceholder: the ModelConfig credential is an implied destination with
+// auth, so the pod always gets the env var its CLI reads, as a placeholder.
+func (r *AgentRunReconciler) modelPlaceholder(run *aktisv1alpha2.AgentRun, rev *aktisv1alpha2.AgentRevision, idpEnv func(string) (string, error), pod *egressPod) error {
+	m := rev.Spec.Model
+	if m == nil || m.Credential == nil {
+		return nil
+	}
+	ns := m.ConfigRef.Namespace
+	if ns == "" {
+		ns = run.Namespace
+	}
+	switch {
+	case m.Credential.SecretKeyRef != nil && ns != run.Namespace:
+		// The proxy reads Secrets only in the runs' namespace (its Role
+		// there): it would answer every model call with a 502. Fail the
+		// run now, saying why, instead.
+		return &egressUnsupported{fmt.Sprintf("the model credential of ModelConfig %s/%s is in namespace %q, but the egress proxy only reads Secrets in the run's namespace %q: put the ModelConfig (and its Secret) in %q, or turn egress off", ns, m.ConfigRef.Name, ns, run.Namespace, run.Namespace)}
+	case m.Credential.SecretKeyRef != nil:
+		env := "OPENAI_API_KEY"
+		if m.Provider == aktisv1alpha2.ModelProviderAnthropic {
+			env = "ANTHROPIC_API_KEY"
 		}
-		switch {
-		case m.Credential.SecretKeyRef != nil:
-			env := "OPENAI_API_KEY"
-			if m.Provider == aktisv1alpha2.ModelProviderAnthropic {
-				env = "ANTHROPIC_API_KEY"
-			}
-			pod.extraEnv = append(pod.extraEnv, aktisv1alpha2.EnvVar{Name: env, Value: aktisv1alpha2.SecretKeyPlaceholder(ns, m.Credential.SecretKeyRef.Name, m.Credential.SecretKeyRef.Key)})
-		case m.Credential.IdentityProvider != "":
-			env, err := idpEnv(m.Credential.IdentityProvider)
-			if err != nil {
-				return err
-			}
-			if env != "" {
-				pod.extraEnv = append(pod.extraEnv, aktisv1alpha2.EnvVar{Name: env, Value: aktisv1alpha2.IdentityProviderPlaceholder(m.Credential.IdentityProvider)})
-			}
+		pod.extraEnv = append(pod.extraEnv, aktisv1alpha2.EnvVar{Name: env, Value: aktisv1alpha2.SecretKeyPlaceholder(ns, m.Credential.SecretKeyRef.Name, m.Credential.SecretKeyRef.Key)})
+	case m.Credential.IdentityProvider != "":
+		env, err := idpEnv(m.Credential.IdentityProvider)
+		if err != nil {
+			return err
+		}
+		if env != "" {
+			pod.extraEnv = append(pod.extraEnv, aktisv1alpha2.EnvVar{Name: env, Value: aktisv1alpha2.IdentityProviderPlaceholder(m.Credential.IdentityProvider)})
 		}
 	}
 	return nil
@@ -582,11 +604,26 @@ func (r *AgentRunReconciler) ensureOwnedSecret(ctx context.Context, run *aktisv1
 		return err
 	}
 	err := r.Create(ctx, s)
-	if apierrors.IsAlreadyExists(err) {
-		// A retried reconcile: the content is deterministic, so rewrite it.
-		return r.Update(ctx, s)
+	if !apierrors.IsAlreadyExists(err) {
+		return err
 	}
-	return err
+	// A retried reconcile: the content is deterministic, so what's there is
+	// what we'd write. Checked rather than overwritten, so the controller
+	// needs no cluster-wide `update` on Secrets, and a Secret of that name the
+	// run doesn't own is refused instead of taken over.
+	var existing corev1.Secret
+	if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(s), &existing); err != nil {
+		return err
+	}
+	if !metav1.IsControlledBy(&existing, run) {
+		return &egressUnsupported{fmt.Sprintf("Secret %s/%s already exists and is not owned by AgentRun %s", s.Namespace, s.Name, run.Name)}
+	}
+	for k, v := range data {
+		if !bytes.Equal(existing.Data[k], v) {
+			return &egressUnsupported{fmt.Sprintf("Secret %s/%s has stale content: the egress proxy key changed after this run started", s.Namespace, s.Name)}
+		}
+	}
+	return nil
 }
 
 func (r *AgentRunReconciler) copyCAConfigMap(ctx context.Context, src *corev1.ConfigMap, namespace string) error {

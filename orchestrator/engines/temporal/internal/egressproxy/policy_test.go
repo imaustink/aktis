@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -109,6 +110,38 @@ func TestResolvePolicy(t *testing.T) {
 	}
 	if r := p.match("https", "uploads.github.com", 443); r == nil || len(r.auth) != 0 || !r.origin.wildcard || r.allowsPrivate() {
 		t.Fatalf("wildcard rule: %+v", r)
+	}
+}
+
+func TestDeniedOrigins(t *testing.T) {
+	st := newFakeStore()
+	st.addPolicy("p",
+		egressDestination{Origin: "https://mcp.example.com", Auth: &egressAuth{Header: "Authorization", Scheme: "bearer", IdentityProvider: "github"}},
+		egressDestination{Origin: "https://*.internal.example"},
+	)
+	run := st.addRun("r", false, []string{"https://mcp.example.com", "https://api.example.com"}, "p")
+	rev, _ := st.Revision(testNS, run.Spec.RevisionRef)
+	rev.Spec.Egress.DeniedOrigins = []string{"https://mcp.example.com", "https://tools.internal.example", "not an origin"}
+
+	p, problems := resolvePolicy(st, run, rev)
+	if len(problems) != 1 || !strings.Contains(problems[0], "denied origin") {
+		t.Fatalf("problems: %v", problems)
+	}
+	// Denied whether an implied origin or an EgressPolicy (with auth) names it.
+	if r := p.match("https", "mcp.example.com", 443); r != nil {
+		t.Fatalf("denied origin allowed: %+v", r)
+	}
+	// A wildcard covering a denied host still allows its other hosts.
+	if p.match("https", "tools.internal.example", 443) != nil {
+		t.Fatal("denied host allowed by a wildcard")
+	}
+	if p.match("https", "other.internal.example", 443) == nil {
+		t.Fatal("wildcard's other hosts denied")
+	}
+	// Only the denied scheme://host:port: another port, and unrelated
+	// origins, are unaffected.
+	if p.match("https", "api.example.com", 443) == nil {
+		t.Fatal("unrelated origin denied")
 	}
 }
 

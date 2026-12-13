@@ -61,6 +61,14 @@ spec:
     - name: {{ . }}
     {{- end }}
   {{- end }}
+  {{- if .Values.claudeCodeSweAgent.identityLink.enabled }}
+  # The identity providers the agent may act with (docs/adr/0065 §1:
+  # they belong to the runtime, which consumes the credentials).
+  identityProviders:
+    {{- range .Values.claudeCodeSweAgent.identityLink.providers }}
+    - {{ . }}
+    {{- end }}
+  {{- end }}
   workload:
     image: {{ .Values.claudeCodeSweAgent.image }}
     serviceAccountName: {{ .Values.claudeCodeSweAgent.serviceAccountName }}
@@ -199,13 +207,6 @@ spec:
     allowedRoles:
       - writer
     tier: privileged
-  {{- if .Values.claudeCodeSweAgent.identityLink.enabled }}
-  identity:
-    identityProviders:
-      {{- range .Values.claudeCodeSweAgent.identityLink.providers }}
-      - {{ . }}
-      {{- end }}
-  {{- end }}
   # The shared SWE AgentTemplate (agenttemplate-swe.yaml).
   template:
     ref:

@@ -68,7 +68,7 @@ type AgentRunReconciler struct {
 // +kubebuilder:rbac:groups=batch,resources=jobs/status,verbs=get
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;update
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;create;update
 // +kubebuilder:rbac:groups=core.aktis.ai,resources=egresspolicies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=core.aktis.ai,resources=identityproviders,verbs=get;list;watch
@@ -152,10 +152,21 @@ func (r *AgentRunReconciler) createJob(ctx context.Context, run *aktisv1alpha2.A
 		}
 		return ctrl.Result{}, err
 	}
+	if !rev.DeletionTimestamp.IsZero() {
+		// Being deleted (retention or its Agent's deletion), and held only
+		// for runs already using it: don't start a new one on it.
+		return r.markFailed(ctx, run, "RevisionNotFound", fmt.Sprintf("AgentRevision %q is being deleted", rev.Name))
+	}
 	if rev.Spec.Agent.Name != run.Spec.AgentRef {
 		return r.markFailed(ctx, run, "RevisionAgentMismatch", fmt.Sprintf("AgentRevision %q belongs to Agent %q, not %q", rev.Name, rev.Spec.Agent.Name, run.Spec.AgentRef))
 	}
 	if !meta.IsStatusConditionTrue(rev.Status.Conditions, aktisv1alpha2.ConditionReady) {
+		// A revision whose skills ConfigMap was refused can never become
+		// Ready (its spec, and so its files, are immutable): fail the run
+		// rather than wait forever and pin the revision.
+		if c := meta.FindStatusCondition(rev.Status.Conditions, aktisv1alpha2.ConditionReady); c != nil && c.Reason == reasonSkillsConfigMapFailed {
+			return r.markFailed(ctx, run, "RevisionNotReady", fmt.Sprintf("AgentRevision %q cannot become Ready: %s", rev.Name, c.Message))
+		}
 		// Not terminal: a revision the Agent controller has just created
 		// becomes Ready once its skills ConfigMap exists. Watched, so no
 		// requeue is needed.
@@ -174,6 +185,10 @@ func (r *AgentRunReconciler) createJob(ctx context.Context, run *aktisv1alpha2.A
 			if errors.As(err, &notReady) {
 				logf.FromContext(ctx).Info("waiting for the egress proxy", "agentrun", run.Name, "reason", notReady.msg)
 				return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+			}
+			var unsupported *egressUnsupported
+			if errors.As(err, &unsupported) {
+				return r.markFailed(ctx, run, "EgressUnsupported", unsupported.msg)
 			}
 			return ctrl.Result{}, err
 		}

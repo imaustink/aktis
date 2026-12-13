@@ -60,8 +60,8 @@ const PATH = "/mcp";
  * - A tool with an `inputSchema` advertises it as its MCP input schema, and
  *   its arguments are sent as `JSON.stringify(args)`.
  * - A tool without one takes a single string, `input`, which is sent as is.
- * - `requireApproval` is informational (noted in the description): the
- *   orchestrator enforces it.
+ * - `requireApproval` is not enforced yet: the orchestrator does not gate
+ *   bridged `tool_call`s on it (ADR 0065 phase 1), so it is not advertised.
  * - A failed call (`ToolCallError`, or any other error) is an MCP tool result
  *   with `isError: true`, so the model sees it and can carry on.
  *
@@ -76,6 +76,10 @@ export async function startToolServer(session: ToolServerSession, opts: ToolServ
   if (opts.ask && !ask) throw new Error("startToolServer: the ask option needs session.ask");
   if (ask && byName.has(ASK_TOOL_NAME)) throw new Error(`startToolServer: a run tool is already named "${ASK_TOOL_NAME}"`);
   const listed: Tool[] = [...session.tools.map(toMcpTool), ...(ask ? [ASK_TOOL] : [])];
+  // session.ask holds one pending question, so a concurrent second call would
+  // orphan the first (it never resolves). Shared by every per-request MCP
+  // server below, questions are asked one at a time.
+  let askQueue: Promise<unknown> = Promise.resolve();
 
   const newMcpServer = (): Server => {
     const server = new Server({ name, version: "1.0.0" }, { capabilities: { tools: {} } });
@@ -85,7 +89,9 @@ export async function startToolServer(session: ToolServerSession, opts: ToolServ
         const question = req.params.arguments?.question;
         if (typeof question !== "string" || !question.trim()) return errorResult(`${ASK_TOOL_NAME} takes a string argument "question"`);
         try {
-          return { content: [{ type: "text", text: await ask(question) }] };
+          const answer = askQueue.then(() => ask(question));
+          askQueue = answer.catch(() => undefined);
+          return { content: [{ type: "text", text: await answer }] };
         } catch (err) {
           return errorResult(err instanceof Error ? err.message : String(err));
         }
@@ -165,8 +171,9 @@ export async function startToolServer(session: ToolServerSession, opts: ToolServ
 }
 
 function toMcpTool(tool: ToolSpec): Tool {
-  const parts = [tool.description, tool.requireApproval ? "Calls to this tool wait for a human's approval before they run." : undefined];
-  const description = parts.filter(Boolean).join("\n\n");
+  // requireApproval is not enforced on bridged tool_call yet (ADR 0065 phase 1),
+  // so the model is not told a human gate exists.
+  const description = tool.description;
   const inputSchema: Tool["inputSchema"] = tool.inputSchema
     ? ({ ...tool.inputSchema, type: "object" } as Tool["inputSchema"])
     : {

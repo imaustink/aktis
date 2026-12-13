@@ -84,7 +84,10 @@ contract v2 (ADR 0065 §3).
   signed body `{"after": <highest seq it has>}`; the gateway queries the
   outbox every 500 ms and answers as soon as there is something newer, or with
   an empty list after 25 s. Queries write no history, so an idle agent costs
-  the workflow nothing.
+  the workflow nothing. A 200 answer is signed with the callback secret over
+  its exact body (`x-signature`), since it carries the run's write gate; the
+  runtime drops an unsigned or mis-signed answer and any message for another
+  run.
 
 ### Startup: `ready`, `config`, goal
 
@@ -108,13 +111,19 @@ workflow queues, once:
    | `identityMode` | the authorization pre-flight's decision |
    | `captureContent` | the launch's content decision after the deployment ceiling (ADR 0050 §5) |
 
-2. the goal, as the first `prompt`.
+2. the goal, as the first `prompt` after the `config`. A follow-up turn
+   forwarded while the pod was still starting can sit in the outbox ahead of
+   the `config`; the runtime drops it rather than take it for the goal.
 
 A `ready` without `contractVersion`, or with one below 2, fails the run with
-code `contract_version` and stops its `AgentRun`. The same values stay on the
-`AgentRun` spec (`goal`, `readOnly`, `params`, ...) as a record of the run;
-the controller does not put them in the pod. Runs started before contract v2
-replay without the config (workflow version `agent-runtime-contract-v2`).
+code `contract_version` and stops its `AgentRun`. An image built on an older
+`@aktis/agent-runtime` never gets that far: it needs `RECIPE_CALLBACK_*`,
+`AGENT_RUN_ID` and `AGENT_GOAL`, which the controller no longer sets, so its
+pod exits at start-up and the run fails `not_ready`. The same values stay
+on the `AgentRun` spec (`goal`, `readOnly`, `params`, ...) as a record of the
+run; the controller does not put them in the pod. Runs started before
+contract v2 replay without the config (workflow version
+`agent-runtime-contract-v2`).
 
 ### Tool calls
 

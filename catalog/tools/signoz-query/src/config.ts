@@ -49,13 +49,13 @@ function transport(raw: string | undefined): AppConfig["transport"] {
 }
 
 export const config: AppConfig = {
-  transport: transport(process.env.SIGNOZ_TRANSPORT),
-  jobId: process.env.SIGNOZ_JOB_ID ?? randomUUID(),
-  eventsPath: process.env.SIGNOZ_EVENTS_PATH ?? "/tmp/signoz-query-events.ndjson",
-  callbackUrl: process.env.SIGNOZ_CALLBACK_URL,
-  callbackSecret: process.env.SIGNOZ_CALLBACK_SECRET,
-  callbackAllowedHosts: list(process.env.SIGNOZ_CALLBACK_ALLOWED_HOSTS),
-  callbackMaxRetries: num(process.env.SIGNOZ_CALLBACK_MAX_RETRIES, 3),
+  transport: transport(process.env.AKTIS_TRANSPORT),
+  jobId: process.env.AKTIS_JOB_ID ?? randomUUID(),
+  eventsPath: process.env.AKTIS_EVENTS_PATH ?? "/tmp/signoz-query-events.ndjson",
+  callbackUrl: process.env.AKTIS_CALLBACK_URL,
+  callbackSecret: process.env.AKTIS_CALLBACK_SECRET,
+  callbackAllowedHosts: list(process.env.AKTIS_CALLBACK_ALLOWED_HOSTS),
+  callbackMaxRetries: num(process.env.AKTIS_CALLBACK_MAX_RETRIES, 3),
   signozBaseUrl: process.env.SIGNOZ_BASE_URL ?? "",
   signozApiKey: process.env.SIGNOZ_API_KEY,
   maxLookbackMs: num(process.env.SIGNOZ_MAX_LOOKBACK_MS, 24 * 60 * 60 * 1000),

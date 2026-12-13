@@ -163,6 +163,7 @@ describe("SWE workflow outcome wiring", () => {
     const reply = await run(session(true));
     expect(state.prompt).toContain("aktis-verdict changes-requested");
     expect(reply.outcome).toEqual({
+      repository: "acme/widgets",
       pullRequest: { number: 7, url: "https://github.com/acme/widgets/pull/7" },
       madeNewCommits: false,
       verdict: "changes-requested",
@@ -190,6 +191,7 @@ describe("SWE workflow outcome wiring", () => {
     const reply = await run(session(false));
     expect(state.prompt).not.toContain("aktis-verdict");
     expect(reply.outcome).toEqual({
+      repository: "acme/widgets",
       pullRequest: { number: 7, url: "https://github.com/acme/widgets/pull/7" },
       madeNewCommits: true,
     });
@@ -202,6 +204,7 @@ describe("SWE workflow outcome wiring", () => {
     state.headOnRemote = false;
     const reply = await run(session(false));
     expect(reply.outcome).toEqual({
+      repository: "acme/widgets",
       pullRequest: { number: 7, url: "https://github.com/acme/widgets/pull/7" },
       madeNewCommits: false,
     });

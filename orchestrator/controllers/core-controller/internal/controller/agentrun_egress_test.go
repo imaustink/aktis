@@ -112,6 +112,32 @@ var _ = Describe("AgentRun Controller with egress enforcement", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: r.Name}, &np)).NotTo(Succeed())
 	})
 
+	It("waits for the proxy's key Secret instead of failing the run", func() {
+		create(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "egress-ca", Namespace: "default"}, Data: map[string]string{"ca.crt": "CA", "bundle.crt": "ROOTS+CA"}})
+		rev := revisionWith("egress-agent-dddddddddd", nil, nil, nil)
+		r := newRun("egress-wait-key", rev.Name, nil)
+		res, got := reconcileRun(r)
+		Expect(res.RequeueAfter).To(Equal(10 * time.Second))
+		Expect(got.Status.JobName).To(BeEmpty())
+		Expect(got.Status.Phase).NotTo(Equal(aktisv1alpha2.AgentRunPhaseFailed))
+		var np networkingv1.NetworkPolicy
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: r.Name}, &np)).NotTo(Succeed())
+	})
+
+	It("fails a run whose model credential the proxy can't read, saying why", func() {
+		create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "egress-key", Namespace: "default"}, Data: map[string][]byte{"key": key}})
+		create(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "egress-ca", Namespace: "default"}, Data: map[string]string{"ca.crt": "CA", "bundle.crt": "ROOTS+CA"}})
+		rev := revisionWith("egress-agent-eeeeeeeeee", nil, nil, &aktisv1alpha2.RevisionModel{
+			ConfigRef: aktisv1alpha2.ObjectReference{Name: "shared", Namespace: "models"}, Provider: aktisv1alpha2.ModelProviderAnthropic, Model: "claude-x",
+			Credential: &aktisv1alpha2.ModelCredential{SecretKeyRef: &aktisv1alpha2.SecretKeySelector{Name: "anthropic", Key: "key"}},
+		})
+		r := newRun("egress-xns-model", rev.Name, nil)
+		_, got := reconcileRun(r)
+		Expect(got.Status.Phase).To(Equal(aktisv1alpha2.AgentRunPhaseFailed))
+		Expect(got.Status.Message).To(ContainSubstring(`namespace "models"`))
+		Expect(got.Status.JobName).To(BeEmpty())
+	})
+
 	It("isolates the pod and swaps proxy-injected credentials for placeholders", func() {
 		create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "egress-key", Namespace: "default"}, Data: map[string][]byte{"key": key}})
 		create(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "egress-ca", Namespace: "default"}, Data: map[string]string{"ca.crt": "CA", "bundle.crt": "ROOTS+CA"}})

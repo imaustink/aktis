@@ -55,6 +55,14 @@ spec:
             {{- if .Values.qdrant.host }}
             {{- include "temporal-engine.qdrantEnv" . | nindent 12 }}
             {{- end }}
+            # Revision tools are dispatched by name: Tools in the catalog
+            # namespace, MCPServers in the mcp-broker's (the namespace
+            # catalog-sync watches them in). ResolveAgentTools drops an entry
+            # targeting any other namespace, so both are always set.
+            - name: CATALOG_NAMESPACE
+              value: {{ .Values.catalog.namespace | default .Release.Namespace | quote }}
+            - name: MCP_NAMESPACE
+              value: {{ include "temporal-engine.knowledgeBaseNamespace" . | quote }}
             {{- if .Values.toolrun.enabled }}
             # CALLBACK_BASE_URL enables both tool runs and bridged pod agents
             # (AgentRuns, which talk to their workflow over the same callback
@@ -62,8 +70,6 @@ spec:
             - name: TOOLRUN_MODE
               value: "k8s"
             - name: TOOLRUN_NAMESPACE
-              value: {{ .Values.catalog.namespace | default .Release.Namespace | quote }}
-            - name: CATALOG_NAMESPACE
               value: {{ .Values.catalog.namespace | default .Release.Namespace | quote }}
             - name: CALLBACK_BASE_URL
               value: {{ include "temporal-engine.callbackBaseURL" . | quote }}

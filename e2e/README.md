@@ -183,7 +183,8 @@ specs/
   agent-runtime-v2.e2e.ts Agent -> AgentRevision, MCP default-deny, config before goal, a tool_call
                           through the stub's MCP shim, per-tool approval approve/deny (ADR 0065)
   egress.e2e.ts           egress proxy: an injected credential, a tunnelled origin, a refused one,
-                          and the NetworkPolicy stopping a direct connection (ADR 0065 §5)
+                          and (on a node that enforces NetworkPolicy; skipped on ferry shared
+                          nodes) the NetworkPolicy stopping a direct connection (ADR 0065 §5)
 manifests/
   fake-github.yaml          in-cluster GitHub API stub (Deployment + Service + script)
   fake-sink.yaml            in-cluster recorder for reply.http + a static page web-fetch must refuse

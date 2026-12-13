@@ -457,7 +457,8 @@ that never started a segment, so CEL reads it as
 unchanged by every later hop; only a `newSegment` completion raises it.
 The SWE agents (claude-code-swe-agent, opencode-swe-agent) report the outcome
 from the runner, not the model:
-`{pullRequest?: {number, url}, madeNewCommits, verdict?}`. `pullRequest` is set
+`{repository?, pullRequest?: {number, url}, madeNewCommits, verdict?}`.
+`repository` is the "owner/name" the turn worked in. `pullRequest` is set
 when the turn ended with an open PR. `madeNewCommits` is true only when a
 non-`readOnly` turn moved HEAD **and** the new HEAD reached a remote (some
 remote-tracking branch contains it), so a commit whose push failed counts as no

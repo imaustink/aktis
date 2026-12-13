@@ -10,7 +10,8 @@ metadata:
 spec:
   description: Reviews a pull request and leaves comments.
   input: A pull request URL.
-  output: A summary of the review.
+  orchestratorPrompt: |
+    Pass the pull request URL. It replies with a summary of the review.
   systemPrompt: |
     You review pull requests. Check the tests first.
   modelConfigRef:

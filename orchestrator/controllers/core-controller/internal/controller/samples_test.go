@@ -42,7 +42,13 @@ var _ = Describe("Samples and examples", func() {
 		for _, pattern := range []string{
 			filepath.Join("..", "..", "config", "samples", "*.yaml"),
 			filepath.Join("..", "..", "..", "..", "..", "examples", "*", "*.yaml"),
+			// Optional: a rendered chart to check too, e.g.
+			// `helm template ... > /tmp/cc.yaml; AKTIS_EXTRA_SAMPLES=/tmp/cc.yaml`.
+			os.Getenv("AKTIS_EXTRA_SAMPLES"),
 		} {
+			if pattern == "" {
+				continue
+			}
 			m, err := filepath.Glob(pattern)
 			Expect(err).NotTo(HaveOccurred())
 			files = append(files, m...)
@@ -71,7 +77,9 @@ var _ = Describe("Samples and examples", func() {
 				Expect(u.GetAPIVersion()).To(Equal("core.aktis.ai/v1alpha2"), f)
 				u.SetNamespace("default")
 				u.SetName("sample-" + u.GetName())
-				Expect(k8sClient.Create(ctx, &u, client.DryRunAll)).To(Succeed(), "%s: %s %s", f, u.GetKind(), u.GetName())
+				// Strict, as kubectl apply is: an unknown field is an error, not
+				// silently pruned.
+				Expect(k8sClient.Create(ctx, &u, client.DryRunAll, client.FieldValidation("Strict"))).To(Succeed(), "%s: %s %s", f, u.GetKind(), u.GetName())
 				n++
 			}
 		}
