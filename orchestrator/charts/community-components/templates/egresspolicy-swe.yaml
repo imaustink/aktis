@@ -1,0 +1,135 @@
+{{- /*
+  EgressPolicies for the SWE agents (docs/adr/0065 §5), referenced by their
+  AgentRuntimes (agent-claude-code-swe.yaml, agent-opencode-swe.yaml). With
+  the platform's egress enforcement on (the aktis chart's egress.enabled),
+  an agent pod reaches only what these list, and the egress proxy injects
+  each credential so the pod holds a placeholder:
+
+  - <runtime>-model: the Anthropic API, with the runtime's model credential
+    (anthropicSecretKey as x-api-key, claudeCodeOAuthTokenSecretKey or the
+    caller's linked `claude` token as a bearer token). The first configured is
+    the default; the proxy picks another when the request presents its
+    placeholder.
+  - <runtime>-github: github.com (git over HTTPS) and api.github.com (gh, the
+    REST API), with the GitHub App (the proxy mints installation tokens,
+    read-only on a read-only run, scoped to the run's target repository) as
+    the default and the caller's linked `github` token or the static PAT as
+    alternates; plus GitHub's content hosts without auth.
+  - swe-build: package registries (egress.buildOrigins) without auth, so
+    builds and tests work.
+
+  The proxy resolves a destination's credential per request, so a rotated
+  Secret needs no restart.
+*/ -}}
+{{- if .Values.egress.enabled }}
+{{- range $agent := list (dict "key" "claudeCodeSweAgent" "runtime" "claude-code") (dict "key" "opencodeSweAgent" "runtime" "opencode") }}
+{{- $v := index $.Values $agent.key }}
+{{- if $v.enabled }}
+{{- $secret := $v.secretName }}
+{{- $providers := list }}
+{{- if $v.identityLink.enabled }}{{ $providers = $v.identityLink.providers }}{{ end }}
+{{- /* Model credentials, default first. */}}
+{{- $model := list }}
+{{- if $v.anthropicSecretKey }}
+{{- $model = append $model (dict "header" "x-api-key" "secretKeyRef" (dict "name" $secret "key" $v.anthropicSecretKey)) }}
+{{- end }}
+{{- if $v.claudeCodeOAuthTokenSecretKey }}
+{{- $model = append $model (dict "header" "Authorization" "scheme" "bearer" "secretKeyRef" (dict "name" $secret "key" $v.claudeCodeOAuthTokenSecretKey)) }}
+{{- end }}
+{{- if has "claude" $providers }}
+{{- $model = append $model (dict "header" "Authorization" "scheme" "bearer" "identityProvider" "claude") }}
+{{- end }}
+{{- /* GitHub credentials, default first, as sources (the scheme differs per host). */}}
+{{- $gh := list }}
+{{- if include "tools.githubAppFullyConfigured" $v }}
+{{- $gh = append $gh (dict "githubApp" (dict
+    "appIdSecretKeyRef" (dict "name" $secret "key" $v.githubAppIdSecretKey)
+    "privateKeySecretKeyRef" (dict "name" $secret "key" $v.githubAppPrivateKeySecretKey)
+    "installationIdSecretKeyRef" (dict "name" $secret "key" $v.githubAppInstallationIdSecretKey))) }}
+{{- end }}
+{{- if has "github" $providers }}
+{{- $gh = append $gh (dict "identityProvider" "github") }}
+{{- end }}
+{{- if and $v.secretKey (not $v.identityLink.enabled) (not (include "tools.githubAppFullyConfigured" $v)) }}
+{{- $gh = append $gh (dict "secretKeyRef" (dict "name" $secret "key" $v.secretKey)) }}
+{{- end }}
+{{- if $model }}
+---
+apiVersion: {{ include "communityComponents.apiVersion" $ }}
+kind: EgressPolicy
+metadata:
+  name: {{ $agent.runtime }}-model
+  labels:
+    {{- include "tools.labels" $ | nindent 4 }}
+spec:
+  destinations:
+    - origin: https://api.anthropic.com
+      auth:
+        {{- toYaml (first $model) | nindent 8 }}
+      {{- with rest $model }}
+      alternateAuth:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- if and (eq $agent.runtime "claude-code") $v.remoteControl.enabled }}
+    # Remote Control (claude.ai/code session takeover) talks to claude.ai and
+    # refreshes its own login, which the pod holds (the seeded
+    # .credentials.json): tunnelled, no injection.
+    - origin: https://claude.ai
+    - origin: https://console.anthropic.com
+    {{- end }}
+{{- end }}
+---
+apiVersion: {{ include "communityComponents.apiVersion" $ }}
+kind: EgressPolicy
+metadata:
+  name: {{ $agent.runtime }}-github
+  labels:
+    {{- include "tools.labels" $ | nindent 4 }}
+spec:
+  destinations:
+    {{- range $host := list (dict "origin" "https://github.com" "scheme" "basic-x-access-token") (dict "origin" "https://api.github.com" "scheme" "bearer") (dict "origin" "https://uploads.github.com" "scheme" "bearer") }}
+    - origin: {{ $host.origin }}
+      {{- if $gh }}
+      auth:
+        {{- toYaml (merge (dict "header" "Authorization" "scheme" $host.scheme) (first $gh)) | nindent 8 }}
+      {{- with rest $gh }}
+      {{- $alts := list }}
+      {{- range . }}{{ $alts = append $alts (merge (dict "header" "Authorization" "scheme" $host.scheme) .) }}{{ end }}
+      alternateAuth:
+        {{- toYaml $alts | nindent 8 }}
+      {{- end }}
+      {{- end }}
+    {{- end }}
+    # Archives, raw files, release assets and LFS objects: no auth (their
+    # URLs are pre-signed, or public).
+    - origin: https://codeload.github.com
+    - origin: https://*.githubusercontent.com
+    {{- with $v.clusterRead }}
+    {{- if and .enabled .apiServerOrigin }}
+    # The cluster's API server for clusterRead (the ServiceAccount token is the
+    # pod's own; tunnelled).
+    - origin: {{ .apiServerOrigin }}
+    {{- end }}
+    {{- end }}
+    {{- range $v.extraEgressDestinations }}
+    - {{- toYaml . | nindent 6 }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- if include "communityComponents.sweEnabled" . }}
+{{- with .Values.egress.buildOrigins }}
+---
+apiVersion: {{ include "communityComponents.apiVersion" $ }}
+kind: EgressPolicy
+metadata:
+  name: swe-build
+  labels:
+    {{- include "tools.labels" $ | nindent 4 }}
+spec:
+  destinations:
+    {{- range . }}
+    - origin: {{ . }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

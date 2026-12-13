@@ -29,6 +29,7 @@ IMAGES=(
   agent-orchestrator
   core-controller
   integration-gateway
+  egress-proxy
   temporal-engine-worker
   temporal-engine-gateway
   temporal-engine-catalog-sync

@@ -224,6 +224,14 @@ profiles:
             dependencies:
               dockerfile:
                 path: Dockerfile.integration-gateway
+        # Agent pod egress (docs/adr/0065 §5): the chart turns it on by default.
+        - image: egress-proxy
+          context: orchestrator/engines/temporal
+          custom:
+            buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile.egress-proxy
+            dependencies:
+              dockerfile:
+                path: Dockerfile.egress-proxy
         # values-e2e.yaml turns the broker on: the knowledge-base specs cannot
         # sync a corpus without it, and an unbuilt image sits in
         # ImagePullBackOff until up.sh times out.
@@ -420,6 +428,8 @@ profiles:
               core-controller.image.tag: "{{.IMAGE_TAG_core_controller}}{{if .IMAGE_DIGEST_core_controller}}@{{.IMAGE_DIGEST_core_controller}}{{end}}"
               integration-gateway.image.repository: "{{.IMAGE_REPO_integration_gateway}}"
               integration-gateway.image.tag: "{{.IMAGE_TAG_integration_gateway}}{{if .IMAGE_DIGEST_integration_gateway}}@{{.IMAGE_DIGEST_integration_gateway}}{{end}}"
+              egress.image.repository: "{{.IMAGE_REPO_egress_proxy}}"
+              egress.image.tag: "{{.IMAGE_TAG_egress_proxy}}{{if .IMAGE_DIGEST_egress_proxy}}@{{.IMAGE_DIGEST_egress_proxy}}{{end}}"
               connection-broker.image.repository: "{{.IMAGE_REPO_connection_broker}}"
               connection-broker.image.tag: "{{.IMAGE_TAG_connection_broker}}{{if .IMAGE_DIGEST_connection_broker}}@{{.IMAGE_DIGEST_connection_broker}}{{end}}"
               # The chart defaults connection-broker to pullPolicy Always (its

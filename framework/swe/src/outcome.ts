@@ -31,6 +31,8 @@ import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /** The verdicts the model may record. Single source for the CLI and the parser. */
+const REPOSITORY_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+
 export const VERDICTS = ["changes-requested", "ready"] as const;
 export type Verdict = (typeof VERDICTS)[number];
 /** What the outcome carries: a recorded verdict, or "none" when there wasn't a valid one. */
@@ -126,6 +128,12 @@ export function outcomePromptSection(report: ReportedOutcome | null): string | n
 
 /** Type alias (not an interface) so it is assignable to AgentReply.outcome's Record. */
 export type SweOutcome = {
+  /**
+   * "owner/name" the turn worked in. The engine pins the agent's next
+   * (continuation) episode to it as the run's target repository, which is
+   * what scopes that run's GitHub App credential to it.
+   */
+  repository?: string;
   pullRequest?: { number: number; url: string };
   madeNewCommits: boolean;
   verdict?: OutcomeVerdict;
@@ -319,13 +327,15 @@ export function prNumber(pr: string | number | null | undefined): number | null 
  * does only on read-only runs (see {@link collectOutcome}).
  */
 export function buildOutcome(opts: {
-  discovered: { pr: string | null; prUrl: string | null } | null;
+  discovered: { repo?: string | null; pr: string | null; prUrl: string | null } | null;
   madeNewCommits: boolean;
   verdict?: OutcomeVerdict;
   coordination?: OutcomeCoordination;
   plan?: OutcomePlan;
 }): SweOutcome {
   const outcome: SweOutcome = { madeNewCommits: opts.madeNewCommits };
+  const repo = opts.discovered?.repo;
+  if (repo && REPOSITORY_RE.test(repo)) outcome.repository = repo;
   const number = prNumber(opts.discovered?.pr);
   const url = opts.discovered?.prUrl;
   if (number !== null && url) outcome.pullRequest = { number, url };
@@ -343,7 +353,7 @@ export function buildOutcome(opts: {
  * always passes `planFile`; a plan run without one reports `plan: {}`.
  */
 export async function collectOutcome(opts: {
-  discovered: { pr: string | null; prUrl: string | null } | null;
+  discovered: { repo?: string | null; pr: string | null; prUrl: string | null } | null;
   madeNewCommits: boolean;
   report: ReportedOutcome | null;
   verdictFile: string;

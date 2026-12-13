@@ -153,6 +153,10 @@ it into the run event's `body.outcome`.
 - `madeNewCommits: bool`: the turn made new commits **and** they reached a
   remote (amended 2026-11-23; before, a commit whose push failed counted).
 - `verdict` on read-only (review) runs, below.
+- `repository: "owner/name"`, the repository the turn worked in (added
+  2026-12-12 for ADR 0065 §5). The engine pins the agent's next continuation
+  episode to it as the run's target repository, so the read gate checks it and
+  the egress proxy scopes that run's GitHub App token to it.
 
 **The verdict is the model's judgment, recorded deterministically.** Deciding
 whether a PR is ready is inherently the model's call. Recording and routing that

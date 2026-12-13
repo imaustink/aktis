@@ -339,6 +339,96 @@ mcp-broker:
   enabled: false
 
 # ---------------------------------------------------------------------------
+# Agent pod egress enforcement (docs/adr/0065 §5, templates/egress-proxy.yaml).
+#
+# On (the default), every AgentRun pod gets a default-deny NetworkPolicy that
+# lets it reach only DNS, the engine's callback and the aktis egress proxy,
+# and runs with HTTPS_PROXY pointing at the proxy plus the proxy's CA bundle.
+# The proxy allows only the origins the run's AgentRevision implies (model
+# endpoint, telemetry) and those in its Agent's and runtime's EgressPolicies,
+# never a bound MCP server's (those go only through the workflow), and
+# injects their credentials, so the pod holds only placeholders. See
+# docs/security.md § Egress.
+#
+# REQUIRES a CNI that enforces NetworkPolicy (Calico, Cilium, k3s's built-in
+# kube-router netpol, ...). On one that ignores it (e.g. flannel alone) the
+# pods still go through the proxy and hold no credentials, but nothing stops
+# a pod from bypassing the proxy for origins that need no credential.
+#
+# Off restores the previous behaviour: no NetworkPolicy, no proxy, and the
+# runtime's secretEnv/per-run credentials reach the pod as real values.
+#
+# Upgrading from a release without egress: an AgentRuntime or Agent with no
+# egressPolicyRefs (anything not from community-components) reaches only its
+# implied origins and its first run fails with 403s. Add EgressPolicies for
+# it first, or set enabled: false (README.md § Notable behaviors).
+# ---------------------------------------------------------------------------
+egress:
+  enabled: true
+  replicas: 2
+  image:
+    repository: ghcr.io/imaustink/agent-controller/egress-proxy
+    tag: latest
+    pullPolicy: IfNotPresent
+  # The proxy's listen port (the Service port too).
+  port: 3128
+  # Where AgentRuns (and their revisions, EgressPolicies, IdentityProviders
+  # and credential Secrets) live: the engine's catalog namespace. Empty:
+  # temporal-engine.catalog.namespace, else the release namespace. Set it
+  # only when the engine is deployed separately; it must match the namespace
+  # the engine creates AgentRuns in.
+  runNamespace: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  # How long a stopping proxy pod waits for open tunnels and intercepted
+  # sessions (model streams, git pushes) to finish before closing them.
+  terminationGracePeriodSeconds: 120
+  # HMAC key run credentials are derived from. Empty name: the proxy creates
+  # <release>-egress-proxy-key on first start and reuses it (never rendered by
+  # Helm, so Argo CD syncs don't rotate it). Set it to manage the key yourself:
+  # a Secret with the key below, at least 32 bytes, in the release namespace.
+  # Rotating it means restarting the proxy, and runs in flight lose their
+  # proxy credential.
+  keySecret:
+    name: ""
+    key: key
+  # CA keypair Secret (written by the proxy on first start, never by Helm)
+  # and the ConfigMap it publishes the CA in. Delete the Secret and restart
+  # the proxy to rotate the CA; runs started before keep the old bundle.
+  caSecretName: ""
+  caConfigMapName: ""
+  # How long the proxy reuses a Secret it read (credential rotation latency).
+  secretCacheTTL: 30s
+  # Also require each request to come from its run's pod IP.
+  verifySourceIP: true
+  # NetworkPolicy peers for agent pods. dnsPodLabels select the cluster DNS
+  # pods in any namespace (empty: port 53 to anywhere). callback.podLabels
+  # select the engine gateway's callback listener (empty: any pod in the
+  # release namespace on callback.port).
+  networkPolicy:
+    dnsPodLabels:
+      k8s-app: kube-dns
+    callback:
+      podLabels: {}
+      port: 8081
+  # Extra NO_PROXY entries for agent pods (localhost and the callback host are
+  # always there). Anything listed bypasses the proxy, so the NetworkPolicy
+  # must allow it some other way.
+  noProxy: []
+  # Extra roots the proxy trusts upstream (a private registry's CA, ...): a
+  # ConfigMap key in the release namespace.
+  upstreamCA:
+    configMapName: ""
+    key: ca.crt
+  nodeSelector: {}
+  tolerations: []
+  podAnnotations: {}
+
+# ---------------------------------------------------------------------------
 # Agent observability (docs/adr/0050): OpenTelemetry traces from the engines
 # and agent runs, through an in-cluster collector, into self-hosted Langfuse.
 # Off by default. The launch AUDIT record (docs/adr/0049) does not go through

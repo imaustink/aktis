@@ -1,5 +1,7 @@
-# Origins agent pods may reach beyond those their revision implies.
-# Enforced in a later phase of ADR 0065; declarative until then.
+# Origins agent pods may reach beyond those their revision implies, and the
+# credentials the egress proxy injects for them (ADR 0065 §5). The pod holds
+# placeholders; the proxy picks the alternate whose placeholder a request
+# presents, else the default `auth`.
 apiVersion: core.aktis.ai/v1alpha2
 kind: EgressPolicy
 metadata:
@@ -12,6 +14,12 @@ spec:
     - origin: https://api.github.com
       auth:
         header: Authorization
-        prefix: "Bearer "
-        identityProvider: github
+        scheme: bearer
+        githubApp:
+          appIdSecretKeyRef: {name: github-app, key: app-id}
+          privateKeySecretKeyRef: {name: github-app, key: private-key}
+      alternateAuth:
+        - header: Authorization
+          scheme: bearer
+          identityProvider: github
     - origin: https://*.githubusercontent.com

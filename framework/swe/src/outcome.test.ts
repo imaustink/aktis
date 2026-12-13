@@ -53,6 +53,13 @@ describe("buildOutcome", () => {
     }
   });
 
+  it("reports the repository the turn worked in, when it is a plain owner/name", () => {
+    expect(buildOutcome({ discovered: { ...pr, repo: "acme/widgets" }, madeNewCommits: true }).repository).toBe("acme/widgets");
+    for (const bad of [null, "", "acme", "acme/widgets/extra", "acme/widgets branch=x", "../x"]) {
+      expect("repository" in buildOutcome({ discovered: { ...pr, repo: bad }, madeNewCommits: true })).toBe(false);
+    }
+  });
+
   it("includes verdict only when given", () => {
     expect(buildOutcome({ discovered: pr, madeNewCommits: false, verdict: "none" }).verdict).toBe("none");
     expect("verdict" in buildOutcome({ discovered: pr, madeNewCommits: false })).toBe(false);

@@ -12,6 +12,7 @@ rules:
   - create
   - get
   - list
+  - update
   - watch
 - apiGroups:
   - ""
@@ -24,6 +25,7 @@ rules:
   resources:
   - secrets
   verbs:
+  - create
   - get
 - apiGroups:
   - ""
@@ -141,4 +143,16 @@ rules:
   verbs:
   - get
   - list
+  - watch
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
   - watch
