@@ -477,6 +477,10 @@ func run() error {
 	opts.RunEventMaxSegments = cfg.RunEventMaxSegments
 	opts.ClaudeCredentialRefreshDisabled = !cfg.ClaudeCredentialRefreshEnabled
 	opts.ClaudeCredentialRefreshMargin = cfg.ClaudeCredentialRefreshMargin
+	opts.ClaudeAcceptLegacyRefresh = cfg.ClaudeAcceptLegacyRefresh
+	if cfg.ClaudeAcceptLegacyRefresh && opts.ClaudeLoginFlows != nil {
+		log.Printf("claude-auth also accepts in-pod login write-backs at /claude-auth/api/refresh (GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH); turn this off once Remote Control runs launched before the upgrade have finished")
+	}
 	srv := server.New(opts)
 
 	claudeActivities := &runs.ClaudeActivities{

@@ -199,8 +199,12 @@ path below instead of looking like a finished turn.
 > gets a placeholder credentials file that never expires; the egress proxy
 > holds the real login, and integration-gateway, the only party that
 > refreshes a linked login, hands the proxy a renewed copy through
-> `POST /claude-auth/api/credential` with the run's grant. `/claude-auth/api/refresh`
-> and `credentialsWriteback.ts` are gone; the grant and its env var names stay.
+> `POST /claude-auth/api/credential` with the run's grant. `credentialsWriteback.ts`
+> is gone; the grant and its env var names stay. `/claude-auth/api/refresh`
+> stays for one release behind integration-gateway
+> `claudeAuth.acceptLegacyRefresh` (on by default), so Remote Control runs
+> launched before the upgrade can still write back the login their CLI
+> rotated in-pod, then goes.
 
 ### 2. An auth failure was reported as a *successful* turn
 

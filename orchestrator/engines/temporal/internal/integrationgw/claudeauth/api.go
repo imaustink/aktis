@@ -2,6 +2,7 @@ package claudeauth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -63,8 +64,14 @@ type APIOptions struct {
 	// Refresher refreshes a stored `login` credential at or near expiry
 	// before it is handed out. Optional: nil serves the stored blob verbatim.
 	Refresher FreshBlobSource
-	Now       func() time.Time
-	Logf      func(format string, args ...any)
+	// AcceptLegacyRefresh keeps POST /claude-auth/api/refresh for one
+	// release (GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH): Remote Control runs
+	// launched before the egress proxy held their login still refresh it
+	// in-pod and write the rotated file back there, with the grant they were
+	// given. Turn it off once those runs have finished.
+	AcceptLegacyRefresh bool
+	Now                 func() time.Time
+	Logf                func(format string, args ...any)
 }
 
 // API is the two-layer HTTP API for the per-user Claude Code OAuth flows
@@ -310,6 +317,11 @@ func (a *API) Handle(w http.ResponseWriter, r *http.Request) bool {
 		a.handleCredential(w, r)
 		return true
 	}
+	// Likewise grant-authenticated, and only while AcceptLegacyRefresh is on.
+	if r.Method == http.MethodPost && action == "refresh" && a.o.AcceptLegacyRefresh {
+		a.handleLegacyRefresh(w, r)
+		return true
+	}
 
 	if !idlink.CheckBearer(r, a.o.BearerToken) {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -376,6 +388,60 @@ func (a *API) handleWritebackToken(w http.ResponseWriter, r *http.Request) {
 		// anything at expiresAt.
 		SecretName string `json:"secretName"`
 	}{token, a.publicURL("/claude-auth/api/credential"), ttlSeconds, secretName})
+}
+
+// handleLegacyRefresh persists a credentialsJson blob that a pre-upgrade
+// Remote Control run's own CLI refreshed in-pod, replacing the stored `login`
+// record for the subject the presented grant was minted for. Anthropic
+// rotates the refresh token when the CLI refreshes, so dropping this write
+// would leave the stored login dead and ask the human to link again.
+//
+// The subject comes from the grant, NEVER from the request body: a run can
+// only ever overwrite its own subject's credential.
+func (a *API) handleLegacyRefresh(w http.ResponseWriter, r *http.Request) {
+	presented, _ := idlink.BearerToken(r)
+	presented = strings.TrimSpace(presented)
+	subject := ""
+	if presented != "" {
+		var err error
+		if subject, err = a.o.Store.ResolveWritebackToken(r.Context(), presented); err != nil {
+			a.fail(w, "refresh", err)
+			return
+		}
+	}
+	if subject == "" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	body := readJSON(r)
+	credentialsJSON, ok := idlink.StringField(body, "credentialsJson")
+	if !ok || strings.TrimSpace(credentialsJSON) == "" {
+		idlink.WriteJSON(w, http.StatusBadRequest, idlink.ErrorBody{Error: "Request body must be JSON with a non-empty string `credentialsJson` field"})
+		return
+	}
+	// A credentials FILE only: junk would replace a working link.
+	if !json.Valid([]byte(credentialsJSON)) {
+		idlink.WriteJSON(w, http.StatusBadRequest, idlink.ErrorBody{Error: "`credentialsJson` must be the JSON contents of a ~/.claude/.credentials.json file"})
+		return
+	}
+	ctx := r.Context()
+	if err := a.o.Store.Set(ctx, subject, Record{Kind: KindLogin, CredentialsJSON: credentialsJSON, CreatedAt: isoTime(a.o.Now())}); err != nil {
+		a.fail(w, "refresh", err)
+		return
+	}
+	// Set swallows its own storage errors: read back so a dropped write is
+	// not reported as stored.
+	stored, err := a.o.Store.Get(ctx, subject, KindLogin)
+	if err != nil {
+		a.fail(w, "refresh", err)
+		return
+	}
+	if stored == nil || stored.CredentialsJSON != credentialsJSON {
+		idlink.WriteJSON(w, http.StatusBadGateway, idlink.ErrorBody{Error: "The refreshed credentials could not be persisted"})
+		return
+	}
+	a.o.Logf("[claude-auth] stored a login written back by a pre-upgrade run (legacy /refresh). Set GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH=false once none remain")
+	idlink.WriteJSON(w, http.StatusOK, statusBody{"ok"})
 }
 
 // handleCredential answers the freshest `login` blob for the subject the

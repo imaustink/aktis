@@ -85,6 +85,7 @@ func TestDefaults(t *testing.T) {
 	assert.Equal(t, 15*time.Minute, c.PollTimeout)
 	assert.Equal(t, 10*time.Minute, c.ResumeWait)
 	assert.True(t, c.ClaudeCredentialRefreshEnabled)
+	assert.True(t, c.ClaudeAcceptLegacyRefresh)
 	assert.Equal(t, 30*time.Minute, c.ClaudeCredentialRefreshMargin)
 	assert.Equal(t, time.Hour, c.ClaudeCredentialSweepInterval)
 	assert.Equal(t, 4*time.Hour, c.ClaudeCredentialSweepMargin)
@@ -108,6 +109,7 @@ func TestNumFallsBackForNonPositive(t *testing.T) {
 func TestFlags(t *testing.T) {
 	assert.False(t, load(map[string]string{"GATEWAY_CLAUDE_CREDENTIAL_REFRESH": "false"}).ClaudeCredentialRefreshEnabled)
 	assert.True(t, load(map[string]string{"GATEWAY_CLAUDE_CREDENTIAL_REFRESH": "no"}).ClaudeCredentialRefreshEnabled)
+	assert.False(t, load(map[string]string{"GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH": "false"}).ClaudeAcceptLegacyRefresh)
 	assert.True(t, load(map[string]string{"GATEWAY_CLAUDE_AUTH_ENABLED": "true"}).ClaudeAuthEnabled)
 	assert.False(t, load(map[string]string{"GATEWAY_CLAUDE_AUTH_ENABLED": "1"}).ClaudeAuthEnabled)
 	assert.True(t, load(map[string]string{"GATEWAY_CONNECTIONS_ALLOW_UNVERIFIED_EMAIL": "true"}).ConnectionsAllowUnverifiedEmail)

@@ -398,7 +398,9 @@ Where the implementation refines or departs from the bullets above:
     min) the proxy calls `POST /claude-auth/api/credential` with the run's
     grant (which reads only that subject's login, until the run's timeout
     plus 15 min) and uses the fresh copy. The pod no longer writes logins
-    back; the old `/claude-auth/api/refresh` route is gone. A static login
+    back; the old `/claude-auth/api/refresh` route stays only for runs
+    launched before the upgrade, behind integration-gateway
+    `claudeAuth.acceptLegacyRefresh`, and goes in the next release. A static login
     the proxy renews itself, as Claude Code does (`POST
     https://platform.claude.com/v1/oauth/token`, JSON `grant_type`
     `refresh_token`, client ID `9d1c250a-e61b-44d9-88ed-5944d1962f5e`),

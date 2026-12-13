@@ -429,6 +429,15 @@ bounds what that buys an attacker:
   under a Secret lease and writes back. Remote Control does not run without
   the egress proxy. Remote Control's own session tokens (derived, short-lived
   JWTs the service hands the CLI) do reach the pod, as they must.
+- **Upgrading Remote Control.** Runs launched before this still hold the real
+  login in the pod, refresh it there, and POST the rotated file to
+  `/claude-auth/api/refresh` with their grant. integration-gateway keeps that
+  route while `claudeAuth.acceptLegacyRefresh`
+  (`GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH`) is true, the default for this
+  release, and logs each write-back it takes. Without it the stored refresh
+  token would be dead and the next run would ask the user to link again. Set
+  it to false once those runs have finished: while it is on, a grant can
+  still overwrite its own subject's stored login.
 - **Pocket ID sign-in.** A runtime that tests an app behind Pocket ID (a
   preview environment's OIDC login) does not hold the test user's passkey.
   The proxy does (`auth.pocketIDPasskey` on the Pocket ID origin): it runs

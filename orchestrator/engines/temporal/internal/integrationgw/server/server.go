@@ -150,7 +150,10 @@ type Options struct {
 	// ClaudeCredentialRefreshDisabled turns off refresh-on-read of stored
 	// `login` credentials (GATEWAY_CLAUDE_CREDENTIAL_REFRESH=false).
 	ClaudeCredentialRefreshDisabled bool
-	ClaudeCredentialRefreshMargin   time.Duration
+	// ClaudeAcceptLegacyRefresh keeps POST /claude-auth/api/refresh for runs
+	// launched before the upgrade (GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH).
+	ClaudeAcceptLegacyRefresh     bool
+	ClaudeCredentialRefreshMargin time.Duration
 	// ClaudeCredentialRefreshes runs a due refresh as the subject's one
 	// Temporal workflow. nil: stored credentials are served as they are; a
 	// refresh is never run unserialized.
@@ -277,6 +280,8 @@ func New(o Options) *Server {
 			BearerToken:   o.IdentityLinkToken,
 			PublicBaseURL: o.PublicBaseURL,
 			Refresher:     refresher,
+
+			AcceptLegacyRefresh: o.ClaudeAcceptLegacyRefresh,
 		})
 	}
 

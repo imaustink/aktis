@@ -265,6 +265,12 @@ sessionPage:
 # be present in this image (see the Dockerfile) -- harmless if left disabled.
 claudeAuth:
   enabled: false
+  # Keep POST /claude-auth/api/refresh for one release. Remote Control runs
+  # launched before the egress proxy held their login refresh it in-pod and
+  # write the rotated file back there; without it their write-back gets 401,
+  # the stored login is dead, and the user is asked to link again. Set false
+  # once those runs have finished (the gateway logs each write-back it takes).
+  acceptLegacyRefresh: true
 
 # Connections page (docs/adr/0046): https://<publicBaseUrl>/connections, one
 # place for a user to see, link, relink and remove the accounts agents act as,
