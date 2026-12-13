@@ -436,7 +436,7 @@ bounds what that buys an attacker:
   and origin), caches the session until shortly before its JWT expires or
   Pocket ID answers 401, one login at a time per passkey, and sets the
   `__Host-access_token` cookie only on `GET`/`POST /authorize`,
-  `GET /api/users/me` and `POST /api/oidc/interactions/<id>/complete`. That
+  `GET /api/users/me`, `GET /api/oidc/interactions/<id>` and `POST /api/oidc/interactions/<id>/complete`. That
   allow list is built in: a session on any other path (passkey enrolment
   under `/api/webauthn/register/*`, `/api/api-keys`) would let the run give
   itself a credential that outlives it. On every request to that origin the

@@ -341,7 +341,7 @@ Where the implementation refines or departs from the bullets above:
     origin at a time, shared by every run; a failed one is not retried for
     5 s (Pocket ID rate limits finish).
   - It sets `__Host-access_token` only on `GET`/`POST /authorize`,
-    `GET /api/users/me` and `POST /api/oidc/interactions/<id>/complete`
+    `GET /api/users/me`, `GET /api/oidc/interactions/<id>` and `POST /api/oidc/interactions/<id>/complete`
     (unescaped paths only), a built-in list, so the run can't enrol a
     passkey or mint an API key with the session. It drops
     `__Host-access_token`, `__Host-session`, `__Host-known_browser` and

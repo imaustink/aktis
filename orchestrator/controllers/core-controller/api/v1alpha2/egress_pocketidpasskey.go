@@ -25,11 +25,12 @@ package v1alpha2
 // an ES256 assertion with the passkey, POST /api/webauthn/login/finish),
 // caches the session until shortly before its JWT expires (or Pocket ID
 // answers 401), and sets the session cookie only on the requests a sign-in
-// to an OIDC client needs: GET and POST /authorize, GET /api/users/me and
-// POST /api/oidc/interactions/<id>/complete. Nothing else on that origin
-// gets it, so a run cannot enrol a passkey or mint an API key with it. The
-// proxy also drops Pocket ID's session cookies from every request the pod
-// sends there and from every response. The auth takes no header, scheme or
+// to an OIDC client needs: GET and POST /authorize, GET /api/users/me,
+// GET /api/oidc/interactions/<id> and POST
+// /api/oidc/interactions/<id>/complete. Nothing else on that origin gets it,
+// so a run cannot enrol a passkey or mint an API key with it. The proxy also
+// drops Pocket ID's session cookies from every request the pod sends there
+// and from every response. The auth takes no header, scheme or
 // prefix: it sets its own cookie.
 type EgressPocketIDPasskey struct {
 	// secretKeyRef is a Secret key, in the policy's namespace, holding the

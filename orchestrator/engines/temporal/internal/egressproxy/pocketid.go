@@ -16,8 +16,9 @@ package egressproxy
 //     limits finish to one per 5s); the session is reused until shortly
 //     before the JWT's exp, or until Pocket ID answers 401;
 //   - sets __Host-access_token only on the requests an OIDC sign-in needs
-//     (pocketIDInjects): GET and POST /authorize, GET /api/users/me, POST
-//     /api/oidc/interactions/<id>/complete. Never on anything else: a session
+//     (pocketIDInjects): GET and POST /authorize, GET /api/users/me, GET
+//     /api/oidc/interactions/<id> and POST /api/oidc/interactions/<id>/complete.
+//     Never on anything else: a session
 //     on /api/webauthn/register/* or /api/api-keys would let the run enrol a
 //     passkey of its own or mint an API key, and outlive the run;
 //   - drops Pocket ID's session cookies (pocketIDCookies) from every request
@@ -106,9 +107,16 @@ func pocketIDInjects(r *http.Request) bool {
 		return r.Method == http.MethodGet || r.Method == http.MethodPost
 	case p == "/api/users/me":
 		return r.Method == http.MethodGet
-	case r.Method == http.MethodPost && strings.HasPrefix(p, "/api/oidc/interactions/") && strings.HasSuffix(p, "/complete"):
-		id := strings.TrimSuffix(strings.TrimPrefix(p, "/api/oidc/interactions/"), "/complete")
-		return pocketIDInteraction.MatchString(id)
+	case strings.HasPrefix(p, "/api/oidc/interactions/"):
+		rest := strings.TrimPrefix(p, "/api/oidc/interactions/")
+		// GET <id> loads the interaction (consent) page with optional auth,
+		// hiding scopes a signed-in caller can't hold: read-only, and
+		// without a session it renders as signed out. POST <id>/complete
+		// finishes it.
+		if id, ok := strings.CutSuffix(rest, "/complete"); ok {
+			return r.Method == http.MethodPost && pocketIDInteraction.MatchString(id)
+		}
+		return r.Method == http.MethodGet && pocketIDInteraction.MatchString(rest)
 	}
 	return false
 }
