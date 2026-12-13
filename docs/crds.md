@@ -141,7 +141,7 @@ What an agent does, portable across runtimes. Referenced by Agents
   - Catalog (`description` **required**, `input`, `output`, `orchestratorPrompt`).
   - `systemPrompt` or `systemPromptFrom.configMapKeyRef` (**CEL:** not both).
   - `modelConfigRef` (`{name, namespace}`), `outputSchema` (JSON Schema), `maxIterations`.
-  - `runtimeOptions`: a free-form object for the runtime, passed through the revision into the run's `config` unchanged. The generic `claudeCode`/`opencode` runtimes read `workflow` (`task`, the default, or `swe`) and that workflow's settings (e.g. `{workflow: swe, github: {appSlug: my-app}}`); no credentials ([ADR 0065 §4](adr/0065-agent-runtime-cr-hierarchy.md#4-runtimes)).
+  - `runtimeOptions`: a free-form object for the runtime, passed through the revision into the run's `config` unchanged. The generic `claudeCode`/`opencode` runtimes read `workflow` (`task`, the default, or `swe`) and that workflow's settings (e.g. `{workflow: swe, github: {appSlug: my-app}}`); no credentials ([ADR 0065 §4](adr/0065-agent-runtime-cr-hierarchy.md#4-runtimes)). Apply the CRDs before the templates that set it: a CRD without the field prunes `runtimeOptions` on admission (so does an engine without it on the way to the run), and the run silently falls back to `task`. The runtime logs the resolved workflow (`[workflow] ...`) at start.
   - `approvalDefault` (Approval, for tools that set none), `approvalTimeoutSeconds`.
   - `tools[]` (ToolBinding, ≤128), `skills[]` (`skillRef{name, namespace}`, ≤64), `subAgents[]` (`agentRef{name}`, `description`, ≤64).
 - **Status:** none; problems show on the Agents that use it.
@@ -266,7 +266,7 @@ reason shown):
 | Model provider | `openai`, `openai-compatible` (`ProviderUnsupported`) | `anthropic` (`ProviderUnsupported`) | any | any |
 | Skills | `markdown`/`markdownFrom` only (`SkillSourceUnsupported`) | any (files under `/etc/aktis/skills`) | any | any |
 | Tools, MCP tools, sub-agents | yes | yes (MCP shim) | yes (MCP shim) | yes, if it implements contract v2 |
-| `outputSchema`, approval | enforced by the workflow | same | same | same |
+| `outputSchema`, approval | enforced by the workflow | approval enforced; `outputSchema` validated by the `task` workflow, ignored by `swe` | same | same |
 | `maxIterations` | loop limit | passed in `config` (`--max-turns`) | passed in `config` (agent `steps`) | passed in `config` |
 | `runtimeOptions` | ignored | passed in `config`; `workflow` picks `task` or `swe` | same | passed in `config` |
 
