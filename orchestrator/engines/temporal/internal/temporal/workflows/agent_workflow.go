@@ -220,7 +220,14 @@ func AgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 			// failed action the agent reasons over) instead of pinning the
 			// episode until the 1h backstop.
 			if toolNeedsApproval(*tool) {
-				if d := requestAgentApproval(ctx, up, prompts, plan.ToolID, agentApprovalTimeout(in.Agent)); d != approval.DecisionApproved {
+				// A turn that arrived before this question is something the
+				// user said, not an answer to it: the planner sees it next step.
+				noteTurn := func(p AgentPrompt) {
+					history = append(history, activities.ActionRecord{
+						ToolID: "user_message", Succeeded: true, Result: p.Message,
+					})
+				}
+				if d := requestAgentApproval(ctx, up, prompts, noteTurn, plan.ToolID, agentApprovalTimeout(in.Agent)); d != approval.DecisionApproved {
 					history = append(history, activities.ActionRecord{
 						ToolID: plan.ToolID, Input: plan.ToolInput, Error: approvalRefusal(d),
 					})

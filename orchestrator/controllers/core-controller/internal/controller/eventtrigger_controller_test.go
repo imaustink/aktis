@@ -260,7 +260,7 @@ var _ = Describe("EventTrigger Controller", func() {
 	It("is IdentityNotAllowed when its identity override is outside the Agent's allowedIdentities (docs/adr/0049)", func() {
 		var agent aktisv1alpha2.Agent
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: agentName, Namespace: "default"}, &agent)).To(Succeed())
-		agent.Spec.Identity = &aktisv1alpha2.AgentIdentity{AllowedIdentities: []aktisv1alpha2.IdentityMode{aktisv1alpha2.IdentityModeHybrid}}
+		agent.Spec.AllowedIdentities = []aktisv1alpha2.IdentityMode{aktisv1alpha2.IdentityModeHybrid}
 		Expect(k8sClient.Update(ctx, &agent)).To(Succeed())
 
 		denied := validTrigger("identity-denied")

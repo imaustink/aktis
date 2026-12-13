@@ -72,8 +72,15 @@ spec:
                     minLength: 1
                     type: string
                   secretKeyRef:
-                    description: secretKeyRef is a Secret key in the ModelConfig's
-                      namespace.
+                    description: |-
+                      secretKeyRef is a Secret key in the ModelConfig's namespace. The
+                      Secret must be labelled core.aktis.ai/model-credential=true: the
+                      ModelConfig's author also chooses the endpoint the key is sent to, so
+                      the Secret's own owner opting in is what stops a ModelConfig from
+                      sending an unrelated Secret to a host its author controls. The builtin
+                      runtime reads it from the engine's catalog namespace only, so a
+                      builtin agent cannot use a ModelConfig shared from another namespace
+                      with a secretKeyRef.
                     properties:
                       key:
                         description: key within the Secret's data.

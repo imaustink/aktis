@@ -18,8 +18,10 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -101,17 +103,33 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	var result ctrl.Result
 	if report.ok() {
 		rev, err := r.ensureRevision(ctx, &agent, spec, files)
-		if err != nil {
+		var rejected *revisionRejectedError
+		if err != nil && !errors.As(err, &rejected) {
 			return ctrl.Result{}, err
 		}
-		status.LatestRevision = rev.Name
-		if meta.IsStatusConditionTrue(rev.Status.Conditions, aktisv1alpha2.ConditionReady) {
+		if rejected != nil {
+			// The API server will never store this revision (too large or
+			// invalid), so retrying with backoff would only hide it. Say so
+			// on the Agent and keep serving the last good revision.
+			msg := rejected.Error()
+			if status.ServingRevision != "" {
+				msg = fmt.Sprintf("still serving AgentRevision %q: %s", status.ServingRevision, msg)
+			}
+			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+				Type: aktisv1alpha2.ConditionReady, Status: metav1.ConditionFalse, Reason: reasonRevisionRejected,
+				Message: truncateMessage(msg), ObservedGeneration: gen,
+			})
+			log.Info("agent revision rejected", "agent", agent.Name, "revision", rejected.name)
+			result.RequeueAfter = agentRecheckInterval
+		} else if meta.IsStatusConditionTrue(rev.Status.Conditions, aktisv1alpha2.ConditionReady) {
+			status.LatestRevision = rev.Name
 			status.ServingRevision = rev.Name
 			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 				Type: aktisv1alpha2.ConditionReady, Status: metav1.ConditionTrue, Reason: "Serving",
 				Message: fmt.Sprintf("serving AgentRevision %q", rev.Name), ObservedGeneration: gen,
 			})
 		} else {
+			status.LatestRevision = rev.Name
 			msg := fmt.Sprintf("AgentRevision %q is not Ready", rev.Name)
 			if c := meta.FindStatusCondition(rev.Status.Conditions, aktisv1alpha2.ConditionReady); c != nil {
 				msg += ": " + c.Message
@@ -179,6 +197,8 @@ func (r *AgentReconciler) ensureRevision(ctx context.Context, agent *aktisv1alph
 				Name:      name,
 				Namespace: agent.Namespace,
 				Labels:    map[string]string{aktisv1alpha2.AgentRevisionAgentUIDLabel: string(agent.UID)},
+				// Held while a running AgentRun uses it (AgentRevisionReconciler).
+				Finalizers: []string{aktisv1alpha2.AgentRevisionInUseFinalizer},
 			},
 			Spec: *spec,
 		}
@@ -186,6 +206,9 @@ func (r *AgentReconciler) ensureRevision(ctx context.Context, agent *aktisv1alph
 			return nil, err
 		}
 		if err := r.Create(ctx, &rev); err != nil {
+			if isRefusedForGood(err) {
+				return nil, &revisionRejectedError{name: name, err: err}
+			}
 			return nil, err
 		}
 		logf.FromContext(ctx).Info("compiled agent revision", "agent", agent.Name, "revision", name)
@@ -207,15 +230,32 @@ func (r *AgentReconciler) ensureRevision(ctx context.Context, agent *aktisv1alph
 		if err := controllerutil.SetControllerReference(&rev, cm, r.Scheme); err != nil {
 			return nil, err
 		}
-		if err := r.Create(ctx, cm); err != nil && !apierrors.IsAlreadyExists(err) {
-			if !apierrors.IsInvalid(err) && !apierrors.IsRequestEntityTooLargeError(err) {
+		failed := ""
+		if err := r.Create(ctx, cm); apierrors.IsAlreadyExists(err) {
+			// The name is predictable from the Agent and what it references,
+			// so anyone who can create ConfigMaps here could have got there
+			// first. Use an existing one only if this revision controls it
+			// and it holds exactly the compiled files.
+			var existing corev1.ConfigMap
+			if err := r.cmReader().Get(ctx, types.NamespacedName{Namespace: agent.Namespace, Name: cmName}, &existing); err != nil {
 				return nil, err
 			}
-			// Too big or otherwise refused: the revision can never become
+			if owner := metav1.GetControllerOf(&existing); owner == nil || owner.UID != rev.UID ||
+				len(existing.BinaryData) > 0 || !equality.Semantic.DeepEqual(existing.Data, files) {
+				failed = fmt.Sprintf("ConfigMap %q already exists and was not created by this revision with its compiled files", cmName)
+			}
+		} else if err != nil {
+			if !isRefusedForGood(err) {
+				return nil, err
+			}
+			failed = err.Error()
+		}
+		if failed != "" {
+			// Too big, refused, or not ours: the revision must not become
 			// Ready, so say so on it (and, through it, on the Agent).
 			meta.SetStatusCondition(&rev.Status.Conditions, metav1.Condition{
-				Type: aktisv1alpha2.ConditionReady, Status: metav1.ConditionFalse, Reason: "SkillsConfigMapFailed",
-				Message: truncateMessage(err.Error()),
+				Type: aktisv1alpha2.ConditionReady, Status: metav1.ConditionFalse, Reason: reasonSkillsConfigMapFailed,
+				Message: truncateMessage(failed),
 			})
 			return &rev, r.Status().Update(ctx, &rev)
 		}
@@ -228,6 +268,42 @@ func (r *AgentReconciler) ensureRevision(ctx context.Context, agent *aktisv1alph
 		return nil, err
 	}
 	return &rev, nil
+}
+
+// reasonSkillsConfigMapFailed marks a revision whose skills ConfigMap the API
+// server refused (too large or invalid), or whose ConfigMap name is already
+// taken by one this revision did not create with its files. Runs on it fail
+// rather than wait: the revision's spec, and so its files, never change, and a
+// squatted name needs someone to delete the impostor first.
+const reasonSkillsConfigMapFailed = "SkillsConfigMapFailed"
+
+// reasonRevisionRejected marks an Agent whose compiled AgentRevision the API
+// server refused to store (too large or invalid).
+const reasonRevisionRejected = "RevisionRejected"
+
+// revisionRejectedError reports that creating an AgentRevision failed in a way
+// retrying cannot fix.
+type revisionRejectedError struct {
+	name string
+	err  error
+}
+
+func (e *revisionRejectedError) Error() string {
+	return fmt.Sprintf("AgentRevision %q was rejected by the API server: %v", e.name, e.err)
+}
+
+func (e *revisionRejectedError) Unwrap() error { return e.err }
+
+// isRefusedForGood reports whether the API server refused to store an object
+// in a way that sending it again cannot fix: it is invalid, or too large. An
+// object under the API server's body limit but over etcd's request limit
+// comes back as a bare 500 carrying etcd's message, not a 413, so match that
+// too.
+func isRefusedForGood(err error) bool {
+	if apierrors.IsInvalid(err) || apierrors.IsRequestEntityTooLargeError(err) {
+		return true
+	}
+	return apierrors.IsInternalError(err) && strings.Contains(err.Error(), "request is too large")
 }
 
 // collectRevisions deletes an Agent's revisions beyond the newest
@@ -253,7 +329,7 @@ func (r *AgentReconciler) collectRevisions(ctx context.Context, agent *aktisv1al
 	}
 	inUse := map[string]bool{agent.Status.ServingRevision: true, agent.Status.LatestRevision: true}
 	for _, run := range runs.Items {
-		if run.Status.Phase != aktisv1alpha2.AgentRunPhaseSucceeded && run.Status.Phase != aktisv1alpha2.AgentRunPhaseFailed {
+		if !agentRunTerminal(&run) {
 			inUse[run.Spec.RevisionRef] = true
 		}
 	}
@@ -289,7 +365,7 @@ const (
 func refKey(kind, ns, name string) string { return kind + "/" + ns + "/" + name }
 
 func bindingKeys(bs []aktisv1alpha2.ToolBinding, ns string) []string {
-	var keys []string
+	keys := make([]string, 0, len(bs))
 	for _, b := range bs {
 		keys = append(keys, refKey(string(b.ToolRef.Kind), refNamespace(b.ToolRef.Namespace, ns), b.ToolRef.Name))
 	}
@@ -305,7 +381,7 @@ func templateKeys(t *aktisv1alpha2.AgentTemplateSpec, ns string) []string {
 		keys = append(keys, refKey("ConfigMap", ns, t.SystemPromptFrom.ConfigMapKeyRef.Name))
 	}
 	for _, s := range t.Skills {
-		keys = append(keys, refKey("Skill", refNamespace(s.SkillRef.Namespace, ns), s.SkillRef.Name))
+		keys = append(keys, refKey("Skill", ns, s.SkillRef.Name))
 	}
 	for _, a := range t.SubAgents {
 		keys = append(keys, refKey("Agent", ns, a.AgentRef.Name))

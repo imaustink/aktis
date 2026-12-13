@@ -455,6 +455,11 @@ func DecodeSkill(obj *unstructured.Unstructured, readCM ConfigMapReader) (SkillD
 			if len(b.Tools) == 0 {
 				d.ToolServers = append(d.ToolServers, b.ToolRef.Name)
 				approve(serverApprovalKey(b.ToolRef.Name), b.Approval)
+				// requireApproval names tools of the whole server too; the
+				// per-id entries survive expandToolServers.
+				for _, t := range b.RequireApproval {
+					approve(MCPToolName(b.ToolRef.Name, t), "always")
+				}
 				continue
 			}
 			for _, t := range b.Tools {

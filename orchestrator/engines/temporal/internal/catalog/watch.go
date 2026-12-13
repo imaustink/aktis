@@ -158,13 +158,16 @@ func RunWatch(ctx context.Context, client dynamic.Interface, namespace, kbNamesp
 	// One informer factory per group namespace. A factory is pinned to a single
 	// namespace, so a distinct KB namespace needs a second one.
 	factories := make([]dynamicinformer.DynamicSharedInformerFactory, len(groups))
+	var handlersSynced []cache.InformerSynced
 	for i, g := range groups {
 		factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(client, resyncPeriod, g.namespace, nil)
 		for _, w := range g.watches {
 			informer := factory.ForResource(w.gvr).Informer()
-			if _, err := informer.AddEventHandler(eventHandler(ctx, w.gvr, w.upsert, w.delete)); err != nil {
+			reg, err := informer.AddEventHandler(eventHandler(ctx, w.gvr, w.upsert, w.delete))
+			if err != nil {
 				return fmt.Errorf("add %s event handler: %w", w.gvr.Resource, err)
 			}
+			handlersSynced = append(handlersSynced, reg.HasSynced)
 		}
 		factories[i] = factory
 	}
@@ -183,8 +186,29 @@ func RunWatch(ctx context.Context, client dynamic.Interface, namespace, kbNamesp
 		log.Printf("catalog watch established: namespace=%s resources=%s", groups[i].namespace, strings.Join(resources, ","))
 	}
 
-	<-ctx.Done()
-	return nil
+	// Prune once every handler has indexed its initial list (a synced cache
+	// alone does not mean the handlers have run), then once per resync, so a
+	// record whose source went away while this process was down, or whose
+	// delete failed, does not stay offered.
+	if !cache.WaitForCacheSync(ctx.Done(), handlersSynced...) {
+		return nil // shutting down
+	}
+	prune := func() {
+		if err := ix.Prune(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("catalog prune failed (retried in %s): %v", resyncPeriod, err)
+		}
+	}
+	prune()
+	ticker := time.NewTicker(resyncPeriod)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			prune()
+		}
+	}
 }
 
 // RunEventTriggerWatch keeps an EventTriggerRegistry current from EventTrigger
