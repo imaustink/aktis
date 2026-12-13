@@ -247,8 +247,9 @@ controller launches them as one-shot Jobs via `ToolRun`/`AgentRun` CRs.
 > `egress.networkPolicy.dnsPodLabels` matching your DNS pods, an
 > `EgressPolicy` for every origin agents reach), sync the platform, let the
 > `migrate-aktis` hook finish, then delete the `localtools` and `mcptools`
-> CRDs by hand. Custom Tool images must read `AKTIS_*` messaging env (the
-> `RECIPE_*` names are gone). The full checklist:
+> CRDs by hand. Every Tool image, the catalog ones in `community-components`
+> included, must move to a build that reads `AKTIS_*` messaging env in the
+> same sync (the `RECIPE_*` names are gone). The full checklist:
 > [docs/crds.md](docs/crds.md#upgrading-to-v1alpha2).
 
 > **Upgrading a cluster installed before the Aktis rename?** The CRD API

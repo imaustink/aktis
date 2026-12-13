@@ -496,12 +496,16 @@ still listed in `status.storedVersions`. Nothing can read or write
 3. **Rewrite the catalog** to `v1alpha2` (table below): your own manifests,
    and your `community-components` values (the SWE agents are now one
    `AgentTemplate` on the shared `claude-code`/`opencode` AgentRuntimes; see
-   [its README](../orchestrator/charts/community-components/README.md)). A
-   custom Tool image that reads the messaging env must read `AKTIS_TRANSPORT`,
-   `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET` (and the other `AKTIS_*`
-   names in [messaging.md](messaging.md#configuration)): the `RECIPE_*` names
-   are gone, with no fallback. Commit all of it with the chart bump, so one
-   sync applies both.
+   [its README](../orchestrator/charts/community-components/README.md)). Every
+   Tool image must read `AKTIS_TRANSPORT`, `AKTIS_CALLBACK_URL`,
+   `AKTIS_CALLBACK_SECRET` (and the other `AKTIS_*` names in
+   [messaging.md](messaging.md#configuration)): the `RECIPE_*` names are gone,
+   with no fallback, and a Tool that reads the old names falls back to stdout,
+   so its result never reaches the orchestrator and the ToolRun stalls until
+   it times out. That includes the catalog Tool images you pinned in step 1
+   (`githubTool.image`, `webSearch.image`, `sshTool.image`, ...): bump them to
+   this release's builds, along with any custom Tool image. Commit all of it
+   with the chart bump, so one sync applies both.
 4. **Check the egress prerequisites.** Agent pod egress is on by default
    (`egress.enabled`, [ADR 0065 §5](adr/0065-agent-runtime-cr-hierarchy.md)):
    - your CNI must enforce NetworkPolicy, or pods are not isolated (the proxy
