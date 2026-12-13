@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -99,11 +98,20 @@ func (e *egressPod) hasExtraEnv(name string) bool {
 // whose real file could not be read.
 var defaultClaudeScopes = []string{"user:inference", "user:profile", "user:sessions:claude_code"}
 
+// claudePlaceholderFields are the only fields of the real login copied into
+// the placeholder file: ones Claude Code reads to decide what the account
+// can do, none of them a secret. An allowlist, not a "drop what looks like a
+// token" filter, because the file can carry nested objects (MCP servers'
+// OAuth tokens under mcpOAuth, say) whose names say nothing about what they
+// hold.
+var claudePlaceholderFields = map[string]bool{"scopes": true, "subscriptionType": true, "rateLimitTier": true}
+
 // ClaudePlaceholderCredentials is a `~/.claude/.credentials.json` with the
-// real one's non-secret fields and the given placeholder tokens: everything
-// under claudeAiOauth except token or secret fields, accessToken and
-// refreshToken set to the placeholders, expiresAt far in the future. Other
-// top-level entries (MCP servers' OAuth tokens, say) are dropped.
+// real one's non-secret fields and the given placeholder tokens:
+// claudePlaceholderFields from claudeAiOauth (or from the top level of a
+// flat file), when they hold a scalar or, for scopes, a list of strings;
+// accessToken and refreshToken set to the placeholders; expiresAt far in the
+// future. Nothing else from the real file reaches the pod.
 func ClaudePlaceholderCredentials(real, access, refresh string) string {
 	inner := map[string]json.RawMessage{}
 	var root map[string]json.RawMessage
@@ -116,11 +124,24 @@ func ClaudePlaceholderCredentials(real, access, refresh string) string {
 	}
 	out := map[string]any{}
 	for k, v := range inner {
-		lk := strings.ToLower(k)
-		if strings.Contains(lk, "token") || strings.Contains(lk, "secret") || lk == "expiresat" {
+		if !claudePlaceholderFields[k] {
 			continue
 		}
-		out[k] = v
+		if k == "scopes" {
+			var scopes []string
+			if json.Unmarshal(v, &scopes) == nil && scopes != nil {
+				out[k] = scopes
+			}
+			continue
+		}
+		var scalar any
+		if json.Unmarshal(v, &scalar) != nil {
+			continue
+		}
+		switch scalar.(type) {
+		case string, float64, bool:
+			out[k] = scalar
+		}
 	}
 	if _, ok := out["scopes"]; !ok {
 		out["scopes"] = defaultClaudeScopes

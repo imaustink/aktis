@@ -1,10 +1,12 @@
 package claudeauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -314,6 +316,26 @@ func (a *API) Handle(w http.ResponseWriter, r *http.Request) bool {
 	// authenticates with the narrow, expiring grant minted for that run's
 	// subject. handleCredential itself 401s on a bad grant.
 	if r.Method == http.MethodPost && action == "credential" {
+		// A runtime image from before the egress proxy was given this URL as
+		// its write-back URL and POSTs the login it refreshed in-pod here,
+		// having already spent the stored refresh token. Answering that with
+		// a read would drop the rotated login and ask the human to link
+		// again, so route it to the legacy write-back (or refuse it out loud
+		// once that is off). The proxy's own reads send `{}`.
+		raw, tooLarge := idlink.ReadBody(r)
+		if tooLarge {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return true
+		}
+		if _, isWriteback := idlink.ParseJSONObject(raw)["credentialsJson"]; isWriteback {
+			if !a.o.AcceptLegacyRefresh {
+				idlink.WriteJSON(w, http.StatusGone, idlink.ErrorBody{Error: "Writing a refreshed login back is no longer accepted: the gateway renews linked logins itself"})
+				return true
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			a.handleLegacyRefresh(w, r)
+			return true
+		}
 		a.handleCredential(w, r)
 		return true
 	}

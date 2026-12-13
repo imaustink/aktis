@@ -274,7 +274,9 @@ spec:
             {{- $gw := index .Values "integration-gateway" | default dict }}
             {{- $credURL := .Values.egress.claudeCredentialURL }}
             {{- if and (not $credURL) $gw.enabled }}
-            {{- $gwName := $gw.fullnameOverride | default (ternary .Release.Name (printf "%s-integration-gateway" .Release.Name) (contains "integration-gateway" .Release.Name)) | trunc 63 | trimSuffix "-" }}
+            {{- /* The subchart's integration-gateway.fullname, step for step (a parent can't call a subchart's helper with the subchart's values). */}}
+            {{- $gwBase := $gw.nameOverride | default "integration-gateway" }}
+            {{- $gwName := $gw.fullnameOverride | default (ternary .Release.Name (printf "%s-%s" .Release.Name $gwBase) (contains $gwBase .Release.Name)) | trunc 63 | trimSuffix "-" }}
             {{- $gwPort := (($gw.service | default dict).port) | default 8090 }}
             {{- $credURL = printf "http://%s.%s.svc:%v/claude-auth/api/credential" $gwName .Release.Namespace $gwPort }}
             {{- end }}

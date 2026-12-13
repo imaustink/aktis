@@ -584,6 +584,15 @@ func TestAPICredentialGrant(t *testing.T) {
 		assert.Equal(t, 401, rec.Code)
 		assert.Equal(t, `{"claudeAiOauth":{"accessToken":"keep"}}`, h.get("user-wb-6", KindLogin).CredentialsJSON)
 	})
+
+	t.Run("a write-back POSTed to /credential is refused, not answered as a read, unless accepted", func(t *testing.T) {
+		h := newAPIHarness(true)
+		h.put("user-wb-7", Record{Kind: KindLogin, CredentialsJSON: `{"claudeAiOauth":{"accessToken":"keep"}}`})
+		rec := credential(h, mint(t, h, "user-wb-7"), `{"credentialsJson":"{\"claudeAiOauth\":{\"accessToken\":\"new\"}}"}`)
+		assert.Equal(t, 410, rec.Code)
+		assert.NotContains(t, rec.Body.String(), "keep")
+		assert.Equal(t, `{"claudeAiOauth":{"accessToken":"keep"}}`, h.get("user-wb-7", KindLogin).CredentialsJSON)
+	})
 }
 
 // Runs launched before the upgrade still POST their in-pod refreshed login
@@ -622,6 +631,17 @@ func TestAPILegacyRefresh(t *testing.T) {
 		assert.Equal(t, 200, rec.Code)
 		assert.Equal(t, `{"claudeAiOauth":"victim-blob"}`, h.get("victim", KindLogin).CredentialsJSON)
 		assert.Equal(t, `{"claudeAiOauth":"attacker-blob"}`, h.get("user-lr-2", KindLogin).CredentialsJSON)
+	})
+
+	t.Run("an older runtime's write-back to the /credential URL in its grant is stored too", func(t *testing.T) {
+		h := harness()
+		h.put("user-lr-5", Record{Kind: KindLogin, CredentialsJSON: `{"claudeAiOauth":{"accessToken":"old"}}`})
+		refreshed := `{"claudeAiOauth":{"accessToken":"new","refreshToken":"rotated"}}`
+		b, _ := json.Marshal(map[string]string{"credentialsJson": refreshed})
+		rec := h.do(t, req{method: "POST", path: "/claude-auth/api/credential", body: string(b), auth: "Bearer " + mint(t, h, "user-lr-5"), contentType: "application/json"})
+		assert.Equal(t, 200, rec.Code)
+		assert.Equal(t, `{"status":"ok"}`, rec.Body.String())
+		assert.Equal(t, refreshed, h.get("user-lr-5", KindLogin).CredentialsJSON)
 	})
 
 	t.Run("401s the master bearer and an unknown or missing grant", func(t *testing.T) {

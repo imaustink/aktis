@@ -160,4 +160,23 @@ var _ = Describe("AgentRun Controller with a claudeOAuth egress auth", func() {
 			"subscriptionType": "pro", "scopes": []any{"user:inference", "user:profile", "user:sessions:claude_code"},
 		}))
 	})
+
+	It("copies no nested object or unlisted field into the placeholder, flat or nested", func() {
+		for _, real := range []string{
+			`{"accessToken":"x","refreshToken":"y","expiresAt":1,"rateLimitTier":"t","mcpOAuth":{"srv":{"accessToken":"real-mcp","refreshToken":"real-mcp-r"}},"other":"z"}`,
+			`{"claudeAiOauth":{"accessToken":"x","refreshToken":"y","rateLimitTier":"t","mcpOAuth":{"srv":{"accessToken":"real-mcp"}},"other":"z"},"mcpOAuth":{"srv":{"accessToken":"real-mcp"}}}`,
+		} {
+			file := ClaudePlaceholderCredentials(real, "a", "r")
+			Expect(file).NotTo(ContainSubstring("real-mcp"))
+			var parsed map[string]map[string]any
+			Expect(json.Unmarshal([]byte(file), &parsed)).To(Succeed())
+			Expect(parsed).To(HaveLen(1))
+			Expect(parsed["claudeAiOauth"]).To(Equal(map[string]any{
+				"accessToken": "a", "refreshToken": "r", "expiresAt": float64(aktisv1alpha2.ClaudePlaceholderExpiresAt),
+				"rateLimitTier": "t", "scopes": []any{"user:inference", "user:profile", "user:sessions:claude_code"},
+			}))
+		}
+		// A listed field holding an object is dropped too.
+		Expect(ClaudePlaceholderCredentials(`{"subscriptionType":{"accessToken":"real-x"},"scopes":[{"t":"real-y"}]}`, "a", "r")).NotTo(ContainSubstring("real-"))
+	})
 })
