@@ -76,6 +76,10 @@ export async function startToolServer(session: ToolServerSession, opts: ToolServ
   if (opts.ask && !ask) throw new Error("startToolServer: the ask option needs session.ask");
   if (ask && byName.has(ASK_TOOL_NAME)) throw new Error(`startToolServer: a run tool is already named "${ASK_TOOL_NAME}"`);
   const listed: Tool[] = [...session.tools.map(toMcpTool), ...(ask ? [ASK_TOOL] : [])];
+  // session.ask holds one pending question, so a concurrent second call would
+  // orphan the first (it never resolves). Shared by every per-request MCP
+  // server below, questions are asked one at a time.
+  let askQueue: Promise<unknown> = Promise.resolve();
 
   const newMcpServer = (): Server => {
     const server = new Server({ name, version: "1.0.0" }, { capabilities: { tools: {} } });
@@ -85,7 +89,9 @@ export async function startToolServer(session: ToolServerSession, opts: ToolServ
         const question = req.params.arguments?.question;
         if (typeof question !== "string" || !question.trim()) return errorResult(`${ASK_TOOL_NAME} takes a string argument "question"`);
         try {
-          return { content: [{ type: "text", text: await ask(question) }] };
+          const answer = askQueue.then(() => ask(question));
+          askQueue = answer.catch(() => undefined);
+          return { content: [{ type: "text", text: await answer }] };
         } catch (err) {
           return errorResult(err instanceof Error ? err.message : String(err));
         }
