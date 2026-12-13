@@ -66,7 +66,8 @@ type RevisionRuntime struct {
 	// AgentRun's Job is built from this, never from the live AgentRuntime.
 	// +optional
 	Workload *Workload `json:"workload,omitempty"`
-	// identityProviders the runtime itself needs.
+	// identityProviders are the AgentRuntime's: the model credential and
+	// the providers its runs use on a caller's behalf.
 	// +optional
 	IdentityProviders []string `json:"identityProviders,omitempty"`
 }

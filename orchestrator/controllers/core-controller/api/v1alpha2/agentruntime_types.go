@@ -51,8 +51,9 @@ type AgentRuntimeSpec struct {
 	// +optional
 	Workload *Workload `json:"workload,omitempty"`
 
-	// identityProviders the runtime itself needs a credential from, for
-	// every agent on it (e.g. "claude" for a per-user Claude credential).
+	// identityProviders are the providers its pods may act with: the model
+	// credential (e.g. "claude") and those its Agents' runs use on a caller's
+	// behalf (e.g. "github"; docs/adr/0065 §1).
 	// +optional
 	// +listType=set
 	IdentityProviders []string `json:"identityProviders,omitempty"`

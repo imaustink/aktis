@@ -303,7 +303,9 @@ spec:
                 description: RevisionRuntime is the AgentRuntime as resolved.
                 properties:
                   identityProviders:
-                    description: identityProviders the runtime itself needs.
+                    description: |-
+                      identityProviders are the AgentRuntime's: the model credential and
+                      the providers its runs use on a caller's behalf.
                     items:
                       type: string
                     type: array
