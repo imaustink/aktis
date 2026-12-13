@@ -130,6 +130,13 @@ func (w *StatusWriter) writeOnce(ctx context.Context, server *resource.MCPServer
 	if err != nil {
 		return err
 	}
+	// A pass from an older snapshot (the periodic sweep, say, started before
+	// an edit) must not overwrite the status of the newer spec: the pass for
+	// that generation owns it. The resourceVersion precondition below can't
+	// tell, because it is read from the live object.
+	if gen := server.Metadata.Generation; gen != nil && live.GetGeneration() > *gen {
+		return nil
+	}
 	merged, err := mergeConditions(live, conds)
 	if err != nil {
 		return err
