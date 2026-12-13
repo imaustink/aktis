@@ -395,8 +395,12 @@ bounds what that buys an attacker:
 - **Limits.** Credentials are scoped per destination, not per path: a run
   allowed `api.github.com` with the App can do anything the App's token
   allows on that host (repo-scoped to the run's target repository when it
-  has one, read-only on a read-only run). A continuation's write token is
-  installation-wide when no target repository is set.
+  has one, read-only on a read-only run). A continuation is pinned by the
+  engine to the repository its previous episode reported, so its token is
+  scoped to that repository; a continuation whose repository isn't the run's
+  target repository is refused before any work. A fresh task with no target
+  repository still gets an installation-wide token, checked after the fact
+  (the post-flight in `@aktis/swe`), as without egress.
 
 ## Local Tools: registry code execution inside the orchestrator pod (ADR 0014)
 

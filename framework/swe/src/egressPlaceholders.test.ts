@@ -6,6 +6,7 @@ import { runCommand, setupGitAuth } from "./git.js";
 import {
   AuthorizationError,
   identityModeOf,
+  RepositoryScopeError,
   isEgressPlaceholder,
   resolveDelegatedToken,
   resolveUndelegatedToken,
@@ -71,13 +72,29 @@ describe("egress placeholders", () => {
       seen.push(`${String(url)} ${new Headers(init?.headers).get("authorization")}`);
       return new Response(JSON.stringify({ permission: "read" }), { status: 200 });
     }) as typeof fetch;
-    await expect(resolveDelegatedToken(config(), "acme/widgets")).rejects.toBeInstanceOf(AuthorizationError);
+    const pinned = config({ targetRepository: "acme/widgets" });
+    await expect(resolveDelegatedToken(pinned, "acme/widgets")).rejects.toBeInstanceOf(AuthorizationError);
     expect(seen).toEqual([`https://api.github.com/repos/acme/widgets/collaborators/alice/permission Bearer ${USER}`]);
 
     globalThis.fetch = (async () => new Response(JSON.stringify({ permission: "write" }), { status: 200 })) as typeof fetch;
-    const tokens = await resolveDelegatedToken(config(), "acme/widgets");
+    const tokens = await resolveDelegatedToken(pinned, "acme/widgets");
     expect(tokens.readToken).toBe(USER);
     expect(tokens.writeToken).toBe(APP);
+  });
+
+  it("refuses a continuation the proxy's App token wouldn't be scoped to", async () => {
+    // Without a target repository the proxy mints an installation-wide token;
+    // with another one, a token for that repository. Either way: no write
+    // token for this continuation, and no call made.
+    denyFetch();
+    for (const targetRepository of ["", "acme/other"]) {
+      const err = await resolveDelegatedToken(config({ targetRepository }), "acme/widgets").catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(RepositoryScopeError);
+      expect((err as RepositoryScopeError).repo).toBe("acme/widgets");
+    }
+    // Case differences in owner/name are the same repository.
+    globalThis.fetch = (async () => new Response(JSON.stringify({ permission: "admin" }), { status: 200 })) as typeof fetch;
+    await expect(resolveDelegatedToken(config({ targetRepository: "Acme/Widgets" }), "acme/widgets")).resolves.toMatchObject({ writeToken: APP });
   });
 });
 
