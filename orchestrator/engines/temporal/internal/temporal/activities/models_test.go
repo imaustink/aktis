@@ -31,7 +31,14 @@ func secretsClient(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
 		map[schema.GroupVersionResource]string{{Version: "v1", Resource: "secrets"}: "SecretList"}, objs...)
 }
 
+// secret is a Secret opted in as a model credential.
 func secret(ns, name, key, value string) *unstructured.Unstructured {
+	s := unlabelledSecret(ns, name, key, value)
+	s.SetLabels(map[string]string{activities.ModelCredentialSecretLabel: "true"})
+	return s
+}
+
+func unlabelledSecret(ns, name, key, value string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Secret",
 		"metadata": map[string]any{"name": name, "namespace": ns},
@@ -91,4 +98,30 @@ func TestK8sModelsRefusesWhatBuiltinCannotSpeak(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+// A ModelConfig's author chooses both the endpoint and the Secret: a Secret
+// its owner did not opt in as a model credential is refused, and its value
+// never reaches the endpoint.
+func TestK8sModelsRefusesAnUnlabelledSecret(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+	}))
+	defer srv.Close()
+
+	a := &activities.AgentLoopActivities{
+		LLM:    erroringLLM{nil},
+		Models: activities.K8sModels{Kube: secretsClient(unlabelledSecret("models", "github-app", "apiKey", "sk-not-a-model-key"))},
+	}
+	_, err := a.PlanAgentAction(context.Background(), activities.PlanAgentActionInput{
+		Goal: "hi",
+		Model: &catalog.ModelRef{
+			Provider: "openai-compatible", Model: "qwen3", Endpoint: srv.URL,
+			Namespace: "models", SecretName: "github-app", SecretKey: "apiKey",
+		},
+	})
+	require.ErrorContains(t, err, activities.ModelCredentialSecretLabel)
+	require.NotContains(t, err.Error(), "sk-not-a-model-key")
+	require.False(t, called, "the endpoint must not be called")
 }

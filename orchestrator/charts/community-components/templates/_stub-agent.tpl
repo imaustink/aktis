@@ -34,6 +34,23 @@ metadata:
     e2e: "true"
 spec:
   type: byo
+  {{- if $v.identityLink.enabled }}
+  {{- /*
+    Mirrors the agent this stands in for. The authorization pre-flight derives
+    which credentials to resolve, and which secretEnv names to inject, purely
+    from this list (ProviderEnvVar in engines/temporal/internal/authz/authz.go),
+    so declaring the same providers means the identity gate behaves identically
+    -- including refusing to launch when a credential is missing, which is what
+    the identity-keying spec's negative controls assert. A stub that declared
+    no providers would sail past the gate and make that suite vacuous.
+  */}}
+  # The identity providers the agent may act with (docs/adr/0065 §1:
+  # they belong to the runtime, which consumes the credentials).
+  identityProviders:
+    {{- range $v.identityLink.providers }}
+    - {{ . }}
+    {{- end }}
+  {{- end }}
   workload:
     image: {{ $v.image }}
     serviceAccountName: {{ $v.serviceAccountName }}
@@ -81,29 +98,12 @@ spec:
     # callback channel (AKTIS_CALLBACK_URL / AKTIS_CALLBACK_SECRET, injected by
     # the controller) -- no repo checkout, no git/gh, no egress.
     tier: standard
-  {{- if $v.identityLink.enabled }}
-  {{- /*
-    Mirrors the agent this stands in for. The authorization pre-flight derives
-    which credentials to resolve, and which secretEnv names to inject, purely
-    from this list (ProviderEnvVar in engines/temporal/internal/authz/authz.go),
-    so declaring the same providers means the identity gate behaves identically
-    -- including refusing to launch when a credential is missing, which is what
-    the identity-keying spec's negative controls assert. A stub that declared
-    no providers would sail past the gate and make that suite vacuous.
-  */}}
-  identity:
-    identityProviders:
-      {{- range $v.identityLink.providers }}
-      - {{ . }}
-      {{- end }}
-  {{- end }}
   template:
     inline:
       description: >-
         E2E test double. Speaks the real agent protocol (over the HTTP callback
         channel) and returns a canned reply without calling a model. Not for production use.
       input: Anything; the goal is echoed back rather than acted on.
-      output: A fixed acknowledgement carrying the goal and the credential env var names that arrived.
       orchestratorPrompt: |
         {{- $v.orchestratorPrompt | default "Do not delegate to this agent. It is an end-to-end test double that\nreturns a canned reply without doing the requested work." | nindent 8 }}
       systemPrompt: |

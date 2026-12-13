@@ -150,10 +150,19 @@ spec:
                   RevisionEgress is what an agent pod may reach (enforced from ADR 0065
                   phase 4).
                 properties:
+                  deniedOrigins:
+                    description: |-
+                      deniedOrigins are the bound MCP servers' origins. The proxy removes
+                      them from the run's allowlist whichever origin or EgressPolicy names
+                      them, so MCP tools are reached only through the workflow, under the
+                      binding's tool subset, RBAC and approval (docs/adr/0065 §5).
+                    items:
+                      type: string
+                    type: array
                   origins:
                     description: |-
-                      origins are implied by the revision: the model endpoint and the bound
-                      MCP servers, as scheme://host[:port].
+                      origins are implied by the revision: the model endpoint, as
+                      scheme://host[:port].
                     items:
                       type: string
                     type: array
@@ -193,27 +202,15 @@ spec:
                   defaultIdentity:
                     description: |-
                       defaultIdentity: agent (its own credential), delegated (the caller's),
-                      or hybrid (caller reads, agent writes). Unset infers hybrid when
-                      "github" is declared, agent otherwise. An EventTrigger may override it
-                      within allowedIdentities.
+                      or hybrid (caller reads, agent writes). Unset infers hybrid when the
+                      runtime declares "github", agent otherwise. An EventTrigger may
+                      override it within allowedIdentities.
                     enum:
                     - agent
                     - delegated
                     - hybrid
                     type: string
-                  identityProviders:
-                    description: |-
-                      identityProviders the agent can use on the caller's behalf (e.g.
-                      "github"); the caller must have linked them, depending on the mode.
-                    items:
-                      type: string
-                    type: array
-                    x-kubernetes-list-type: set
                 type: object
-                x-kubernetes-validations:
-                - message: defaultIdentity must be one of allowedIdentities
-                  rule: '!has(self.defaultIdentity) || !has(self.allowedIdentities)
-                    || self.defaultIdentity in self.allowedIdentities'
               maxIterations:
                 format: int32
                 type: integer
@@ -247,8 +244,15 @@ spec:
                         minLength: 1
                         type: string
                       secretKeyRef:
-                        description: secretKeyRef is a Secret key in the ModelConfig's
-                          namespace.
+                        description: |-
+                          secretKeyRef is a Secret key in the ModelConfig's namespace. The
+                          Secret must be labelled core.aktis.ai/model-credential=true: the
+                          ModelConfig's author also chooses the endpoint the key is sent to, so
+                          the Secret's own owner opting in is what stops a ModelConfig from
+                          sending an unrelated Secret to a host its author controls. The builtin
+                          runtime reads it from the engine's catalog namespace only, so a
+                          builtin agent cannot use a ModelConfig shared from another namespace
+                          with a secretKeyRef.
                         properties:
                           key:
                             description: key within the Secret's data.
@@ -306,7 +310,9 @@ spec:
                 description: RevisionRuntime is the AgentRuntime as resolved.
                 properties:
                   identityProviders:
-                    description: identityProviders the runtime itself needs.
+                    description: |-
+                      identityProviders are the AgentRuntime's: the model credential and
+                      the providers its runs use on a caller's behalf.
                     items:
                       type: string
                     type: array
@@ -563,6 +569,16 @@ spec:
                   - skillRef
                   type: object
                 type: array
+              sourceDigest:
+                description: |-
+                  sourceDigest is a sha256 over the spec of every object the compile
+                  read (the Agent, its AgentTemplate, AgentRuntime, ModelConfig, Tools,
+                  Skills, EgressPolicies and MCPServers) and each bound MCPServer's
+                  status.discoveredTools. It is part of the revision's name hash, so a
+                  change to any of them (an MCPServer's url or auth, a Tool's image)
+                  yields a new revision even when the compiled config looks the same
+                  (docs/adr/0065 §2).
+                type: string
               subAgents:
                 description: subAgents, sorted by name.
                 items:
@@ -628,6 +644,11 @@ spec:
                       required:
                       - allowedRoles
                       type: object
+                    agent:
+                      description: |-
+                        agent, for execution agent, is the Agent (in target's namespace) each
+                        call dispatches an AgentRun of.
+                      type: string
                     approval:
                       description: |-
                         approval is the effective approval: the stricter of the target's
@@ -641,11 +662,12 @@ spec:
                     description:
                       type: string
                     execution:
-                      description: execution is a Tool's kind (job or local); empty
-                        for MCP.
+                      description: execution is a Tool's kind (job, local or agent);
+                        empty for MCP.
                       enum:
                       - job
                       - local
+                      - agent
                       type: string
                     grantedBy:
                       description: |-
@@ -741,7 +763,8 @@ spec:
               conditions:
                 description: |-
                   conditions: Ready (everything the revision needs, such as its skills
-                  ConfigMap, exists). The AgentRun controller refuses to start a run
+                  ConfigMap, exists). A deleted revision is held by
+                  AgentRevisionInUseFinalizer until no non-terminal AgentRun names it. The AgentRun controller refuses to start a run
                   from a revision that is not Ready.
                 items:
                   description: Condition contains details for one aspect of the current

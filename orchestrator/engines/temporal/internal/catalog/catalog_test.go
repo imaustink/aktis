@@ -1,6 +1,7 @@
 package catalog_test
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -191,6 +192,27 @@ func TestDecodeSkill(t *testing.T) {
 	require.Equal(t, []string{"eng"}, derived.EffectiveRoles)
 }
 
+// requireApproval on a whole-server binding still forces "always" on the
+// named tools once the server is expanded; the rest keep the binding's.
+func TestDecodeSkillWholeServerRequireApproval(t *testing.T) {
+	skill, err := catalog.DecodeSkill(skillCR(map[string]any{
+		"description": "d",
+		"tools": []any{
+			map[string]any{"toolRef": map[string]any{"kind": "MCPServer", "name": "signoz"}, "requireApproval": []any{"query_traces"}},
+		},
+	}), nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"signoz"}, skill.ToolServers)
+	tools := map[string]catalog.ToolDescriptor{
+		"signoz__query_traces": {ID: "signoz__query_traces", AllowedRoles: []string{"eng"}, MCPExec: &catalog.MCPExecSpec{ServerRef: "signoz"}},
+		"signoz__list_alerts":  {ID: "signoz__list_alerts", AllowedRoles: []string{"eng"}, MCPExec: &catalog.MCPExecSpec{ServerRef: "signoz"}},
+	}
+	derived := catalog.DeriveSkillAccess(skill, tools, nil)
+	require.ElementsMatch(t, []string{"signoz__query_traces", "signoz__list_alerts"}, derived.ToolIDs)
+	require.Equal(t, "always", derived.ToolApprovals["signoz__query_traces"])
+	require.Empty(t, derived.ToolApprovals["signoz__list_alerts"])
+}
+
 func TestDecodeSkillMarkdownFromAConfigMap(t *testing.T) {
 	obj := skillCR(map[string]any{
 		"description":  "d",
@@ -373,4 +395,22 @@ func TestDeriveSkillAccess(t *testing.T) {
 		}, tools, agents)
 		require.Empty(t, s.EffectiveRoles)
 	})
+}
+
+// A pre-v1alpha2 descriptor recorded its model as a bare id (Agent
+// spec.model). It must still decode, so a conversation replaying such a turn
+// and a legacy catalog record keep working; a v1alpha2 object round-trips.
+func TestAgentDescriptorDecodesALegacyModelString(t *testing.T) {
+	var legacy catalog.AgentDescriptor
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"swe","description":"d","allowedRoles":[],"model":"gpt-4o"}`), &legacy))
+	require.Equal(t, &catalog.ModelRef{Model: "gpt-4o"}, legacy.Model)
+
+	want := &catalog.ModelRef{Provider: "openai", Model: "gpt-5", Namespace: "aktis", SecretName: "openai", SecretKey: "apiKey"}
+	raw, err := json.Marshal(catalog.AgentDescriptor{ID: "swe", Model: want})
+	require.NoError(t, err)
+	var current catalog.AgentDescriptor
+	require.NoError(t, json.Unmarshal(raw, &current))
+	require.Equal(t, want, current.Model)
+
+	require.Error(t, json.Unmarshal([]byte(`{"model":42}`), &current))
 }

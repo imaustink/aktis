@@ -204,11 +204,29 @@ type ModelRef struct {
 	IdentityProvider string `json:"identityProvider,omitempty"`
 }
 
+// UnmarshalJSON also accepts a bare model id, which is how a pre-v1alpha2
+// descriptor (Agent spec.model) recorded it: a conversation replaying such a
+// turn, or a legacy record still in the catalog, must keep decoding. The
+// legacy form names no provider, so the builtin runtime refuses it as
+// misconfigured rather than guessing one.
+func (m *ModelRef) UnmarshalJSON(data []byte) error {
+	var id string
+	if err := json.Unmarshal(data, &id); err == nil {
+		*m = ModelRef{Model: id}
+		return nil
+	}
+	type plain ModelRef
+	return json.Unmarshal(data, (*plain)(m))
+}
+
 // Tool binding kinds (ToolBinding.toolRef.kind, AgentRevision tools[].kind).
 const (
 	ToolKindTool      = "Tool"
 	ToolKindMCPServer = "MCPServer"
 )
+
+// ToolExecutionAgent is AgentTool.Execution for an agent-backed Tool.
+const ToolExecutionAgent = "agent"
 
 // AgentTool is one entry of a revision's tool manifest (AgentRevision
 // spec.tools): a tool the agent may call, with its effective approval and
@@ -222,7 +240,7 @@ type AgentTool struct {
 	// Target and TargetNamespace name the Tool or MCPServer.
 	Target          string `json:"target"`
 	TargetNamespace string `json:"targetNamespace,omitempty"`
-	// Execution is a Tool's kind: job or local. Empty for MCP.
+	// Execution is a Tool's kind: job, local or agent. Empty for MCP.
 	Execution string `json:"execution,omitempty"`
 	// RemoteName is the MCP tool's name on its server.
 	RemoteName  string          `json:"remoteName,omitempty"`

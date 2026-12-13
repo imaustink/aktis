@@ -42,8 +42,8 @@ spec:
           spec:
             description: |-
               AgentTemplateSpec is what an agent does, portable across runtimes
-              (docs/adr/0065 §1): the catalog block, prompt, model, tools, skills and
-              sub-agents. An Agent pairs one with an AgentRuntime, inline or by ref.
+              (docs/adr/0065 §1): description and input, prompt, model, tools, skills
+              and sub-agents. An Agent pairs one with an AgentRuntime, inline or by ref.
             properties:
               approvalDefault:
                 description: |-
@@ -65,13 +65,11 @@ spec:
               description:
                 description: |-
                   description is fed to the orchestrator's embedder for retrieval and is
-                  the tool description a model sees.
+                  the description a parent model sees when it may delegate here.
                 minLength: 1
                 type: string
               input:
-                description: |-
-                  input describes, in plain language, what a caller passes (a goal, an
-                  argv/stdin contract, ...).
+                description: input describes, in plain language, what a caller passes.
                 type: string
               maxIterations:
                 description: maxIterations bounds the agent's own loop.
@@ -96,12 +94,8 @@ spec:
               orchestratorPrompt:
                 description: |-
                   orchestratorPrompt is guidance for the PARENT planner on when and how
-                  to use this (what to pass, how to read replies). It never reaches the
-                  thing's own loop. Trusted, catalog-authored.
-                type: string
-              output:
-                description: output describes, in plain language, what the caller
-                  gets back.
+                  to use this agent (what to pass, how to read its replies). It never
+                  reaches the agent's own loop. Trusted, catalog-authored.
                 type: string
               outputSchema:
                 description: outputSchema is a JSON Schema the final reply's result
@@ -123,21 +117,16 @@ spec:
                   skills are the Skills the agent gets: their markdown, files, and the
                   tools and sub-agents they bind.
                 items:
-                  description: SkillBinding grants a Skill.
+                  description: |-
+                    SkillBinding grants a Skill in the referrer's namespace. Skill refs are
+                    same-namespace only (docs/adr/0065 §1).
                   properties:
                     skillRef:
-                      description: |-
-                        ObjectReference names an object, by default in the referrer's namespace.
-                        A reference into another namespace needs the target's
-                        spec.allowedNamespaces to admit the referrer's namespace; the controller
-                        reports a refusal as a condition (ResolvedRefs=False, RefNotPermitted).
+                      description: LocalObjectReference names an object in the referrer's
+                        namespace.
                       properties:
                         name:
                           minLength: 1
-                          type: string
-                        namespace:
-                          description: namespace of the target; empty means the referrer's
-                            own.
                           type: string
                       required:
                       - name

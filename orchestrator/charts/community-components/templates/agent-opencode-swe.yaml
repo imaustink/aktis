@@ -28,6 +28,14 @@ spec:
   # (the SWE AgentTemplate, agenttemplate-swe.yaml, for the Agent below),
   # model included. The pod's credentials, ServiceAccount and env stay here.
   type: opencode
+  {{- if .Values.opencodeSweAgent.identityLink.enabled }}
+  # The identity providers the agent may act with (docs/adr/0065 §1:
+  # they belong to the runtime, which consumes the credentials).
+  identityProviders:
+    {{- range .Values.opencodeSweAgent.identityLink.providers }}
+    - {{ . }}
+    {{- end }}
+  {{- end }}
   workload:
     image: {{ .Values.opencodeSweAgent.image }}
     serviceAccountName: {{ .Values.opencodeSweAgent.serviceAccountName }}
@@ -96,13 +104,6 @@ spec:
     allowedRoles:
       - writer
     tier: privileged
-  {{- if .Values.opencodeSweAgent.identityLink.enabled }}
-  identity:
-    identityProviders:
-      {{- range .Values.opencodeSweAgent.identityLink.providers }}
-      - {{ . }}
-      {{- end }}
-  {{- end }}
   # The shared SWE AgentTemplate (agenttemplate-swe.yaml).
   template:
     ref:
