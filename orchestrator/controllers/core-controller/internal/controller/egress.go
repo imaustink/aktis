@@ -419,30 +419,29 @@ func (r *AgentRunReconciler) prepareEgress(ctx context.Context, run *aktisv1alph
 	}
 
 	data := map[string][]byte{egressProxyURLKey: []byte(proxyURL)}
-	noProxy := cfg.NoProxy
 	if pod.kubeServer != "" {
 		kc, err := egressKubeconfig(pod.kubeServer, proxyURL, run.Namespace)
 		if err != nil {
 			return nil, err
 		}
 		data[egressKubeconfigKey] = kc
-		// Nothing may send API server requests around the proxy: it would
-		// reach the server without the token the pod no longer holds (and
-		// the NetworkPolicy blocks it).
+		// NO_PROXY stays as configured: it holds other in-cluster services,
+		// often as a CIDR that also holds the API server. kubectl and every
+		// client-go client use the kubeconfig's proxy-url whatever NO_PROXY
+		// says. A client that ignores the kubeconfig and reads NO_PROXY
+		// would go around the proxy without a token, and the NetworkPolicy
+		// refuses it: worth a log line, not a broken noProxy.
 		apiHost := ""
 		if u, err := url.Parse(pod.kubeServer); err == nil {
 			apiHost = u.Hostname()
 		}
-		noProxy = nil
 		for _, e := range cfg.NoProxy {
 			if noProxyCovers(e, apiHost) {
-				logf.FromContext(ctx).Info("dropping a NO_PROXY entry that covers the API server", "entry", e, "server", pod.kubeServer)
-				continue
+				logf.FromContext(ctx).Info("a NO_PROXY entry covers the API server; clients that use the kubeconfig still go through the proxy", "entry", e, "server", pod.kubeServer)
 			}
-			noProxy = append(noProxy, e)
 		}
 	}
-	pod.noProxy = strings.Join(append([]string{"localhost", "127.0.0.1", "::1", callback.Hostname()}, noProxy...), ",")
+	pod.noProxy = strings.Join(append([]string{"localhost", "127.0.0.1", "::1", callback.Hostname()}, cfg.NoProxy...), ",")
 	if err := r.ensureOwnedSecret(ctx, run, pod.proxySecret, data); err != nil {
 		return nil, err
 	}

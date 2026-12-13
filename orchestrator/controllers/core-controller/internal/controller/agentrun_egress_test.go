@@ -382,8 +382,9 @@ var _ = Describe("AgentRun Controller with egress enforcement", func() {
 				env[e.Name] = e
 			}
 			Expect(env["KUBECONFIG"].Value).To(Equal("/etc/aktis/kube/config"))
-			// The CIDR holding the API server is dropped; the rest stay.
-			Expect(env["NO_PROXY"].Value).To(Equal("localhost,127.0.0.1,::1,callback.test,.svc,internal.example"))
+			// Kept as configured, the CIDR holding the API server included:
+			// the kubeconfig's proxy-url wins over NO_PROXY for kubectl.
+			Expect(env["NO_PROXY"].Value).To(Equal("localhost,127.0.0.1,::1,callback.test,10.43.0.0/16,.svc,internal.example"))
 			Expect(c.VolumeMounts).To(ContainElement(corev1.VolumeMount{Name: "aktis-egress-kubeconfig", MountPath: "/etc/aktis/kube", ReadOnly: true}))
 		}
 	})
