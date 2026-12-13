@@ -162,3 +162,62 @@ func TestEventHandlerDropsARetryANewerEventSuperseded(t *testing.T) {
 		t.Fatalf("calls=%d upserted=%v, want the superseded retry dropped", calls, upserted)
 	}
 }
+
+// A retry whose upsert is slow must not land after a newer delete: the
+// catalog would keep an object that no longer exists, and a resync never
+// re-delivers a deleted one.
+func TestEventHandlerSlowRetryDoesNotResurrectADeletedObject(t *testing.T) {
+	fastRetries(t)
+	store := cache.NewStore(cache.MetaNamespaceKeyFunc)
+	var mu sync.Mutex
+	catalog := map[string]bool{}
+	calls := 0
+	inRetry := make(chan struct{})
+	release := make(chan struct{})
+	deleted := make(chan struct{})
+	upsert := func(_ context.Context, o *unstructured.Unstructured) error {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		switch n {
+		case 1:
+			return errUnavailable
+		case 2: // the retry: read v1, now stalls in the vector store
+			close(inRetry)
+			<-release
+		}
+		mu.Lock()
+		catalog[o.GetName()] = true
+		mu.Unlock()
+		return nil
+	}
+	del := func(_ context.Context, name string) error {
+		mu.Lock()
+		delete(catalog, name)
+		mu.Unlock()
+		close(deleted)
+		return nil
+	}
+	h := eventHandler(t.Context(), AgentGVR, store, upsert, del)
+
+	_ = store.Add(obj("a", "1"))
+	h.OnAdd(obj("a", "1"), false) // fails; retry scheduled
+	<-inRetry
+	_ = store.Delete(obj("a", "1"))
+	go h.OnDelete(obj("a", "1"))
+	time.Sleep(20 * time.Millisecond) // give an unserialized delete time to run first
+	close(release)
+
+	select {
+	case <-deleted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the delete was never applied")
+	}
+	time.Sleep(20 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if catalog["a"] {
+		t.Fatal("the slow retry wrote back an object deleted after it read it")
+	}
+}

@@ -320,6 +320,13 @@ func permanent(err error) error {
 // every caller meanwhile. A retry re-reads the object from the informer's
 // store, so it applies the latest state, and a delete is retried only while
 // the object is still gone.
+//
+// Applies of one key are serialized, from the store read through the
+// upsert or delete, and an apply a newer event has superseded does nothing.
+// Otherwise a slow retry (the vector store is what makes retries happen)
+// could read v1, lose the race to the delete that followed, and then write
+// v1 back after it: a resync never re-delivers a deleted object, so it would
+// stay in the catalog.
 func eventHandler(
 	ctx context.Context,
 	gvr schema.GroupVersionResource,
@@ -327,10 +334,15 @@ func eventHandler(
 	upsert func(context.Context, *unstructured.Unstructured) error,
 	del func(context.Context, string) error,
 ) cache.ResourceEventHandler {
-	r := &retrier{ctx: ctx, gen: map[string]uint64{}}
+	r := &retrier{ctx: ctx, gen: map[string]uint64{}, locks: map[string]*keyLock{}}
 
 	var apply func(key string, gen uint64, delay time.Duration)
 	apply = func(key string, gen uint64, delay time.Duration) {
+		unlock := r.lock(key)
+		defer unlock()
+		if !r.current(key, gen) {
+			return // a newer event applies the latest state itself
+		}
 		obj, exists, err := store.GetByKey(key)
 		if err != nil {
 			log.Printf("%s watch: read %s from cache failed: %v", gvr.Resource, key, err)
@@ -378,9 +390,38 @@ func eventHandler(
 // retrier schedules retries of one key, dropping any that a newer event for
 // the key has superseded.
 type retrier struct {
-	ctx context.Context
-	mu  sync.Mutex
-	gen map[string]uint64
+	ctx   context.Context
+	mu    sync.Mutex
+	gen   map[string]uint64
+	locks map[string]*keyLock
+}
+
+// keyLock serializes one key's applies; refs counts its holders and
+// waiters, so the map holds only keys being applied.
+type keyLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes key's apply lock and returns its release.
+func (r *retrier) lock(key string) func() {
+	r.mu.Lock()
+	l := r.locks[key]
+	if l == nil {
+		l = &keyLock{}
+		r.locks[key] = l
+	}
+	l.refs++
+	r.mu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		r.mu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(r.locks, key)
+		}
+		r.mu.Unlock()
+	}
 }
 
 // bump records a new event for key and returns its generation.
