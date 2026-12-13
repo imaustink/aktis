@@ -33,7 +33,7 @@ var EventTriggerGVR = schema.GroupVersionResource{
 	Group: Group, Version: Version, Resource: "eventtriggers",
 }
 
-// --- CR shape (mirrors core-controller api/v1alpha1/eventtrigger_types.go) ---
+// --- CR shape (mirrors core-controller api/v1alpha2/eventtrigger_types.go) ---
 //
 // Restated rather than imported: this module does not depend on the
 // controller's, and the JSON shape is the contract, not the Go types.

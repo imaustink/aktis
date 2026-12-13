@@ -9,68 +9,68 @@ import (
 	"github.com/aktisai/orchestrator/engines/temporal/internal/catalog"
 )
 
-// TestAgentWorkflowNameFor pins agentWorkflowNameFor's routing contract: a
-// regression here (e.g. an accidental case reorder, or a chart authoring gap
-// clearing an annotation) previously misrouted a pod-based coding agent into
-// the declarative planner loop, which then tried to call a native CLI command
-// ("gh") as a declarative Tool and got refused with "tool not available to
-// this agent" -- see the claude-code-swe-agent/opencode-swe-agent incident
-// this test was added for.
+// TestAgentWorkflowNameFor pins dispatch by runtime type (docs/adr/0065 §1):
+// builtin runs in-engine, every pod runtime is bridged. A pod agent misrouted
+// into the builtin loop once tried to call its CLI's own commands ("gh") as
+// catalog tools and was refused -- the incident the first version of this test
+// was added for, when the choice was an annotation.
 func TestAgentWorkflowNameFor(t *testing.T) {
-	t.Run("bridged annotation routes to BridgedAgentWorkflow", func(t *testing.T) {
-		name := agentWorkflowNameFor(catalog.AgentDescriptor{ID: "claude-code-swe-agent", Bridged: true})
-		require.Equal(t, BridgedAgentWorkflowName, name)
+	for runtime, want := range map[string]string{
+		catalog.RuntimeBuiltin:    AgentWorkflowName,
+		catalog.RuntimeClaudeCode: BridgedAgentWorkflowName,
+		catalog.RuntimeOpencode:   BridgedAgentWorkflowName,
+		catalog.RuntimeBYO:        BridgedAgentWorkflowName,
+	} {
+		t.Run(runtime, func(t *testing.T) {
+			require.Equal(t, want, agentWorkflowNameFor(catalog.AgentDescriptor{ID: "x", Runtime: runtime}))
+		})
+	}
+
+	// A descriptor recorded in history before v1alpha2 has no runtime: replay
+	// must start the child type that turn started, from the retired fields.
+	t.Run("pre-v1alpha2 history replays as recorded", func(t *testing.T) {
+		require.Equal(t, BridgedAgentWorkflowName, agentWorkflowNameFor(catalog.AgentDescriptor{ID: "x", LegacyBridged: true}))
+		require.Equal(t, legacyPodAgentWorkflowName, agentWorkflowNameFor(catalog.AgentDescriptor{ID: "x", LegacyStepToolRef: "t", LegacyBridged: true}))
+		require.Equal(t, AgentWorkflowName, agentWorkflowNameFor(catalog.AgentDescriptor{ID: "x"}))
 	})
 
-	t.Run("step-tool annotation routes to PodAgentWorkflow and wins over bridged", func(t *testing.T) {
-		name := agentWorkflowNameFor(catalog.AgentDescriptor{ID: "x", StepToolRef: "some-tool", Bridged: true})
-		require.Equal(t, PodAgentWorkflowName, name)
-	})
-
-	t.Run("neither annotation falls back to the declarative AgentWorkflow", func(t *testing.T) {
-		name := agentWorkflowNameFor(catalog.AgentDescriptor{ID: "x"})
-		require.Equal(t, AgentWorkflowName, name)
+	// The runtime wins over a stale legacy field.
+	t.Run("runtime wins", func(t *testing.T) {
+		require.Equal(t, AgentWorkflowName, agentWorkflowNameFor(catalog.AgentDescriptor{ID: "x", Runtime: catalog.RuntimeBuiltin, LegacyBridged: true}))
 	})
 }
 
-// TestPodAgentsRouteBridged decodes Agent CRs shaped exactly like what
-// orchestrator/charts/community-components/templates/agent-claude-code-swe.yaml and
-// agent-opencode-swe.yaml render (name + the durable-agents.dev/bridged
-// annotation, ADR 0028) and asserts they resolve to BridgedAgentWorkflow, not
-// the declarative loop.
-//
-// This does not render the real Helm templates (that would need a `helm`
-// binary, unavailable in this module's CI job) -- e2e/specs coverage owns
-// asserting the LIVE deployed CR objects actually carry the annotation. This
-// test instead pins the contract those two chart entries must keep meeting:
-// a pod-based coding agent (image-driven, no toolRefs, an agentPrompt telling
-// the model to invoke its CLI's own bash/gh/git directly) MUST declare
-// `durable-agents.dev/bridged: "true"`, or its planner gets no `tools` and any
-// CLI invocation the model narrates gets misread as a declarative tool call.
+// TestPodAgentsRouteBridged decodes an Agent and its serving AgentRevision as
+// core-controller writes them for the community SWE agents (runtime
+// claudeCode / opencode) and checks they reach BridgedAgentWorkflow.
 func TestPodAgentsRouteBridged(t *testing.T) {
-	for _, agentID := range []string{"claude-code-swe-agent", "opencode-swe-agent"} {
+	for agentID, runtime := range map[string]string{
+		"claude-code-swe-agent": catalog.RuntimeClaudeCode,
+		"opencode-swe-agent":    catalog.RuntimeOpencode,
+	} {
 		t.Run(agentID, func(t *testing.T) {
-			obj := &unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": "core.aktis.ai/v1alpha1",
-				"kind":       "Agent",
-				"metadata": map[string]any{
-					"name": agentID,
-					"annotations": map[string]any{
-						"durable-agents.dev/bridged": "true",
-					},
-				},
-				"spec": map[string]any{
-					"description":  "Performs software-engineering work on GitHub end-to-end.",
-					"allowedRoles": []any{"writer"},
-					// No toolRefs: a bridged pod agent's tools are its CLI's own
-					// native built-ins, never declarative Tool CRs.
-				},
+			agent := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "core.aktis.ai/v1alpha2", "kind": "Agent",
+				"metadata": map[string]any{"name": agentID, "uid": "u1"},
+				"status":   map[string]any{"servingRevision": agentID + "-0123456789"},
 			}}
-
-			descriptor, err := catalog.DecodeAgent(obj)
+			rev := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "core.aktis.ai/v1alpha2", "kind": "AgentRevision",
+				"metadata": map[string]any{"name": agentID + "-0123456789"},
+				"spec": map[string]any{
+					"agent":   map[string]any{"name": agentID, "uid": "u1", "generation": int64(1)},
+					"runtime": map[string]any{"name": runtime, "type": runtime},
+					"catalog": map[string]any{"description": "Performs software-engineering work on GitHub end-to-end."},
+					"access":  map[string]any{"allowedRoles": []any{"writer"}},
+				},
+				"status": map[string]any{"conditions": []any{map[string]any{
+					"type": "Ready", "status": "True", "reason": "Ready", "lastTransitionTime": "2026-12-10T00:00:00Z",
+				}}},
+			}}
+			descriptor, err := catalog.DecodeAgentRevision(agent, rev)
 			require.NoError(t, err)
-			require.True(t, descriptor.Bridged, "expected %s to decode with Bridged=true", agentID)
-			require.Empty(t, descriptor.ToolRefs)
+			require.Equal(t, runtime, descriptor.Runtime)
+			require.Equal(t, agentID+"-0123456789", descriptor.Revision)
 			require.Equal(t, BridgedAgentWorkflowName, agentWorkflowNameFor(descriptor))
 		})
 	}

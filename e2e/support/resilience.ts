@@ -33,11 +33,13 @@ export interface StubPacing {
 }
 
 /**
- * Rewrites the stub Agent CR's `env` so the NEXT run paces itself.
+ * Rewrites the stub's AgentRuntime `workload.env` so the NEXT run paces
+ * itself.
  *
- * Patches the CR rather than the Job: the orchestrator reads the Agent CR when
- * it builds each AgentRun, so this takes effect on the next launch with no
- * redeploy. A JSON merge patch replaces the whole `env` array, which is what we
+ * Patches the CR rather than the Job: the change recompiles the stub-agent's
+ * AgentRevision (docs/adr/0065 §2), and the next AgentRun's Job is built from
+ * that revision, so this takes effect on the next launch with no redeploy.
+ * The AgentRuntime has the same name as the Agent (community-components). A JSON merge patch replaces the whole `env` array, which is what we
  * want — leftover pacing from a previous test is exactly the cross-test
  * contamination that would make these specs lie.
  */
@@ -54,12 +56,12 @@ export async function paceStubAgent(pacing: StubPacing): Promise<void> {
   ];
   await kubectl([
     "patch",
-    "agent",
+    "agentruntime",
     "stub-agent",
     "--type",
     "merge",
     "-p",
-    JSON.stringify({ spec: { env } }),
+    JSON.stringify({ spec: { workload: { env } } }),
   ]);
 }
 
@@ -67,7 +69,7 @@ export async function paceStubAgent(pacing: StubPacing): Promise<void> {
  * A pacing directive to put in a turn's text (an issue body, a chat request):
  * the stub paces THAT run, and only that run (catalog/agents/stub-agent
  * src/pacing.ts). Prefer it to {@link paceStubAgent}, which patches the shared
- * stub-agent CR and so paces every stub run any concurrent spec file launches
+ * stub-agent AgentRuntime and so paces every stub run any concurrent spec file launches
  * meanwhile -- only the exclusive phase (vitest.config.ts) may do that.
  *
  * `replyAckRetryMs` is a runtime knob, not the stub's, so it has no directive

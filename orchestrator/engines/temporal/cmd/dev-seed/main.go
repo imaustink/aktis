@@ -82,22 +82,30 @@ func main() {
 
 	agents := []catalog.AgentDescriptor{
 		{
-			ID:                 "swe-helper",
-			Description:        "Makes code changes: fixes bugs, adds features, opens pull requests.",
-			OrchestratorPrompt: "Delegate when the user wants code written or changed.",
-			SkillRefs:          nil,
-			AllowedRoles:       []string{"cook", "admin"}, // dev roles
-			MaxIterations:      6,
-			StepToolRef:        "swe-step", // checkpoint-resume pod agent
-		},
-		{
 			ID:                 "meal-planner",
 			Description:        "Plans meals across multiple days, gathering recipes and asking the user about preferences.",
 			OrchestratorPrompt: "Delegate when the user wants multi-day meal planning rather than a single recipe.",
-			AgentPrompt:        "You are a meal planner. Gather what you need (days, preferences), collect recipes, and produce a day-by-day plan.",
-			SkillRefs:          []string{"recipe-collection"},
-			AllowedRoles:       []string{"cook", "admin"},
-			MaxIterations:      6,
+			Revision:           "meal-planner-dev",
+			Runtime:            catalog.RuntimeBuiltin,
+			SystemPrompt:       "You are a meal planner. Gather what you need (days, preferences), collect recipes, and produce a day-by-day plan.",
+			// The builtin loop reads its model from here; dev-seed points it at
+			// the same OpenAI-compatible endpoint, keyless (an unauthenticated
+			// local endpoint), as a ModelConfig would.
+			Model: &catalog.ModelRef{
+				Provider: "openai-compatible",
+				Model:    getenv("OPENAI_MODEL", "gpt-4o-2024-08-06"),
+				Endpoint: getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+			},
+			Tools: []catalog.AgentTool{{
+				Name: "recipe-scraper", Kind: catalog.ToolKindTool, Target: "recipe-scraper", Execution: "job",
+				Description:  "Extracts a recipe from any URL and returns clean recipe Markdown.",
+				Input:        "a URL pointing at a recipe",
+				Approval:     "never",
+				AllowedRoles: []string{"cook", "admin"},
+				GrantedBy:    "template",
+			}},
+			AllowedRoles:  []string{"cook", "admin"},
+			MaxIterations: 6,
 		},
 	}
 	for _, agent := range agents {

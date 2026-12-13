@@ -1,28 +1,18 @@
 // Package discovery is the controller half of the broker (ADR 0045 §3, §4,
-// §6).
+// ADR 0065).
 //
 // For each MCPServer — on load, on change, and on a periodic resync — it opens
 // an MCP client under the server's DISCOVERY credential, lists the server's
-// tools, and does two things with the result:
-//
-//  1. Writes the full inventory to `status.discoveredTools`, each tool marked
-//     `exposed` per the operator's map. This grants nothing; it only surfaces
-//     what the server offers so an operator can decide what to expose.
-//  2. Materializes an MCPTool for every exposure entry (expose != false) whose
-//     remote tool is actually in the live list, and DELETES any owned MCPTool
-//     whose remote tool left the list or whose exposure was withdrawn.
-//
-// The division of authority is the point (§6): the LIVE SERVER decides what
-// exists, the OPERATOR decides what is permitted. So a tool materializes only
-// when both agree — the server still advertises it AND an exposure entry names
-// it — and a reappearing tool re-enters discoveredTools but is re-materialized
-// only if the exposure map still covers it.
+// tools, and writes the inventory to `status.discoveredTools` with Ready and
+// Degraded conditions. That is all it writes: the inventory is a REPORT, not a
+// grant. What may be called is the operator's `spec.tools[]` policy, which the
+// agent controller reads (with this inventory) when it compiles a revision,
+// and which the broker re-checks on every call (package server).
 //
 // One bad server must never stop the others: every per-server failure is
-// caught, recorded as Ready=False, and left behind. Crucially, a server the
-// broker could not reach does NOT have its tools deleted — unreachable is "we
-// do not know", not "nothing exists", and deleting on a blip would flap the
-// whole catalog.
+// caught, recorded as Ready=False / Degraded=True, and left behind. A server
+// the broker could not reach keeps its last known inventory: unreachable is
+// "we do not know", not "nothing exists".
 package discovery
 
 import (
@@ -30,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/aktisai/orchestrator/apps/mcp-broker/internal/mcpclient"
@@ -40,13 +32,12 @@ import (
 // Options configures a Discovery.
 type Options struct {
 	Client       mcpclient.Client
-	ToolWriter   *ToolWriter
 	StatusWriter *StatusWriter
 	OnError      func(server string, err error)
 }
 
 // Discovery runs discovery passes. Passes for one server are serialized (a
-// watch event and the periodic resync can otherwise race on the same CRs);
+// watch event and the periodic resync can otherwise race on the same status);
 // passes for different servers are independent.
 type Discovery struct {
 	opts  Options
@@ -80,108 +71,57 @@ func (d *Discovery) RunServer(ctx context.Context, binding registry.Binding) {
 
 	tools, err := d.opts.Client.ListTools(ctx, server.Spec.URL, binding.ServiceToken)
 	if err != nil {
-		// Unreachable or protocol error: record Ready=False and STOP. The
-		// existing MCPTools are deliberately left in place — the live server is
-		// truth for existence, and right now we cannot see the live server.
 		message := "discovery failed: " + err.Error()
 		var transport *mcpclient.TransportError
 		if errors.As(err, &transport) {
 			message = transport.Message
 		}
-		d.opts.StatusWriter.RecordDegraded(ctx, server, message)
+		d.opts.StatusWriter.RecordFailed(ctx, server, message)
 		d.report(name, err)
 		return
 	}
 
-	exposure := resource.ExposureByRemoteName(server)
-
-	// The inventory, in the order the server reported it, each marked exposed
-	// only when an entry names it AND that entry is not withdrawn.
+	policy := resource.PolicyOf(server)
 	discovered := make([]resource.MCPDiscoveredTool, 0, len(tools))
-	byName := map[string]mcpclient.DiscoveredTool{}
+	advertised := map[string]bool{}
+	exposed := 0
 	for _, tool := range tools {
-		entry, ok := exposure.Get(tool.Name)
-		schema := serializeSchema(tool.InputSchema)
+		if tool.Name == "" || advertised[tool.Name] {
+			// status.discoveredTools is a map keyed by name: a duplicate would
+			// make the whole status write invalid.
+			continue
+		}
+		advertised[tool.Name] = true
 		item := resource.MCPDiscoveredTool{
 			Name:        tool.Name,
 			Description: tool.Description,
-			Exposed:     ok && resource.IsExposed(entry),
-		}
-		if schema != nil {
-			item.InputSchema = *schema
+			InputSchema: serializeSchema(tool.InputSchema),
 		}
 		discovered = append(discovered, item)
-		byName[tool.Name] = tool
+		if _, ok := policy.Lookup(tool.Name); ok {
+			exposed++
+		}
 	}
 
-	// What should exist: an exposure entry that is exposed AND whose remote
-	// tool the server actually advertised right now. An entry naming a tool the
-	// server does not list materializes nothing (and is not in discoveredTools).
-	var desired []DesiredTool
-	for _, remoteToolName := range exposure.Keys() {
-		entry, _ := exposure.Get(remoteToolName)
-		if !resource.IsExposed(entry) {
-			continue
+	// A listed (enabled) tool the server does not advertise can't be bound or
+	// called; the server still works, so it is Degraded, not un-Ready.
+	var missing []string
+	for _, listed := range policy.ListedEnabled() {
+		if !advertised[listed] {
+			missing = append(missing, listed)
 		}
-		live, ok := byName[remoteToolName]
-		if !ok {
-			continue
-		}
-		desired = append(desired, DesiredTool{
-			CatalogID: resource.CatalogIDFor(name, entry),
-			Spec:      desiredSpec(server, entry, live),
-		})
 	}
-
-	// Materialize/delete first so the catalog is current, then publish status.
-	if err := d.opts.ToolWriter.Reconcile(ctx, server, desired); err != nil {
-		d.report(name, err)
-		return
-	}
-	d.opts.StatusWriter.RecordReady(ctx, server, discovered, len(desired))
+	summary := fmt.Sprintf("Listed %d tools from the server; %d exposed", len(discovered), exposed)
+	d.opts.StatusWriter.RecordDiscovered(ctx, server, discovered, summary, missing)
 }
 
-// desiredSpec builds one derived MCPTool's spec. description/inputSchema come
-// from the LIVE tool (what it is); allowedRoles/hidden/tier/approval from the
-// EXPOSURE entry (what the operator permits); identityProviders and
-// defaultIdentity from the SERVER (how to run as the user).
-func desiredSpec(server *resource.MCPServer, entry resource.MCPToolExposure, live mcpclient.DiscoveredTool) resource.MCPToolSpec {
-	description := live.Description
-	if description == "" {
-		description = live.Name
-	}
-	allowedRoles := entry.AllowedRoles
-	if allowedRoles == nil {
-		allowedRoles = []string{}
-	}
-	spec := resource.MCPToolSpec{
-		ServerRef:       server.Metadata.Name,
-		RemoteToolName:  live.Name,
-		Description:     description,
-		InputSchema:     serializeSchema(live.InputSchema),
-		AllowedRoles:    allowedRoles,
-		Hidden:          entry.Hidden,
-		Tier:            entry.Tier,
-		Approval:        entry.Approval,
-		DefaultIdentity: server.Spec.DefaultIdentity,
-	}
-	if len(server.Spec.IdentityProviders) > 0 {
-		spec.IdentityProviders = server.Spec.IdentityProviders
-	}
-	if len(entry.AllowedPrincipals) > 0 {
-		spec.AllowedPrincipals = entry.AllowedPrincipals
-	}
-	return spec
-}
-
-// serializeSchema serializes a tool's input schema to the JSON string the CRD
-// stores.
+// serializeSchema returns a tool's input schema as the raw JSON object the CRD
+// stores (verbatim, so an operator sees what the server advertised).
 //
-// nil stays nil (the field is optional); anything else is marshaled verbatim
-// so an operator sees what the server advertised. A value that cannot be
-// serialized is dropped rather than failing — a broken schema must not fail the
-// whole server's discovery.
-func serializeSchema(schema any) *string {
+// nil stays nil (the field is optional), and so does anything that is not a
+// JSON object or cannot be serialized: a broken schema must not fail the whole
+// server's discovery, and a non-object would fail the status write.
+func serializeSchema(schema any) json.RawMessage {
 	if schema == nil {
 		return nil
 	}
@@ -191,11 +131,11 @@ func serializeSchema(schema any) *string {
 	if err := enc.Encode(schema); err != nil {
 		return nil
 	}
-	out := string(bytes.TrimRight(buf.Bytes(), "\n"))
-	if out == "null" {
+	out := bytes.TrimRight(buf.Bytes(), "\n")
+	if !strings.HasPrefix(string(out), "{") {
 		return nil
 	}
-	return &out
+	return json.RawMessage(out)
 }
 
 func (d *Discovery) lockFor(name string) *sync.Mutex {

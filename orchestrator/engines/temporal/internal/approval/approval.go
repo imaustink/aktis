@@ -12,7 +12,7 @@ import (
 	"unicode"
 )
 
-// Policy values, matching the CRD enum (core-controller api/v1alpha1).
+// Policy values, matching the CRD enum (core-controller api/v1alpha2).
 const (
 	// PolicyNever runs the tool silently. The empty string resolves to this, so
 	// existing CRs are unaffected.

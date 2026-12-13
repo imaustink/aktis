@@ -27,7 +27,8 @@ func mcpServer(name string, generation int64, secretName string) *unstructured.U
 	spec := map[string]any{
 		"transport": "streamable-http",
 		"url":       "https://" + name + ".example/",
-		"exposure":  []any{map[string]any{"remoteToolName": "t", "allowedRoles": []any{"eng"}}},
+		"access":    map[string]any{"allowedRoles": []any{"eng"}},
+		"tools":     []any{map[string]any{"name": "t"}},
 	}
 	if secretName != "" {
 		spec["secretEnv"] = []any{
@@ -36,7 +37,7 @@ func mcpServer(name string, generation int64, secretName string) *unstructured.U
 		}
 	}
 	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "core.aktis.ai/v1alpha1",
+		"apiVersion": "core.aktis.ai/v1alpha2",
 		"kind":       "MCPServer",
 		"metadata":   map[string]any{"name": name, "namespace": ns, "generation": generation, "uid": name + "-uid"},
 		"spec":       spec,

@@ -123,8 +123,8 @@ only ever sees a short list of *relevant* tools, not the full catalog:
 - **Discovery is a catalog of `Tool` custom resources** (ADR 0010 —
   supersedes the static build-time manifests of ADR 0009, which themselves
   superseded the dynamic Deployment discovery of ADR 0004): each tool ships a
-  `Tool` CR (id/name/description/input/output/allowedRoles/tier plus
-  image/serviceAccount/env/resources). `CrdToolRegistry` lists every `Tool`
+  `Tool` CR (name, catalog fields, `access` and, for `kind: job`, a `job`
+  workload). `CrdToolRegistry` lists every `Tool`
   CR at startup and upserts it into the RAG index, then keeps watching for
   changes (ADR 0020) so later CR creates/edits/deletes take effect live; the
   Go core-controller reconciles each invocation's `ToolRun` CR into a
@@ -183,30 +183,31 @@ Which tools even show up as retrieval candidates depends on **who is asking**:
   `gh` authenticated as the caller's own GitHub identity rather than a shared
   bot credential.
 
-### 4b. LocalTool executor sidecars (ADR 0014)
+### 4b. Local tool executor sidecars (ADR 0014)
 
 An alternative, lower-latency execution path for lightweight tools that trades
-some isolation for speed. A `LocalTool` CR carries a `localExec` spec (runtime +
-pinned package coordinate) instead of a Job template, and is executed **in-pod**
-rather than as a Job:
+some isolation for speed. A `Tool` with `kind: local` carries a `local` spec
+(runtime + pinned package coordinate) instead of a `job` workload, and is
+executed **in-pod** rather than as a Job (it was the `LocalTool` kind before
+`v1alpha2`, [ADR 0065](adr/0065-agent-runtime-cr-hierarchy.md)):
 
 - One **executor sidecar per language** (node/python/go/shell) runs alongside the
   orchestrator, reached over a **unix socket** on a shared `emptyDir`
   (`POST /run`, off the network). The orchestrator carries no language toolchains.
 - The sidecar fetches+caches the pinned package (integrity-checked, registry
   allowlisted), then runs it under a **per-invocation bubblewrap sandbox**:
-  unshared network unless `spec.network` is set, read-only fs + tmpfs `/tmp`,
+  unshared network unless `spec.local.network` is set, read-only fs + tmpfs `/tmp`,
   cleared env with only the tool's declared env re-injected.
 - `secretEnv` is resolved by the orchestrator (which holds the k8s identity) and
   passed to the sidecar over the socket — the sidecars have
   `automountServiceAccountToken: false` and no cluster credentials.
-- The tool speaks the same stdio ABI as any LocalTool (input on stdin, one JSON
+- The tool speaks the same stdio ABI as any local Tool (input on stdin, one JSON
   envelope on stdout); the executor maps that envelope onto the same
   [`@aktis/messaging`](../framework/messaging/) `Event` the Job path
   produces, so the graph's `runTool` node treats both identically.
 
 See [ADR 0014](adr/0014-local-tool-sidecar-execution.md) and the
-[security.md](security.md) LocalTool section for the isolation trade-offs
+[security.md](security.md) local Tool section for the isolation trade-offs
 (shared pod network namespace, node user-namespace prerequisite, registry code
 execution).
 
@@ -253,7 +254,7 @@ Since ADR 0035 the facade also accepts the caller's **own tools**. A consumer
 may send `tools` / `tool_choice` on `/v1/chat/completions` (or `/invoke`) and
 get standard `tool_calls` + `finish_reason: "tool_calls"` back to execute in
 its own client — a third level of tool calling alongside the orchestrator's
-Skill-scoped loop and a sub-agent's `toolRefs` loop, and the only one the
+Skill-scoped loop and a sub-agent's own loop over its revision's tools, and the only one the
 orchestrator does not execute. Three things keep it from degrading the other
 two:
 

@@ -91,6 +91,16 @@ type SkillTools struct {
 
 type RetrievalActivities struct {
 	Collections vectorstore.Collections
+	// CatalogNamespace is the namespace the engine runs ToolRuns and reads
+	// Tools in. A revision tool whose target lives elsewhere is dropped by
+	// ResolveAgentTools: dispatch is by name in this namespace, so it would
+	// run a different object than the one its approval and access were
+	// computed for.
+	CatalogNamespace string
+	// MCPNamespace is the namespace the mcp-broker resolves MCPServers in
+	// (by name). A revision MCPServer entry whose target lives elsewhere is
+	// dropped for the same reason. Empty means CatalogNamespace.
+	MCPNamespace string
 }
 
 // RetrieveSkills returns the top-k role-visible skills for the request.
@@ -146,6 +156,12 @@ func (a *RetrievalActivities) ResolveSkillTools(ctx context.Context, in ResolveS
 		}
 		if result.Tools, err = decodeHits[catalog.ToolDescriptor](toolHits); err != nil {
 			return nil, err
+		}
+		// A binding's approval only tightens the tool's own (docs/adr/0065).
+		for i := range result.Tools {
+			if bound := result.Skill.ToolApprovals[result.Tools[i].ID]; bound != "" {
+				result.Tools[i].Approval = catalog.StricterApproval(result.Tools[i].Approval, bound)
+			}
 		}
 	}
 	if len(result.Skill.AgentIDs) > 0 {
@@ -233,46 +249,97 @@ func (a *RetrievalActivities) ResolveTool(ctx context.Context, in ResolveToolInp
 	return &tools[0], nil
 }
 
-// ResolveAgentToolsInput names the Tool CRs an Agent declared for its own loop.
+// ResolveAgentToolsInput is an agent's tool manifest, from its revision
+// (catalog.AgentDescriptor.Tools), and the caller the run acts for.
 type ResolveAgentToolsInput struct {
-	AgentID  string   `json:"agentId"`
-	ToolRefs []string `json:"toolRefs"`
+	AgentID string              `json:"agentId"`
+	Tools   []catalog.AgentTool `json:"tools"`
+	Caller  Caller              `json:"caller"`
 }
 
-// ResolveAgentTools resolves an Agent's own declared toolRefs (upstream ADR
-// 0028) by id, deliberately WITHOUT a role filter.
+// ResolveAgentTools turns an agent's revision tool manifest into the tools
+// this run may call (docs/adr/0065 §3.3): every entry the caller's access
+// admits (AgentTool.Access, the target's effective access), as a dispatchable
+// descriptor. The revision decides what the agent may call; the caller's
+// access decides whether this caller may have it called for them. The
+// workflow refuses any call outside the result.
 //
-// This asks which tools the OPERATOR declared this agent may call — not which
-// tools the walk-in caller may reach. Those are different questions, and the
-// launching caller's roles are not the answer to this one: an agent's callable
-// set is deployed configuration, and the same check the upstream reconciler
-// performs against these refs is likewise not caller-scoped.
+// A local Tool's package is not in the revision, so it is read from the
+// catalog by the Tool's name. A local Tool the catalog no longer has is
+// dropped: there is nothing to run.
 //
-// v1 scope cut, matching upstream: an agent-backed Tool named here is dropped
-// rather than recursively launching another agent. Chaining sub-agent → tool →
-// agent-backed tool → another sub-agent raises depth, cost and cycle questions
-// that the declared-tools feature does not need to answer.
+// Also dropped, because the engine has no way to run them as compiled:
+//   - an agent-backed Tool (execution: agent). A ToolRun of it fails
+//     ToolNotJob and the call would wait out the tool timeout.
+//   - a Tool outside CatalogNamespace or an MCPServer outside MCPNamespace.
 func (a *RetrievalActivities) ResolveAgentTools(ctx context.Context, in ResolveAgentToolsInput) ([]catalog.ToolDescriptor, error) {
-	if len(in.ToolRefs) == 0 {
+	if len(in.Tools) == 0 {
 		return nil, nil
 	}
-	hits, err := a.Collections.Tools.GetByIDsUnfiltered(ctx, in.ToolRefs)
-	if err != nil {
-		return nil, err
+	viewer := in.Caller.Viewer()
+	offered := make([]catalog.AgentTool, 0, len(in.Tools))
+	for _, t := range in.Tools {
+		if !a.dispatchable(t) || !viewer.Admits(t.Audience()) {
+			continue
+		}
+		offered = append(offered, t)
 	}
-	tools, err := decodeHits[catalog.ToolDescriptor](hits)
-	if err != nil {
-		return nil, err
+	var localRefs []string
+	for _, t := range offered {
+		if t.Execution == "local" {
+			localRefs = append(localRefs, t.Target)
+		}
+	}
+	locals := map[string]catalog.ToolDescriptor{}
+	if len(localRefs) > 0 {
+		hits, err := a.Collections.Tools.GetByIDsUnfiltered(ctx, localRefs)
+		if err != nil {
+			return nil, err
+		}
+		found, err := decodeHits[catalog.ToolDescriptor](hits)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range found {
+			locals[t.ID] = t
+		}
 	}
 
-	out := make([]catalog.ToolDescriptor, 0, len(tools))
-	for _, tool := range tools {
-		if tool.AgentRef != "" {
-			continue // agent-backed: see the scope cut above
+	out := make([]catalog.ToolDescriptor, 0, len(offered))
+	for _, t := range offered {
+		d := t.Descriptor()
+		if t.Execution == "local" {
+			local, ok := locals[t.Target]
+			if !ok || local.LocalExec == nil {
+				continue
+			}
+			d.LocalExec = local.LocalExec
 		}
-		out = append(out, tool)
+		out = append(out, d)
 	}
 	return out, nil
+}
+
+// dispatchable reports whether the engine can run revision tool t as the
+// revision compiled it.
+func (a *RetrievalActivities) dispatchable(t catalog.AgentTool) bool {
+	if t.Execution == catalog.ToolExecutionAgent {
+		return false
+	}
+	if t.TargetNamespace == "" {
+		return true
+	}
+	if t.Kind == catalog.ToolKindMCPServer {
+		return t.TargetNamespace == a.mcpNamespace()
+	}
+	return t.TargetNamespace == a.CatalogNamespace
+}
+
+func (a *RetrievalActivities) mcpNamespace() string {
+	if a.MCPNamespace != "" {
+		return a.MCPNamespace
+	}
+	return a.CatalogNamespace
 }
 
 func topK(k int) int {

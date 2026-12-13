@@ -64,7 +64,7 @@ type fixture struct {
 
 func registryWith(t *testing.T, corpora, connections []map[string]any) fixture {
 	t.Helper()
-	corpusGVR, connGVR := GVRs("core.aktis.ai", "v1alpha1")
+	corpusGVR, connGVR := GVRs("core.aktis.ai", "v1alpha2")
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{corpusGVR: "CorpusList", connGVR: "ConnectionList"})
 	// Created through the client rather than seeded: the tracker would guess

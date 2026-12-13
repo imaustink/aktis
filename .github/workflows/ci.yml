@@ -247,7 +247,7 @@ jobs:
       # caching. `go test` includes the contract suite (contract_test.go),
       # which reads the Temporal engine's source from this checkout to prove
       # the broker and its only client still agree on the route, the
-      # x-delegated-token header, the {result,isError} reply and the MCPTool
+      # x-delegated-token header, the {result,isError} reply and the MCPServer
       # spec fields (ADR 0045).
       - uses: actions/setup-go@v6
         with:

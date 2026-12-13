@@ -65,12 +65,12 @@ const defaultSyncTimeout = time.Minute
 // bearer for tools/list — so a Secret read never lands on the request path. A
 // server with no `secretEnv` binds with no token, which is legitimate: a server
 // that needs no credential to list its tools, or one that only ever runs as the
-// user via `identityProviders`.
+// user via `identity.identityProviders`.
 //
 // A server that cannot resolve its secret is still BOUND (with no token) rather
 // than omitted: discovery will then record it Degraded when tools/list fails,
 // which is more legible than the server silently not existing — and invocation
-// under `identityProviders` does not need the discovery credential at all.
+// under `identity.identityProviders` does not need the discovery credential at all.
 //
 // The watch is a client-go informer: it relists and rewatches on its own across
 // apiserver watch timeouts, which is what makes the MCPServer catalog

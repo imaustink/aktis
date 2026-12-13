@@ -36,7 +36,7 @@ rbac:
 events:
   # Group/version of the EventSource CRD the gateway watches.
   crdGroup: core.aktis.ai
-  crdVersion: v1alpha1
+  crdVersion: v1alpha2
   # Cron ticks need no configuration here: each tick authenticates as its
   # source's own ServiceAccount, verified against the cluster's issuer keys
   # (see rbac.yaml: no ClusterRole needed).

@@ -39,7 +39,7 @@ func TestLaunchCarriesReadOnlyAndParams(t *testing.T) {
 				map[schema.GroupVersionResource]string{agentrun.GVR: "AgentRunList"})
 			launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
 			require.NoError(t, launcher.Launch(context.Background(), agentrun.LaunchSpec{
-				Name: "agentrun-swe-1", AgentRef: "swe", Goal: "Review acme/widgets#42",
+				Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-1", Goal: "Review acme/widgets#42",
 				CallbackURL: "http://gw/callback/w/agentrun-swe-1",
 				ReadOnly:    tc.readOnly, Params: tc.params,
 			}))
@@ -65,7 +65,7 @@ func TestLaunchCarriesOutcome(t *testing.T) {
 			map[schema.GroupVersionResource]string{agentrun.GVR: "AgentRunList"})
 		launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
 		require.NoError(t, launcher.Launch(context.Background(), agentrun.LaunchSpec{
-			Name: "agentrun-swe-1", AgentRef: "swe", Goal: "Coordinate acme/widgets#5",
+			Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-1", Goal: "Coordinate acme/widgets#5",
 			CallbackURL: "http://gw/callback/w/agentrun-swe-1",
 			ReadOnly:    true, Outcome: outcome,
 		}))
@@ -86,7 +86,7 @@ func TestLaunchCarriesIdentityModeAndLaunchRecord(t *testing.T) {
 			map[schema.GroupVersionResource]string{agentrun.GVR: "AgentRunList"})
 		launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
 		spec := agentrun.LaunchSpec{
-			Name: "agentrun-swe-1", AgentRef: "swe", Goal: "fix the bug",
+			Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-1", Goal: "fix the bug",
 			CallbackURL: "http://gw/callback/w/agentrun-swe-1",
 		}
 		if withLaunch {
@@ -127,7 +127,7 @@ func TestLaunchCarriesTelemetryTargetAndContentCapture(t *testing.T) {
 		client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 			map[schema.GroupVersionResource]string{agentrun.GVR: "AgentRunList"})
 		launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
-		spec := agentrun.LaunchSpec{Name: "agentrun-swe-1", AgentRef: "swe", Goal: "g", CallbackURL: "http://gw/cb"}
+		spec := agentrun.LaunchSpec{Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-1", Goal: "g", CallbackURL: "http://gw/cb"}
 		if on {
 			spec.OTLPEndpoint = "http://t-otel-collector:4318"
 			spec.ContentCapture = "metadata"
@@ -209,7 +209,7 @@ func setUID(client *dynamicfake.FakeDynamicClient, uid types.UID) {
 
 func ownedSpec(names ...string) agentrun.LaunchSpec {
 	return agentrun.LaunchSpec{
-		Name: "agentrun-swe-1", AgentRef: "swe", Goal: "g",
+		Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-1", Goal: "g",
 		CallbackURL: "http://gw/callback/w/agentrun-swe-1", OwnedSecretNames: names,
 	}
 }
@@ -225,7 +225,7 @@ func TestLaunchAdoptsOwnedSecrets(t *testing.T) {
 	require.NoError(t, launcher.Launch(context.Background(),
 		ownedSpec("claude-writeback-grant-a", "claude-writeback-grant-b", "claude-writeback-grant-a")))
 
-	want := metav1.OwnerReference{APIVersion: "core.aktis.ai/v1alpha1", Kind: "AgentRun", Name: "agentrun-swe-1", UID: "run-uid"}
+	want := metav1.OwnerReference{APIVersion: "core.aktis.ai/v1alpha2", Kind: "AgentRun", Name: "agentrun-swe-1", UID: "run-uid"}
 	require.Equal(t, []metav1.OwnerReference{want}, ownersOf(t, client, "claude-writeback-grant-a"))
 	require.ElementsMatch(t, []metav1.OwnerReference{other, want}, ownersOf(t, client, "claude-writeback-grant-b"))
 	owner := ownersOf(t, client, "claude-writeback-grant-a")[0]
@@ -279,4 +279,24 @@ func TestLaunchWithoutUIDAdoptsNothing(t *testing.T) {
 	launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
 	require.NoError(t, launcher.Launch(context.Background(), ownedSpec("grant")))
 	require.Empty(t, ownersOf(t, client, "grant"))
+}
+
+// docs/adr/0065 §2: a run starts on the revision the engine offered
+// (spec.revisionRef), and a launch without one is refused.
+func TestLaunchPinsTheRevision(t *testing.T) {
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{agentrun.GVR: "AgentRunList"})
+	launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+	spec := agentrun.LaunchSpec{Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-7f3a", Goal: "g", CallbackURL: "http://gw/cb"}
+	require.NoError(t, launcher.Launch(context.Background(), spec))
+	obj, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
+	require.NoError(t, err)
+	got, _, _ := unstructured.NestedString(obj.Object, "spec", "revisionRef")
+	require.Equal(t, "swe-7f3a", got)
+	url, _, _ := unstructured.NestedString(obj.Object, "spec", "callback", "url")
+	require.Equal(t, "http://gw/cb", url)
+	require.Equal(t, "core.aktis.ai/v1alpha2", obj.GetAPIVersion())
+
+	spec.Name, spec.RevisionRef = "agentrun-swe-2", ""
+	require.Error(t, launcher.Launch(context.Background(), spec))
 }

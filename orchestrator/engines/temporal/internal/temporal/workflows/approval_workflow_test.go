@@ -119,8 +119,8 @@ func TestApprovalNeverRunsSilently(t *testing.T) {
 func TestSubAgentApprovalTimesOutGracefully(t *testing.T) {
 	le := newLoopEnv(t)
 	agent := mealPlannerAgent()
-	agent.SkillRefs = nil
-	agent.ToolRefs = []string{"kubectl-readonly"}
+	agent.Skills, agent.Tools = nil, nil
+	agent.Tools = []catalog.AgentTool{{Name: "kubectl-readonly", Kind: catalog.ToolKindTool, Target: "kubectl-readonly", Execution: "job"}}
 	agent.ApprovalTimeoutSeconds = 60 // virtual time fires it regardless of magnitude
 
 	gated := kubectlTool()

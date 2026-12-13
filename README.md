@@ -96,8 +96,8 @@ Qdrant and Kubernetes call in it is an activity. The steps match the agent
 core in [docs/orchestrator.md](docs/orchestrator.md#1-agent-core), which also
 has a step-by-step [sequence diagram](docs/orchestrator.md#high-level-flow).
 
-![How a turn is decided: resolve identity, re-check an active skill, gate conversational turns, retrieve skills, agents and tools filtered to the caller's roles, select one, load the skill's tools, then plan: reply, or run a container tool, child agent, LocalTool, knowledge-base, MCP or caller tool, and fold the result back into the plan](docs/diagrams/turn-light.svg#gh-light-mode-only)
-![How a turn is decided: resolve identity, re-check an active skill, gate conversational turns, retrieve skills, agents and tools filtered to the caller's roles, select one, load the skill's tools, then plan: reply, or run a container tool, child agent, LocalTool, knowledge-base, MCP or caller tool, and fold the result back into the plan](docs/diagrams/turn-dark.svg#gh-dark-mode-only)
+![How a turn is decided: resolve identity, re-check an active skill, gate conversational turns, retrieve skills, agents and tools filtered to the caller's roles, select one, load the skill's tools, then plan: reply, or run a container tool, child agent, local tool, knowledge-base, MCP or caller tool, and fold the result back into the plan](docs/diagrams/turn-light.svg#gh-light-mode-only)
+![How a turn is decided: resolve identity, re-check an active skill, gate conversational turns, retrieve skills, agents and tools filtered to the caller's roles, select one, load the skill's tools, then plan: reply, or run a container tool, child agent, local tool, knowledge-base, MCP or caller tool, and fold the result back into the plan](docs/diagrams/turn-dark.svg#gh-dark-mode-only)
 
 Things that are easy to miss:
 
@@ -110,13 +110,13 @@ Things that are easy to miss:
   tools' `allowedRoles`, computed at index time. The Qdrant filter uses it,
   and tool ids are checked again when they are resolved.
 - **Many turns end at `plan-action` and launch no Job.** Not every tool call
-  launches one either: LocalTools, knowledge-base tools and MCP tools run as
-  activities, and a caller tool ends the turn for the client to run.
+  launches one either: local Tools (`kind: local`), knowledge-base tools and
+  MCP tools run as activities, and a caller tool ends the turn for the client
+  to run.
 - **Sub-agents reach a turn two ways.** The combined selector can delegate
-  the whole turn to a retrieved agent directly. Inside a skill, an
-  agent-backed tool or one of the skill's own `agentRefs` (ADR 0021) is a
-  plan candidate like any tool and runs as a child workflow under the same
-  plan/await step.
+  the whole turn to a retrieved agent directly. Inside a skill, one of the
+  skill's own `subAgents` (ADR 0021) is a plan candidate like any tool and
+  runs as a child workflow under the same plan/await step.
 
 > The diagram shows the original five CRDs. The full custom-resource reference —
 > all 14 kinds across tools, agents, knowledge bases, MCP, events and identity —
@@ -144,12 +144,12 @@ Kubernetes. Either half can be adopted without the other.
 ├── catalog/                    # built on the framework; deployed by the orchestrator
 │   ├── agents/                 # stub-agent, claude-code-swe-agent, opencode-swe-agent
 │   ├── tools/                  # on-demand tool containers (recipe-scraper, github, web-search, …)
-│   └── tools-local/            # in-pod LocalTool examples (Go, Node, Python, shell)
+│   └── tools-local/            # in-pod local Tool examples (`Tool` `kind: local`; Go, Node, Python, shell)
 ├── orchestrator/               # runs agents at scale; depends only on the framework
 │   ├── apps/                   # mcp-broker (Go module), fake-mcp-server (e2e fixture)
 │   ├── engines/temporal/       # Go module: the Temporal engine and every orchestrator service (agent-orchestrator, integration-gateway, connection-broker, corpus-sync, …)
 │   ├── controllers/core-controller/  # Go controller — CRDs + reconcilers, launches Jobs
-│   ├── sidecars/localtool-executor/  # in-pod LocalTool executor
+│   ├── sidecars/localtool-executor/  # in-pod executor for local Tools
 │   └── charts/                 # Helm: aktis (system) + community-components (catalog CRs)
 ├── examples/event-triggers/     # bare EventSource/EventTrigger manifests (webhooks, cron), not in any chart
 ├── e2e/                        # end-to-end suites across every layer

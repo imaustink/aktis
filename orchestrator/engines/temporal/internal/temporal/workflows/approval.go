@@ -98,8 +98,20 @@ func resumePendingApproval(
 // DecisionTimeout so the loop records a distinct `approval_timeout` failure and
 // the agent keeps reasoning — graceful degradation, never a hang. An ambiguous
 // answer is re-asked a few times, then fails safe to denied.
-func requestAgentApproval(ctx workflow.Context, up func(AgentUp), prompts workflow.ReceiveChannel, toolID string, timeout time.Duration) approval.Decision {
+//
+// A turn already waiting on prompts arrived before the human was shown this
+// question, so it is not an answer to it (an earlier "ok" or "yes" must not
+// approve a call nobody saw). Each one is handed to pending, in order, before
+// the question goes up; only a turn received after that can decide.
+func requestAgentApproval(ctx workflow.Context, up func(AgentUp), prompts workflow.ReceiveChannel, pending func(AgentPrompt), toolID string, timeout time.Duration) approval.Decision {
 	const maxReasks = 3
+	for {
+		var early AgentPrompt
+		if !prompts.ReceiveAsync(&early) {
+			break
+		}
+		pending(early)
+	}
 	timerCtx, cancelTimer := workflow.WithCancel(ctx)
 	defer cancelTimer()
 	timer := workflow.NewTimer(timerCtx, timeout)

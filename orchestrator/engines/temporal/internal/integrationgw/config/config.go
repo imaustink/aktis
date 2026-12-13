@@ -34,7 +34,7 @@ type Config struct {
 	// /events/:source/tick 404s.
 	CRDNamespace string
 	CRDGroup     string // default core.aktis.ai
-	CRDVersion   string // default v1alpha1
+	CRDVersion   string // default v1alpha2
 
 	// GitHub App credentials (ADR 0018), used to mint an installation token
 	// for posting issue comments. GitHubAppPrivateKey is already PEM-normalized.
@@ -233,7 +233,7 @@ func FromEnv(getenv func(string) string) Config {
 		HTTPPort:                        int(num(getenv("GATEWAY_HTTP_PORT"), 8090)),
 		CRDNamespace:                    getenv("CRD_NAMESPACE"),
 		CRDGroup:                        orDefault("CRD_GROUP", "core.aktis.ai"),
-		CRDVersion:                      orDefault("CRD_VERSION", "v1alpha1"),
+		CRDVersion:                      orDefault("CRD_VERSION", "v1alpha2"),
 		GitHubAppID:                     getenv("GITHUB_APP_ID"),
 		GitHubAppPrivateKey:             githubapp.NormalizePem(getenv("GITHUB_APP_PRIVATE_KEY")),
 		GitHubAppInstallationID:         getenv("GITHUB_APP_INSTALLATION_ID"),

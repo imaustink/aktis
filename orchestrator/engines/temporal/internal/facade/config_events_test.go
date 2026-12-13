@@ -29,7 +29,7 @@ func TestConfigTreatsEmptyEngineVariablesAsUnset(t *testing.T) {
 func TestConfigDefaults(t *testing.T) {
 	c := ConfigFromEnv(env(nil))
 	require.Equal(t, Config{
-		Namespace: "default", CRDGroup: "core.aktis.ai", CRDVersion: "v1alpha1",
+		Namespace: "default", CRDGroup: "core.aktis.ai", CRDVersion: "v1alpha2",
 		QdrantURL: "http://localhost:6333", QdrantGRPCPort: 6334, QdrantVectorSize: 1536,
 		CallerToolsCollection: "caller_tools", CallerToolTopK: 5,
 		CallerToolTTL: 7 * 24 * time.Hour, CallerToolPruneInterval: time.Hour,

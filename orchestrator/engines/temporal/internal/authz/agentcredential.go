@@ -37,7 +37,7 @@ type AgentCredentialSource interface {
 	AgentCredential(ctx context.Context, provider string) (*AgentCredential, error)
 }
 
-var identityProviderGVR = schema.GroupVersionResource{Group: "core.aktis.ai", Version: "v1alpha1", Resource: "identityproviders"}
+var identityProviderGVR = schema.GroupVersionResource{Group: "core.aktis.ai", Version: "v1alpha2", Resource: "identityproviders"}
 
 // K8sAgentCredentials reads an IdentityProvider and the Secret its
 // agentCredential names, on demand. Tool calls in agent identity are rare

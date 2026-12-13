@@ -18,7 +18,7 @@ import (
 
 func corpusCR(name string, spec, status map[string]any) *unstructured.Unstructured {
 	obj := map[string]any{
-		"apiVersion": "core.aktis.ai/v1alpha1",
+		"apiVersion": "core.aktis.ai/v1alpha2",
 		"kind":       "Corpus",
 		"metadata":   map[string]any{"name": name, "namespace": "kb"},
 		"spec":       spec,

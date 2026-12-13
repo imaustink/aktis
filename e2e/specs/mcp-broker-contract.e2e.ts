@@ -9,7 +9,8 @@ import { describe, expect, it } from "vitest";
  * broker. The broker (Go, orchestrator/apps/mcp-broker), its discovery writer,
  * and the Temporal engine's dispatch activity and catalog reader implement one
  * contract — a URL, an `x-delegated-token` header, a `{arguments}` request, a
- * `{result,isError}` reply, and the MCPTool CR's spec fields — and nothing but
+ * `{result,isError}` reply, and the MCPServer CR's `spec.tools[]` policy and
+ * `status.discoveredTools` (docs/adr/0065; MCPTool is gone) — and nothing but
  * agreement makes a tool call reach a server and come back. This is the same
  * guard `broker-contract.e2e.ts` keeps over the connection-broker, for the same
  * reason: every past break in this repo was a cross-component rename that a
@@ -23,9 +24,10 @@ import { describe, expect, it } from "vitest";
  *   1. The broker serves the route the Go engine calls (route, auth, which
  *      credential is spent, errors), driven with requests shaped exactly like
  *      mcptool.go's callThroughBroker.
- *   2. Discovery's WRITE of a derived MCPTool carries only fields the Go
- *      catalog reader (decode.go's mcpToolSpec) decodes.
- *   3. The existence rule (§6) through the real writer.
+ *   2. Discovery's WRITE to MCPServer status (discoveredTools, conditions)
+ *      carries only fields the v1alpha2 MCPServerStatus declares.
+ *   3. The per-tool policy (default-deny `spec.tools[]`, `disabled`,
+ *      `exposeUnlistedTools`) gates what the broker will proxy.
  *   4. The Go engine's source addresses that same route and reply.
  *
  * Below that, the two halves are also read as source from here, so a rename on
@@ -48,15 +50,13 @@ describe("the broker's contract suite passes against this checkout", () => {
     if (run.error) throw new Error(`could not run go (is it on PATH?): ${run.error.message}`);
     const output = `${run.stdout}\n${run.stderr}`;
     expect(run.status, output).toBe(0);
-    // A suite that matched nothing would also exit 0; prove each boundary ran.
-    for (const test of [
-      "TestContractBrokerServesTheEngineRoute",
-      "TestContractDiscoveryWriteMatchesEngineRead",
-      "TestContractExistenceRule",
-      "TestContractEngineAddressesTheSameRoute",
-    ]) {
+    // A suite that matched nothing would also exit 0; prove the route
+    // boundaries ran by name, and that the discovery/policy half ran at all.
+    for (const test of ["TestContractBrokerServesTheEngineRoute", "TestContractEngineAddressesTheSameRoute"]) {
       expect(output, `${test} did not run`).toContain(`--- PASS: ${test}`);
     }
+    const passed = output.match(/^--- PASS: TestContract\w+/gm) ?? [];
+    expect(passed.length, "the discovery and tool-policy contract tests did not run").toBeGreaterThanOrEqual(4);
   }, 320_000);
 });
 

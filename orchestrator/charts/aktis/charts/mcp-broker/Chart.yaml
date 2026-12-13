@@ -3,9 +3,9 @@ name: mcp-broker
 description: >-
   Helm chart for the mcp-broker (see orchestrator/apps/mcp-broker), ADR 0045: the only
   component that speaks the Model Context Protocol. It discovers an MCPServer's
-  tools into the server's status and materializes the exposed ones as derived
-  MCPTool CRs, and proxies one tools/call per request under the caller's own
-  delegated token. A separate Deployment from the engines on purpose, so an
+  tools into the server's status (core.aktis.ai/v1alpha2) and proxies one
+  tools/call per request, checked against the server's spec.tools policy and
+  the caller's access, under the caller's own delegated token. A separate Deployment from the engines on purpose, so an
   external MCP protocol and its outbound egress stay out of the pod holding the
   agent loop. Off by default.
 type: application

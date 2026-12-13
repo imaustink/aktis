@@ -2,11 +2,13 @@
 //
 // Two jobs in one Deployment, the only component that speaks MCP:
 //
-//   - DISCOVERY (a controller): watch MCPServer CRs, list each server's tools,
-//     publish them to status, and materialize the EXPOSED ones as derived
-//     MCPTool CRs — on load, on change, and on a periodic resync.
-//   - INVOCATION (an HTTP API): proxy one tools/call to a server under the
-//     caller's delegated token.
+//   - DISCOVERY (a controller): watch MCPServer CRs (core.aktis.ai/v1alpha2),
+//     list each server's tools and publish them to status.discoveredTools
+//     with Ready/Degraded conditions — on load, on change, and on a periodic
+//     resync.
+//   - INVOCATION (an HTTP API): proxy one tools/call to a server, after
+//     checking the tool against the server's spec.tools policy and the
+//     caller's access, under the caller's delegated token.
 //
 // A separate Deployment from the engines on purpose: the MCP wire protocol, its
 // sessions and its outbound egress stay out of the deterministic agent loop,
@@ -120,21 +122,15 @@ func run(cfg config) error {
 
 	client := &mcpclient.SDKClient{}
 
-	toolWriter := discovery.NewToolWriter(discovery.ToolWriterOptions{
-		Dynamic: dynamicClient, Namespace: cfg.namespace, Group: cfg.group, Version: cfg.version,
-		OnError: func(tool string, err error) { log.Printf("Could not write MCPTool %s: %v", tool, err) },
-	})
 	statusWriter := discovery.NewStatusWriter(discovery.StatusWriterOptions{
 		Dynamic: dynamicClient, Namespace: cfg.namespace, Group: cfg.group, Version: cfg.version,
-		// Reported, never fatal: the discovery already happened and the tools
-		// are already materialized; failing because the status write did not
-		// land would throw away real work to protect a status blob.
+		// Reported, never fatal: the next pass writes it again.
 		OnError: func(server string, err error) {
 			log.Printf("Could not publish status for MCPServer %s: %v", server, err)
 		},
 	})
 	disco := discovery.New(discovery.Options{
-		Client: client, ToolWriter: toolWriter, StatusWriter: statusWriter,
+		Client: client, StatusWriter: statusWriter,
 		OnError: func(server string, err error) { log.Printf("Discovery for MCPServer %s failed: %v", server, err) },
 	})
 

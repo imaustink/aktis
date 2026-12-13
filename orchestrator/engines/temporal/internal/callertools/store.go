@@ -9,7 +9,7 @@ import (
 //
 // Its own collection, deliberately separate from the catalog's, so a caller's
 // ephemeral definitions can never enter another caller's candidate set, the
-// no-match fallback's catalog-wide sweep, or a sub-agent's toolRefs
+// no-match fallback's catalog-wide sweep, or a sub-agent's revision tools
 // resolution — and so catalog recall and latency are untouched by construction
 // rather than by discipline.
 //

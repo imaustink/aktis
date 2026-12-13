@@ -35,8 +35,12 @@ type LaunchSpec struct {
 	// ends the run's callback URL, which is also its agent channel
 	// (docs/adr/0064 §3). One value ties all three together.
 	Name string
-	// AgentRef names the Agent CR describing the image and its environment.
+	// AgentRef names the Agent the run is of.
 	AgentRef string
+	// RevisionRef names the AgentRevision the run starts on: the Agent's
+	// serving revision at launch (docs/adr/0065 §2). Its pod is built from it,
+	// so later edits to the Agent never change a running agent.
+	RevisionRef string
 	// Goal is the initial prompt, sets spec.goal.
 	Goal string
 	// CallbackURL is the run's agent channel (AKTIS_CALLBACK_URL in the pod).
@@ -68,9 +72,8 @@ type LaunchSpec struct {
 	OwnedSecretNames []string
 }
 
-// Launcher creates AgentRun CRs. The core-controller reconciles each into a
-// Job, exactly as it does today — this system launches the same resource the
-// upstream orchestrator does, which is what lets an unmodified agent image run.
+// Launcher creates AgentRun CRs (core.aktis.ai/v1alpha2). The core-controller
+// reconciles each into a Job built from the run's AgentRevision.
 type Launcher interface {
 	Launch(ctx context.Context, spec LaunchSpec) error
 	// GetStatus reads the CR's mirrored status, plus Starting: whether the
@@ -102,13 +105,14 @@ func NewK8sLauncher(client dynamic.Interface, namespace string, secretRef toolru
 }
 
 func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
-	if spec.Name == "" || spec.AgentRef == "" || spec.Goal == "" || spec.CallbackURL == "" {
-		return fmt.Errorf("launch spec requires name, agentRef, goal, and callbackURL")
+	if spec.Name == "" || spec.AgentRef == "" || spec.RevisionRef == "" || spec.Goal == "" || spec.CallbackURL == "" {
+		return fmt.Errorf("launch spec requires name, agentRef, revisionRef, goal, and callbackURL")
 	}
 
 	crSpec := map[string]any{
-		"agentRef": spec.AgentRef,
-		"goal":     spec.Goal,
+		"agentRef":    spec.AgentRef,
+		"revisionRef": spec.RevisionRef,
+		"goal":        spec.Goal,
 		"callback": map[string]any{
 			"url": spec.CallbackURL,
 			"secretRef": map[string]any{

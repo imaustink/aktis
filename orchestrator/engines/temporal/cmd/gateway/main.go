@@ -209,7 +209,7 @@ func callerToolTopK() int {
 //
 // Its OWN collection, never the catalog's: a caller's ephemeral, unauthorized
 // definitions must not enter another caller's candidate set, the no-match
-// fallback's catalog sweep, or a sub-agent's toolRefs resolution.
+// fallback's catalog sweep, or a sub-agent's revision tool resolution.
 func startCallerToolStore(ctx context.Context) (*callertools.QdrantStore, string, error) {
 	qdrantHost := os.Getenv("QDRANT_HOST")
 	apiKey := os.Getenv("OPENAI_API_KEY")

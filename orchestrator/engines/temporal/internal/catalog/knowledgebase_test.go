@@ -12,7 +12,7 @@ import (
 
 func connectionCR(name string, spec, status map[string]any) *unstructured.Unstructured {
 	obj := map[string]any{
-		"apiVersion": "core.aktis.ai/v1alpha1",
+		"apiVersion": "core.aktis.ai/v1alpha2",
 		"kind":       "Connection",
 		"metadata":   map[string]any{"name": name},
 		"spec":       spec,
@@ -25,7 +25,7 @@ func connectionCR(name string, spec, status map[string]any) *unstructured.Unstru
 
 func knowledgeBaseCR(name string, spec map[string]any) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "core.aktis.ai/v1alpha1",
+		"apiVersion": "core.aktis.ai/v1alpha2",
 		"kind":       "KnowledgeBase",
 		"metadata":   map[string]any{"name": name},
 		"spec":       spec,

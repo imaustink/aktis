@@ -50,7 +50,7 @@ const FULL_USER = "kb-full";
 const LIMITED_USER = "kb-limited";
 
 const manifests = `
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Connection
 metadata:
   name: ${CONNECTION}
@@ -69,7 +69,7 @@ spec:
   identityProviders:
     - atlassian
 ---
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: Corpus
 metadata:
   name: ${CORPUS}
@@ -87,7 +87,7 @@ spec:
   api:
     enabled: true
 ---
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: KnowledgeBase
 metadata:
   name: ${KB}

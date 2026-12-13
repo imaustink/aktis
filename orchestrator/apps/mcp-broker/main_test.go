@@ -16,7 +16,7 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name: "defaults match the TypeScript broker and the chart",
 			env:  map[string]string{"ORCHESTRATOR_TOKEN": "t"},
-			want: config{namespace: "default", group: "core.aktis.ai", version: "v1alpha1", port: 8080,
+			want: config{namespace: "default", group: "core.aktis.ai", version: "v1alpha2", port: 8080,
 				discoveryInterval: 5 * time.Minute, orchestratorToken: "t"},
 		},
 		{

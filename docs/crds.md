@@ -75,18 +75,8 @@ field for it: `runtimeRef`, `template.ref`, `skillRef`, `egressPolicyRefs`,
 
 ## How they relate
 
-```
-Agent ──runtimeRef──▶ AgentRuntime ──egressPolicyRefs──▶ EgressPolicy
-  │  └─template.ref──▶ AgentTemplate ──modelConfigRef──▶ ModelConfig
-  │                       ├─tools[].toolRef──▶ Tool | MCPServer
-  │                       ├─skills[].skillRef──▶ Skill ──tools[]/subAgents[]──▶ …
-  │                       └─subAgents[].agentRef──▶ Agent
-  └─(compiled)──▶ AgentRevision ◀──revisionRef── AgentRun ──▶ Job
-Tool ◀──toolRef── ToolRun ──▶ Job
-Tool, MCPServer, Agent, AgentRuntime, ModelConfig, Connection ──▶ IdentityProvider
-KnowledgeBase ──corpusRefs──▶ Corpus ──connectionRef──▶ Connection
-EventTrigger ──sourceRef──▶ EventSource;  target ──▶ Agent | Skill | Tool
-```
+![The custom resources by group and the references between them: an Agent names an AgentRuntime (runtimeRef) and an AgentTemplate (template.ref), which names a ModelConfig, Skills, Tools and MCPServers and sub-agents; the Agent compiles to an immutable AgentRevision that AgentRuns name; ToolRuns name Tools; the runtime names EgressPolicies; a KnowledgeBase derives a Skill from Corpora and Connections; an EventTrigger names an EventSource and targets an Agent, Skill or Tool; Tool, MCPServer, Agent, AgentRuntime, ModelConfig and Connection reference IdentityProvider](diagrams/crds-light.svg#gh-light-mode-only)
+![The custom resources by group and the references between them: an Agent names an AgentRuntime (runtimeRef) and an AgentTemplate (template.ref), which names a ModelConfig, Skills, Tools and MCPServers and sub-agents; the Agent compiles to an immutable AgentRevision that AgentRuns name; ToolRuns name Tools; the runtime names EgressPolicies; a KnowledgeBase derives a Skill from Corpora and Connections; an EventTrigger names an EventSource and targets an Agent, Skill or Tool; Tool, MCPServer, Agent, AgentRuntime, ModelConfig and Connection reference IdentityProvider](diagrams/crds-dark.svg#gh-dark-mode-only)
 
 ### Shared blocks
 
@@ -129,6 +119,8 @@ The only place a model is named.
 
 - **Key spec fields:** `provider` (**required**, enum `anthropic;openai;openai-compatible`), `model` (**required**), `endpoint` (`^https?://`; **CEL:** required for `openai-compatible`), `credential` (exactly one of `secretKeyRef` or `identityProvider`; optional), `allowedNamespaces`.
 - **Status:** `Ready` (credential IdentityProvider exists).
+- A `secretKeyRef` Secret must be labelled `core.aktis.ai/model-credential=true`. The ModelConfig's author also picks the endpoint the key is sent to, so the Secret's owner opting in is what stops a ModelConfig from sending an unrelated Secret to a host its author controls; the builtin runtime refuses an unlabelled one.
+- The builtin runtime reads a `secretKeyRef` Secret only from the engine's catalog namespace (the worker's Secret `get` is a Role there), so a builtin agent can't use a ModelConfig shared from another namespace with a `secretKeyRef`: its plan steps fail on the credential read.
 - The model endpoint's origin (or the provider's default API origin) joins the revision's egress origins.
 - **Sample:** `config/samples/core_v1alpha2_modelconfig.yaml`.
 
@@ -201,6 +193,7 @@ before uninstalling or scaling it down; otherwise the namespace stays
   - `skills[]`: `name`, `skillRef`, `description`, `markdown` (inline skills), `files` (bundle paths), `ociReference`, `digest`, `path` (`/etc/aktis/skills/<name>`), `allowCallerTools`.
   - `subAgents[]` (`name`, `description`, `grantedBy`), `outputSchema`, `maxIterations`, `approvalTimeoutSeconds`, `access`, `identity`, `observability`, `egress` (`origins` implied by the model endpoint; `deniedOrigins`, the bound MCP servers' origins, which the egress proxy removes from the run's allowlist whatever names them, so MCP tools go only through the workflow; `policyRefs` from runtime and Agent), `sourceDigest`. An MCP server on the model endpoint's origin is `Compatible=False/EgressOriginConflict`.
 - **Status:** `skillsConfigMap` (`<revision>-skills`, owned by the revision; holds every file-based skill's files for pod runtimes), `Ready`.
+- **Engine limits on `tools[]`:** the engine runs a revision's tools by name: a Tool in its catalog namespace (`catalog.namespace`, else the release namespace) and an MCPServer through the mcp-broker in the MCP namespace (`global.knowledgeBaseNamespace` / `mcp-broker.mcpNamespace`, else the catalog namespace). So it does not offer a Tool entry whose `target` is outside the catalog namespace, or an MCPServer entry whose `target` is outside the MCP namespace (an object shared through `allowedNamespaces`): running the same-named object of its own namespace would apply this entry's approval and access to a different tool. It also does not offer an `execution: agent` entry yet: there is no dispatch path for it, and a ToolRun of it fails `ToolNotJob`. Neither is offered to the builtin loop or listed in a pod runtime's `config.tools`.
 - **Read by:** the engine (the run's `config` message) and `agentrun_controller.go` (the Job).
 
 ### AgentRun

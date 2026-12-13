@@ -5,49 +5,44 @@ import { kubectlJson } from "../support/k8s.js";
 requireLocalClusterContext();
 
 /**
- * The Temporal engine (docs/adr/0036) decides which workflow drives an Agent
- * purely from a CR annotation -- `durable-agents.dev/bridged: "true"` means
- * `BridgedAgentWorkflow` (an unmodified upstream pod/CLI agent, speaking the
- * agent protocol over HTTP to the engine gateway, docs/adr/0064); its absence falls through to the declarative
- * `AgentWorkflow`, an LLM planner that only ever calls `Tool`s named in the
- * agent's own `toolRefs`.
+ * The Temporal engine picks the workflow that drives an Agent from its
+ * runtime's type (docs/adr/0065 §4): a pod runtime (`claudeCode`, `opencode`,
+ * `byo`) means `BridgedAgentWorkflow` (an unmodified upstream pod/CLI agent,
+ * speaking the agent protocol over HTTP to the engine gateway,
+ * docs/adr/0064); `builtin` means the declarative `AgentWorkflow`, an LLM
+ * planner that only ever calls the tools in the agent's revision.
  *
- * `claude-code-swe-agent` and `opencode-swe-agent` are pod-based coding
- * agents: their `agentPrompt` tells the model to invoke `git`/`gh` as plain
- * CLI commands, and neither declares any `toolRefs`. Deployed WITHOUT the
- * annotation, both silently fell through to the declarative loop, which
- * handed the planner that same prompt but an EMPTY tool list -- so it tried
- * to call "gh" as a declarative Tool and got refused with "tool not
- * available to this agent". That is a real incident this asserts against,
- * not a hypothetical: orchestrator/charts/community-components/templates/
- * agent-claude-code-swe.yaml and agent-opencode-swe.yaml never set the
- * annotation until this fix.
+ * Before v1alpha2 the choice was a `durable-agents.dev/bridged` annotation,
+ * and a chart that forgot it silently sent `claude-code-swe-agent` to the
+ * declarative loop with an EMPTY tool list -- the planner tried to call "gh"
+ * as a Tool and was refused. That is the incident this guards against: the
+ * live, cluster-deployed Agents must point at a pod runtime, and that runtime
+ * must carry a workload.
  *
- * This can't observe an actual `BridgedAgentWorkflow` execution end-to-end
- * (this minikube profile has no Temporal server deployed alongside the
- * engine), so it asserts the one thing that IS verifiable here and is
- * exactly what regressed: the live, cluster-deployed `Agent` CR objects
- * carry the annotation a Helm chart edit could silently drop again.
- * `stub-agent` is included because it stands in for claude-code-swe-agent in
- * happy-path.e2e.ts and must route identically to stay a faithful stand-in.
+ * `opencode-swe-agent` is excluded: it is disabled in this suite's deployed
+ * values (no built image to enable it with). `stub-agent` is included because
+ * it stands in for claude-code-swe-agent in happy-path.e2e.ts and must route
+ * identically to stay a faithful stand-in.
  */
-describe("pod-based agents are annotated for BridgedAgentWorkflow routing", () => {
-  const BRIDGED_ANNOTATION = "durable-agents.dev/bridged";
+describe("pod-based agents run on a pod runtime (BridgedAgentWorkflow routing)", () => {
+  const POD_AGENTS = ["claude-code-swe-agent", "stub-agent", "stub-swe-agent"];
+  const POD_TYPES = ["claudeCode", "opencode", "byo"];
 
-  // opencode-swe-agent is intentionally excluded here: it is disabled in this
-  // suite's deployed values (no built image to enable it with), so no live CR
-  // exists to assert against. Its routing contract is instead pinned
-  // hermetically in orchestrator/engines/temporal/internal/temporal/workflows/
-  // agent_workflow_routing_test.go (TestPodAgentsRouteBridged), alongside
-  // claude-code-swe-agent.
-  const BRIDGED_AGENTS = ["claude-code-swe-agent", "stub-agent", "stub-swe-agent"];
-
-  it.each(BRIDGED_AGENTS)("Agent %s declares the bridged annotation", async (agentName) => {
-    const agent = await kubectlJson<{ metadata?: { annotations?: Record<string, string> } }>([
+  it.each(POD_AGENTS)("Agent %s names a pod AgentRuntime", async (agentName) => {
+    const agent = await kubectlJson<{ spec?: { runtimeRef?: { name?: string } } }>(["get", "agent", agentName]);
+    const runtimeName = agent.spec?.runtimeRef?.name;
+    expect(runtimeName, `${agentName} has a runtimeRef`).toBeTruthy();
+    const runtime = await kubectlJson<{ spec?: { type?: string; workload?: { image?: string } } }>([
       "get",
-      "agent",
-      agentName,
+      "agentruntime",
+      runtimeName as string,
     ]);
-    expect(agent.metadata?.annotations?.[BRIDGED_ANNOTATION]).toBe("true");
+    expect(POD_TYPES).toContain(runtime.spec?.type);
+    expect(runtime.spec?.workload?.image).toBeTruthy();
+  });
+
+  it.each(POD_AGENTS)("Agent %s is serving a revision", async (agentName) => {
+    const agent = await kubectlJson<{ status?: { servingRevision?: string } }>(["get", "agent", agentName]);
+    expect(agent.status?.servingRevision, `${agentName} status.servingRevision`).toBeTruthy();
   });
 });

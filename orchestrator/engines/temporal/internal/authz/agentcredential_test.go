@@ -130,7 +130,7 @@ func TestDelegatedToolIgnoresTheAgentCredential(t *testing.T) {
 
 func TestK8sAgentCredentialsRequiresTheOptInLabel(t *testing.T) {
 	idp := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "core.aktis.ai/v1alpha1", "kind": "IdentityProvider",
+		"apiVersion": "core.aktis.ai/v1alpha2", "kind": "IdentityProvider",
 		"metadata": map[string]any{"name": "jira", "namespace": "ns"},
 		"spec": map[string]any{
 			"envVar": "JIRA_TOKEN", "label": "Jira",
@@ -148,7 +148,7 @@ func TestK8sAgentCredentialsRequiresTheOptInLabel(t *testing.T) {
 		}}
 	}
 	gvrs := map[schema.GroupVersionResource]string{
-		{Group: "core.aktis.ai", Version: "v1alpha1", Resource: "identityproviders"}: "IdentityProviderList",
+		{Group: "core.aktis.ai", Version: "v1alpha2", Resource: "identityproviders"}: "IdentityProviderList",
 		{Version: "v1", Resource: "secrets"}:                                         "SecretList",
 	}
 

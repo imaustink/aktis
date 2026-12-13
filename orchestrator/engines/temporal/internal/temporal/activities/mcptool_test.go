@@ -105,7 +105,7 @@ func TestRunMCPToolProxiesWithDelegatedTokenAndReturnsResult(t *testing.T) {
 	require.Equal(t, "/servers/github-mcp/tools/search_issues/call", got.path)
 	require.Equal(t, "Bearer orch", got.authHeader)
 	require.Equal(t, "user-token", got.delegatedHeader, "the caller's own delegated token")
-	require.JSONEq(t, `{"arguments":{"query":"is:open"}}`, got.body)
+	require.JSONEq(t, `{"arguments":{"query":"is:open"},"caller":{"roles":["engineering"],"principals":[]}}`, got.body)
 }
 
 func TestRunMCPToolFailsClosedWhenTokenMissing(t *testing.T) {
@@ -178,4 +178,28 @@ func TestRunMCPToolBrokerUnreachableIsError(t *testing.T) {
 		Arguments: `{}`,
 	})
 	require.Error(t, err, "broker unreachable is a real error, not prose")
+}
+
+// The broker refuses a call without the caller's roles and principals, and
+// checks them against the MCPServer's per-tool access: a per-user subject and
+// a verified sender are both principals; a shared subject is none.
+func TestRunMCPToolSendsTheCallersAccessToTheBroker(t *testing.T) {
+	srv, got, _ := mcpBrokerStub(t, http.StatusOK, map[string]any{"result": "ok", "isError": false})
+	a := mcpActivities(srv, staticResolver{})
+
+	_, err := a.RunMCPTool(context.Background(), activities.RunMCPToolInput{
+		Caller:    activities.Caller{Subject: "openwebui:u1", PerUser: true, SenderSubject: "openwebui:u2", Roles: []string{"eng", "ops"}},
+		Tool:      mcpTool(),
+		Arguments: `{}`,
+	})
+	require.NoError(t, err)
+	var body struct {
+		Caller struct {
+			Roles      []string `json:"roles"`
+			Principals []string `json:"principals"`
+		} `json:"caller"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(got.body), &body))
+	require.Equal(t, []string{"eng", "ops"}, body.Caller.Roles)
+	require.Equal(t, []string{"openwebui:u1", "openwebui:u2"}, body.Caller.Principals)
 }

@@ -30,7 +30,8 @@ temporal-engine:
       name: e2e-connection-broker-secrets
       key: orchestratorToken
   # MCP tools (docs/adr/0045), dispatched through the mcp-broker.
-  # catalog-sync indexes MCPTools, the worker dispatches them.
+  # catalog-sync indexes the tools each MCPServer exposes, the worker
+  # dispatches them.
   mcp:
     enabled: true
     brokerUrl: "http://agent-controller-mcp-broker:8080"
@@ -362,8 +363,9 @@ agent-orchestrator:
     callerToolTopK: 3
 
 # The MCP broker (orchestrator/apps/mcp-broker, docs/adr/0045): discovers the fake MCP
-# server's tools into MCPTool CRs and proxies tools/call under the caller's
-# delegated token. The MCPServer CR that points it at the fake server is applied
+# server's tools into its MCPServer's status.discoveredTools and proxies
+# tools/call under the server's per-tool policy and the caller's delegated
+# token. The MCPServer CR that points it at the fake server is applied
 # per-test by e2e/specs/mcp-crd.e2e.ts.
 mcp-broker:
   enabled: true

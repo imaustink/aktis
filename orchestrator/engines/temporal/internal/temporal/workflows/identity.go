@@ -9,6 +9,10 @@ import (
 	"github.com/aktisai/orchestrator/engines/temporal/internal/temporal/activities"
 )
 
+// writeBackGrantSeconds sizes a launch's write-back grant (the value the
+// retired step-tool workflow used for its step Jobs, kept unchanged).
+const writeBackGrantSeconds = 1800
+
 // credentials is a resolved credential REFERENCE: the Secret the pre-flight
 // wrote and the keys inside it. Never a value — see internal/authz's package
 // doc on Temporal event history.
@@ -179,7 +183,7 @@ func authorizeAgent(
 		WaitForLink:       in.Live,
 		// Sizes the write-back grant only: it must outlive the run that may
 		// refresh a credential mid-flight.
-		RunTimeoutSeconds: podStepTimeoutSeconds,
+		RunTimeoutSeconds: writeBackGrantSeconds,
 		// Carried in only on a resume: it is what lets Authorize re-check the
 		// flow this conversation already started instead of starting a
 		// second one for the same (provider, subject).

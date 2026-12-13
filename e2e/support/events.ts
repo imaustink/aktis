@@ -129,7 +129,7 @@ export function runSuffix(): string {
 export async function applyEventSource(name: string, spec: Record<string, unknown>, fixture: string): Promise<void> {
   await kubectlApplyStdin(
     JSON.stringify({
-      apiVersion: "core.aktis.ai/v1alpha1",
+      apiVersion: "core.aktis.ai/v1alpha2",
       kind: "EventSource",
       metadata: { name, labels: { [FIXTURE_LABEL]: fixture } },
       spec,
@@ -140,7 +140,7 @@ export async function applyEventSource(name: string, spec: Record<string, unknow
 export async function applyEventTrigger(name: string, spec: Record<string, unknown>, fixture: string): Promise<void> {
   await kubectlApplyStdin(
     JSON.stringify({
-      apiVersion: "core.aktis.ai/v1alpha1",
+      apiVersion: "core.aktis.ai/v1alpha2",
       kind: "EventTrigger",
       metadata: { name, labels: { [FIXTURE_LABEL]: fixture } },
       spec,

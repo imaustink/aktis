@@ -32,8 +32,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{/*
-Namespace the broker watches MCPServer CRs, reads their credential Secrets, and
-writes derived MCPTool CRs in. Pinned to the same namespace as the rest of the
+Namespace the broker watches MCPServer CRs (and writes their status) and reads
+their credential Secrets in. Pinned to the same namespace as the rest of the
 catalog (ADR 0045): precedence is this subchart's mcpNamespace, then the
 umbrella chart's global.knowledgeBaseNamespace, then the release namespace. The
 broker never reads or writes across namespaces.

@@ -24,8 +24,8 @@ jobs:
           version: v3.18.4
 
       # A real API server (not a static JSON-schema linter like kubeconform)
-      # is required here: ToolSpec's "exactly one of agentRef or
-      # (image and serviceAccountName)" rule is a CEL
+      # is required here: ToolSpec's "kind job needs job, kind local needs
+      # local" rule (like every v1alpha2 union) is a CEL
       # x-kubernetes-validations rule, which only the API server evaluates —
       # a schema-shape-only validator would silently accept a Tool that
       # violates it.

@@ -3,7 +3,7 @@ package driver
 // ConnectionConfig is what a Factory is given to build the driver for one
 // Corpus over its Connection: the Connection's own coordinates and the
 // resolved ingestion credential. Built by the corpus package from the
-// Connection CR (orchestrator/controllers/core-controller/api/v1alpha1).
+// Connection CR (orchestrator/controllers/core-controller/api/v1alpha2).
 type ConnectionConfig struct {
 	// Corpus is the Corpus being bound, for error messages.
 	Corpus string

@@ -59,7 +59,14 @@ func (n nonRetryableAnswers) CompleteJSON(ctx context.Context, messages []llm.Me
 }
 
 type AgentLoopActivities struct {
+	// LLM is the engine's own model: the conversation planner, gates and
+	// selectors. A builtin agent's loop runs on its revision's model instead
+	// (Models).
 	LLM LLM
+
+	// Models builds a builtin agent's client from its ModelConfig
+	// (PlanAgentAction). Nil fails every builtin agent step.
+	Models ModelResolver
 
 	// DefaultGitHubOwner resolves a repository a chat request names without
 	// an owner. Empty leaves such a request unresolved, and the read gate asks

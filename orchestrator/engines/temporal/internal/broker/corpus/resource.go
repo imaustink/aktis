@@ -15,7 +15,7 @@ import (
 
 // Resource is a Corpus custom resource — a scoped subset of one system's
 // material (ADR 0043), mirroring
-// orchestrator/controllers/core-controller/api/v1alpha1/corpus_types.go.
+// orchestrator/controllers/core-controller/api/v1alpha2/corpus_types.go.
 //
 // Only the fields the BROKER acts on are declared. description is the
 // orchestrator's business and is deliberately absent: the broker dereferences

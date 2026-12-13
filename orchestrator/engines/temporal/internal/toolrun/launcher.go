@@ -8,7 +8,7 @@ import (
 )
 
 // SecretKeySelector points at one key of one Secret in the ToolRun's
-// namespace. Mirrors upstream v1alpha1.SecretKeySelector.
+// namespace. Mirrors upstream v1alpha2.SecretKeySelector.
 type SecretKeySelector struct {
 	Name string `json:"name"`
 	Key  string `json:"key"`

@@ -3,14 +3,19 @@
 //	POST /servers/:server/tools/:remoteTool/call
 //	GET  /healthz
 //
-// It proxies ONE tools/call to the named server and maps the result back. The
+// The request body is `{"arguments": {...}, "caller": {"roles": [...],
+// "principals": [...]}}`. It proxies ONE tools/call to the named server and
+// maps the result back. The
 // engines never speak MCP; they call this, and the protocol stays quarantined
 // behind it.
 //
 // The auth model is deliberately strict and fails closed in two places:
 //
 //   - The caller must present the ORCHESTRATOR_TOKEN (package auth), or 401.
-//   - If the server declares identityProviders, the call runs as the USER: the
+//   - The tool must be exposed by the server's spec.tools policy (404
+//     otherwise), and the end user the engine names in the body's `caller`
+//     must pass the tool's access (403 otherwise; no caller is no access).
+//   - If the server declares identity.identityProviders, the call runs as the USER: the
 //     caller must forward that user's token in `x-delegated-token`, or the call
 //     is refused 403. It NEVER falls back to the discovery/service credential —
 //     a per-user call quietly becoming a shared-identity call is exactly the
@@ -112,18 +117,34 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) error {
 	}
 	server := binding.CR
 
-	// 3. Known, EXPOSED tool? The operator's exposure map is truth for
-	//    permission (§6): the broker refuses to proxy a tool the operator did
-	//    not expose, even if the server advertises it — defense in depth behind
-	//    the catalog's own RBAC filter.
-	entry, ok := resource.ExposureByRemoteName(server).Get(route.remoteTool)
-	if !ok || !resource.IsExposed(entry) {
+	// 3. Known, EXPOSED tool? The operator's spec.tools policy is truth for
+	//    permission (ADR 0065): a tool not listed (or listed but disabled) is
+	//    refused unless exposeUnlistedTools opts in, even if the server
+	//    advertises it. Defense in depth behind the revision's own tool list.
+	tool, ok := resource.PolicyOf(server).Lookup(route.remoteTool)
+	if !ok {
 		send(w, http.StatusNotFound, message{fmt.Sprintf("no such tool on %s: %s", route.server, route.remoteTool)})
 		return nil
 	}
 
-	// 4. Which credential, and fail closed when a per-user call has no user.
-	needsUser := len(server.Spec.IdentityProviders) > 0
+	// 4. The body: the arguments, and the caller the engine resolved.
+	body, err := readBody(r)
+	if err != nil {
+		return err
+	}
+
+	// 5. May this caller call it? The tool's effective access (its own, else
+	//    the server's): a role in allowedRoles AND, when allowedPrincipals is
+	//    set, a matching principal. A call that names no caller has no roles
+	//    and is refused: fail closed.
+	if !body.caller.Admits(tool.Access) {
+		send(w, http.StatusForbidden, message{fmt.Sprintf(
+			"the caller may not use %s on %s", route.remoteTool, route.server)})
+		return nil
+	}
+
+	// 6. Which credential, and fail closed when a per-user call has no user.
+	needsUser := len(server.Spec.IdentityProviders()) > 0
 	delegated := strings.TrimSpace(r.Header.Get(DelegatedTokenHeader))
 	if needsUser && delegated == "" {
 		send(w, http.StatusForbidden, message{fmt.Sprintf(
@@ -139,18 +160,12 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) error {
 		token = delegated
 	}
 
-	// 5. The arguments object from the body.
-	args, err := readArguments(r)
-	if err != nil {
-		return err
-	}
-
-	// 6. Proxy the single tools/call.
+	// 7. Proxy the single tools/call.
 	result, err := h.opts.Client.CallTool(r.Context(), mcpclient.CallRequest{
 		URL:       server.Spec.URL,
 		Token:     token,
 		Name:      route.remoteTool,
-		Arguments: args,
+		Arguments: body.arguments,
 	})
 	if err != nil {
 		// A transport/protocol failure is the server's fault, not the caller's.
@@ -195,22 +210,37 @@ func parseRoute(escapedPath string) (*route, error) {
 	return &route{server: server, remoteTool: tool}, nil
 }
 
-// readArguments returns the body's `arguments` object. A missing, malformed or
-// non-object body (or `arguments`) yields an empty object; an over-limit body
-// is an error.
-func readArguments(r *http.Request) (map[string]any, error) {
+// callBody is a parsed request body.
+type callBody struct {
+	arguments map[string]any
+	caller    resource.Caller
+}
+
+// readBody parses `{"arguments": {...}, "caller": {"roles": [...],
+// "principals": [...]}}`. A missing, malformed or non-object `arguments`
+// yields an empty object; a missing or malformed `caller` yields no roles (so
+// the access check refuses the call); an over-limit body is an error.
+func readBody(r *http.Request) (callBody, error) {
+	out := callBody{arguments: map[string]any{}}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	if len(raw) > maxBodyBytes {
-		return nil, errors.New("request body too large")
+		return out, errors.New("request body too large")
 	}
 	var body struct {
 		Arguments json.RawMessage `json:"arguments"`
+		Caller    json.RawMessage `json:"caller"`
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &body) != nil {
-		return map[string]any{}, nil
+		return out, nil
+	}
+	if len(body.Caller) > 0 {
+		var caller resource.Caller
+		if json.Unmarshal(body.Caller, &caller) == nil {
+			out.caller = caller
+		}
 	}
 	// Numbers are kept as written (json.Number), so an argument reaches the
 	// server exactly as the engine sent it.
@@ -218,9 +248,10 @@ func readArguments(r *http.Request) (map[string]any, error) {
 	dec := json.NewDecoder(bytes.NewReader(body.Arguments))
 	dec.UseNumber()
 	if len(body.Arguments) == 0 || dec.Decode(&args) != nil || args == nil {
-		return map[string]any{}, nil
+		return out, nil
 	}
-	return args, nil
+	out.arguments = args
+	return out, nil
 }
 
 func send(w http.ResponseWriter, status int, body any) {

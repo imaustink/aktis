@@ -45,13 +45,19 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "get", "update", "patch"]
-  # An agent-identity Tool or MCPTool (docs/adr/0049 step 5) presents its
+  # An agent-identity Tool or MCPServer (docs/adr/0049 step 5) presents its
   # providers' IdentityProvider.spec.agentCredential: the worker reads the
   # IdentityProvider, then the Secret it names (with the `get` above), only
   # when that Secret is labelled core.aktis.ai/agent-credential=true.
   - apiGroups: ["core.aktis.ai"]
     resources: ["identityproviders"]
     verbs: ["get"]
+  # The builtin loop takes its model from the revision's ModelConfig (as the
+  # catalog descriptor carries it); its credential Secret is read with the
+  # secrets `get` above, only when that Secret is labelled
+  # core.aktis.ai/model-credential=true. The worker reads no other
+  # core.aktis.ai kind: tool calls are checked against the revision snapshot
+  # in the descriptor.
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
