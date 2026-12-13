@@ -215,6 +215,10 @@ AgentRun references them (a finalizer holds them until then).
 - Every agent pod gets a default-deny egress NetworkPolicy allowing only DNS,
   the callback and the **aktis egress proxy**, and runs with `HTTPS_PROXY`
   and the proxy's CA bundle (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`).
+  Chromium on Linux reads neither, only its NSS database: the coding-CLI
+  runtimes add the CA to `$HOME/.pki/nssdb` with `certutil` at start
+  (`@aktis/swe` `browserTrust.ts`), so the agent's browser can reach
+  origins the proxy intercepts, such as a `pocketIDPasskey` login.
 - **Attribution.** At run start the workflow mints a random per-run proxy
   credential and records only its hash, with the run's id, actor and
   revision, on the AgentRun's status. Every proxy replica reads AgentRuns
@@ -314,12 +318,14 @@ Where the implementation refines or departs from the bullets above:
   `ca.crt`, or `CLUSTER_CA_FILE`), and presents its own leaf to the pod,
   with an IP SAN when the origin is an IP such as the `kubernetes` Service.
   The proxy's Role adds `serviceaccounts/token` create in the run
-  namespace (`egress.tokenServiceAccounts` narrows it by name). For the
+  namespace for the ServiceAccounts named in `egress.tokenServiceAccounts`
+  (the community coding runtimes' by default; none when empty). For the
   first such destination the controller writes a kubeconfig into
   `<run>-egress` (server the origin, CA the proxy's, `proxy-url` the run's
   proxy URL, no credentials), mounts it alone at `/etc/aktis/kube/config`,
-  sets `KUBECONFIG`, and drops `egress.noProxy` entries that would cover the
-  API server. Outside egress mode the pod keeps its token (it holds its
+  and sets `KUBECONFIG`. `egress.noProxy` is kept as configured even when an
+  entry covers the API server: `proxy-url` wins over `NO_PROXY` for kubectl,
+  and dropping a CIDR would break other in-cluster services. Outside egress mode the pod keeps its token (it holds its
   real credentials anyway). Tool pods are unchanged.
 - **Pocket ID passkey (`pocketIDPasskey`).** An agent that tests a preview
   environment signs in to it through Pocket ID as a test user. The user's

@@ -436,12 +436,15 @@ bounds what that buys an attacker:
   and origin), caches the session until shortly before its JWT expires or
   Pocket ID answers 401, one login at a time per passkey, and sets the
   `__Host-access_token` cookie only on `GET`/`POST /authorize`,
-  `GET /api/users/me`, `GET /api/oidc/interactions/<id>` and `POST /api/oidc/interactions/<id>/complete`. That
+  `GET /api/users/me`, `GET /api/oidc/interactions/<id>` and `POST /api/oidc/interactions/<id>/complete`
+  (Pocket ID v2.19's sign-in calls no other session API). That
   allow list is built in: a session on any other path (passkey enrolment
   under `/api/webauthn/register/*`, `/api/api-keys`) would let the run give
   itself a credential that outlives it. On every request to that origin the
   proxy drops the pod's own Pocket ID session cookies, and on every answer
-  their `Set-Cookie`, so the browser in the pod never holds a session. What
+  their `Set-Cookie`, so the browser in the pod never holds a session. The
+  proxy terminates TLS for that origin, so the runtime adds its CA to
+  Chromium's NSS database at start (Chromium ignores `SSL_CERT_FILE`). What
   the run can still do is sign in to OIDC clients as that user while it
   runs; give the user access to the preview clients only.
 - **No ServiceAccount token.** An agent pod in egress mode sets
@@ -454,15 +457,19 @@ bounds what that buys an attacker:
   the pod; refreshed 10 minutes before expiry), verifies the upstream with
   the cluster CA only (the token never goes to any other host), and sets
   `Authorization`. The controller gives such a pod a kubeconfig with the
-  origin, the proxy CA, the proxy as `proxy-url` and no credentials, and
-  keeps `NO_PROXY` from covering the API server. RBAC on the ServiceAccount
+  origin, the proxy CA, the proxy as `proxy-url` and no credentials;
+  client-go uses `proxy-url` whatever `NO_PROXY` says. A client that
+  ignores the kubeconfig and goes around the proxy has no token, and the
+  NetworkPolicy refuses it. RBAC on the ServiceAccount
   still decides what the run can do. Tool pods (ToolRuns) are unchanged: a
   tool that calls the API uses its own mounted token.
 - **The proxy itself** holds the HMAC key, can read every Secret in the
   run namespace (`get` only, no list/watch), `update` only the Secrets
   listed in `egress.writableSecrets` (static Claude logins it renews), and
-  mint tokens for the ServiceAccounts there (`serviceaccounts/token` create;
-  narrow it with `egress.tokenServiceAccounts`). It mints one only for the
+  mint tokens for the ServiceAccounts named in `egress.tokenServiceAccounts`
+  (`serviceaccounts/token` create; by default the community coding
+  runtimes', and none when the list is empty, since the run namespace can
+  hold the engine's own ServiceAccounts). It mints one only for the
   ServiceAccount of an authenticated run's own pod, bound to that pod. It
   creates the key Secret on first start, like its CA (Helm never renders it,
   so a GitOps sync can't rotate it); core-controller holds runs until it
