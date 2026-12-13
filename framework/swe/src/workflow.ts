@@ -144,7 +144,7 @@ export async function runSweWorkflow(
       attribution = resolved.attribution;
     } catch (err) {
       if (err instanceof RepositoryScopeError) {
-        return { message: `I couldn't continue in \`${err.repo}\`: ${err.message}. Mention \`${err.repo}\` in your request so your access to it can be checked, then try again.` };
+        return { message: `I couldn't continue in \`${err.repo}\`: ${err.message}. Start a new task for \`${err.repo}\` instead of continuing this one.` };
       }
       if (err instanceof AuthorizationError) {
         return { message: `You don't have write access to \`${marker?.repo}\`: ${err.message}` };
