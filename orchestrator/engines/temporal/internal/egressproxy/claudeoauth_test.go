@@ -33,6 +33,10 @@ type writableStore struct {
 	rv      map[string]int
 	annos   map[string]map[string]string
 	updates atomic.Int32
+	reads   atomic.Int32
+	// forbid makes every update fail as the API server does for a Secret
+	// outside egress.writableSecrets.
+	forbid atomic.Bool
 }
 
 func newWritableStore() *writableStore {
@@ -40,6 +44,7 @@ func newWritableStore() *writableStore {
 }
 
 func (w *writableStore) SecretObject(_ context.Context, ns, name string) (*corev1.Secret, error) {
+	w.reads.Add(1)
 	w.wmu.Lock()
 	defer w.wmu.Unlock()
 	k := ns + "/" + name
@@ -60,6 +65,9 @@ func (w *writableStore) SecretObject(_ context.Context, ns, name string) (*corev
 }
 
 func (w *writableStore) UpdateSecret(ctx context.Context, s *corev1.Secret) (*corev1.Secret, error) {
+	if w.forbid.Load() {
+		return nil, apierrors.NewForbidden(corev1.Resource("secrets"), s.Name, fmt.Errorf("not in writableSecrets"))
+	}
 	w.wmu.Lock()
 	k := s.Namespace + "/" + s.Name
 	if s.ResourceVersion != strconv.Itoa(w.rv[k]) {
@@ -649,6 +657,50 @@ func TestClaudeOAuthFailedRefreshBacksOff(t *testing.T) {
 	}
 	if st.updates.Load() == writes {
 		t.Fatal("the retry did not take the lease")
+	}
+}
+
+// A Secret the proxy may read but not write (outside egress.writableSecrets)
+// is served unrefreshed, and the lease is not tried again on every request.
+func TestClaudeOAuthUnleasableSecretBacksOff(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-someone-elses")
+	st := newWritableStore()
+	st.forbid.Store(true)
+	h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	var mu sync.Mutex
+	now := time.Now()
+	h.server.creds.claude.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", now.Add(time.Minute)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	placeholder := claudeOAuthPlaceholder(testNS, login)
+	c := h.runClient("run-a")
+
+	for i := 0; i < 4; i++ {
+		get(t, c, "https://api.anthropic.com/v1/x", map[string]string{"Authorization": "Bearer " + placeholder})
+		get(t, c, "https://api.anthropic.com/always-401", map[string]string{"Authorization": "Bearer " + placeholder})
+	}
+	if n := st.reads.Load(); n != 1 {
+		t.Fatalf("the unleasable Secret was read %d times within claudeAskEvery, want 1", n)
+	}
+	if up.last().auth != "Bearer sk-ant-oat-OLD" {
+		t.Fatalf("upstream got %q", up.last().auth)
+	}
+	te.mu.Lock()
+	exchanges := te.calls
+	te.mu.Unlock()
+	if exchanges != 0 {
+		t.Fatalf("refreshed %d times without the lease", exchanges)
+	}
+
+	mu.Lock()
+	now = now.Add(claudeAskEvery)
+	mu.Unlock()
+	get(t, c, "https://api.anthropic.com/v1/x", map[string]string{"Authorization": "Bearer " + placeholder})
+	if n := st.reads.Load(); n != 2 {
+		t.Fatalf("after claudeAskEvery the Secret was read %d times in all, want 2", n)
 	}
 }
 

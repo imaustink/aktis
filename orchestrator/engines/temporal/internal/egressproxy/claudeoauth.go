@@ -542,10 +542,12 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 		if holder, until := leaseOf(sec); holder != "" && holder != c.holder && now.Before(until) {
 			// Someone else is refreshing it: wait for their result.
 			if now.After(deadline) {
+				c.backOff(key)
 				return l, nil
 			}
 			select {
 			case <-ctx.Done():
+				c.backOff(key)
 				return l, nil
 			case <-time.After(200 * time.Millisecond):
 			}
@@ -560,7 +562,8 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 			if apierrors.IsConflict(err) {
 				continue // someone wrote first: look again
 			}
-			c.log.Warn("claudeOAuth: cannot lease the login's Secret; serving it unrefreshed", "secret", ns+"/"+ref.Name, "error", err.Error())
+			c.log.Warn("claudeOAuth: cannot lease the login's Secret; serving it unrefreshed, retrying after a pause", "secret", ns+"/"+ref.Name, "retryAfter", claudeAskEvery.String(), "error", err.Error())
+			c.backOff(key)
 			return l, nil
 		}
 		// Leased: the exchange and the lease's release get their own budget,
@@ -570,6 +573,15 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 		defer cancel()
 		return c.refreshLeased(rctx, key, leased, ref, l, source)
 	}
+}
+
+// backOff: a Secret login that could not be refreshed (a failed exchange, a
+// lease it cannot take or never got) is served as it is, with no further
+// attempt, for claudeAskEvery.
+func (c *claudeLogins) backOff(key string) {
+	c.mu.Lock()
+	c.failedAt[key] = c.now()
+	c.mu.Unlock()
 }
 
 func leaseOf(s *corev1.Secret) (string, time.Time) {
@@ -598,9 +610,7 @@ func (c *claudeLogins) refreshLeased(ctx context.Context, key string, sec *corev
 	}
 	c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "failed")
 	c.log.Warn("claudeOAuth: refresh failed; serving the stored login, retrying after a pause", "secret", sec.Namespace+"/"+sec.Name, "retryAfter", claudeAskEvery.String(), "error", err.Error())
-	c.mu.Lock()
-	c.failedAt[key] = c.now()
-	c.mu.Unlock()
+	c.backOff(key)
 	c.releaseLease(ctx, sec)
 	return l, nil
 }
