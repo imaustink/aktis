@@ -370,7 +370,13 @@ bounds what that buys an attacker:
   one. The pod sees only `aktis-placeholder-…` strings for model keys, the
   Claude OAuth token, GitHub App keys, PATs and per-user linked tokens. A
   stolen placeholder is useless outside its run. Tunnelled destinations
-  (no `auth`) are not intercepted.
+  (no `auth`) are not intercepted. A request that already carries a real
+  (non-placeholder) credential in `Authorization` or the destination's auth
+  header keeps it and gets nothing added: Remote Control's own claude.ai
+  login reaches `api.anthropic.com` as itself. An allowed `http://` origin
+  may also be reached through a CONNECT tunnel (Node's `fetch` behind
+  `HTTPS_PROXY` does this); with `auth`, the tunnel is served as plain HTTP
+  and the credential injected the same way.
 - **What still reaches the pod.** `secretEnv` entries no policy injects
   (e.g. a preview environment's test identity), the App ID and installation
   ID (not secrets), the ServiceAccount token, and for Claude Remote Control
@@ -378,9 +384,14 @@ bounds what that buys an attacker:
   rotates in-pod. Inject these through an EgressPolicy where the protocol
   allows it.
 - **The proxy itself** holds the HMAC key and can read every Secret in the
-  run namespace (`get` only, no list/watch). It logs decisions and counts
-  (`/metrics`), never header values. It is on the critical path of every run:
-  two replicas, a PDB and anti-affinity by default.
+  run namespace (`get` only, no list/watch). It creates the key Secret on
+  first start, like its CA (Helm never renders it, so a GitOps sync can't
+  rotate it); core-controller holds runs until it exists. It logs decisions
+  and counts (`/metrics`), never header values. It is on the critical path of
+  every run: two replicas, a PDB and anti-affinity by default, and a stopping
+  replica drains its open tunnels (`egress.terminationGracePeriodSeconds`).
+  A ModelConfig `secretKeyRef` outside the run namespace can't be read by it:
+  such a run fails with `EgressUnsupported` instead of starting.
 - **Limits.** Credentials are scoped per destination, not per path: a run
   allowed `api.github.com` with the App can do anything the App's token
   allows on that host (repo-scoped to the run's target repository when it

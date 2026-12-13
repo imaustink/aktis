@@ -258,11 +258,17 @@ func (e *egressPod) mount() corev1.VolumeMount {
 	return corev1.VolumeMount{Name: egressCAVolumeName, MountPath: egressCAMountDir, ReadOnly: true}
 }
 
-// egressNotReady means a prerequisite the proxy creates (its CA ConfigMap)
-// does not exist yet: the run waits instead of failing.
+// egressNotReady means a prerequisite the proxy creates (its CA ConfigMap
+// or its key Secret) does not exist yet: the run waits instead of failing.
 type egressNotReady struct{ msg string }
 
 func (e *egressNotReady) Error() string { return e.msg }
+
+// egressUnsupported means the run can't work behind the egress proxy as
+// configured: it fails, with the reason, instead of retrying.
+type egressUnsupported struct{ msg string }
+
+func (e *egressUnsupported) Error() string { return e.msg }
 
 // prepareEgress readies a run for egress mode: its placeholders, its proxy
 // credential Secret, the CA ConfigMap in its namespace and its NetworkPolicy,
@@ -294,8 +300,12 @@ func (r *AgentRunReconciler) prepareEgress(ctx context.Context, run *aktisv1alph
 
 	// The run's proxy credential: HMAC(key, namespace/name), checked by the
 	// proxy statelessly. In a Secret owned by the run, never in the Job spec.
+	// The proxy creates the key Secret on first start, like its CA.
 	var key corev1.Secret
 	if err := reader.Get(ctx, types.NamespacedName{Namespace: cfg.ProxyNamespace, Name: cfg.KeySecret}, &key); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, &egressNotReady{fmt.Sprintf("egress proxy key Secret %s/%s does not exist yet", cfg.ProxyNamespace, cfg.KeySecret)}
+		}
 		return nil, fmt.Errorf("egress proxy key Secret %s/%s: %w", cfg.ProxyNamespace, cfg.KeySecret, err)
 	}
 	k := key.Data[cfg.KeySecretKey]
@@ -400,6 +410,11 @@ func (r *AgentRunReconciler) egressPlaceholders(ctx context.Context, run *aktisv
 			ns = run.Namespace
 		}
 		switch {
+		case m.Credential.SecretKeyRef != nil && ns != run.Namespace:
+			// The proxy reads Secrets only in the runs' namespace (its Role
+			// there): it would answer every model call with a 502. Fail the
+			// run now, saying why, instead.
+			return &egressUnsupported{fmt.Sprintf("the model credential of ModelConfig %s/%s is in namespace %q, but the egress proxy only reads Secrets in the run's namespace %q: put the ModelConfig (and its Secret) in %q, or turn egress off", ns, m.ConfigRef.Name, ns, run.Namespace, run.Namespace)}
 		case m.Credential.SecretKeyRef != nil:
 			env := "OPENAI_API_KEY"
 			if m.Provider == aktisv1alpha2.ModelProviderAnthropic {

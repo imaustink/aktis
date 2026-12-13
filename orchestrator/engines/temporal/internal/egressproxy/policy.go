@@ -161,7 +161,35 @@ func (r *rule) selectAuth(h http.Header) *authCandidate {
 			return c
 		}
 	}
+	// A client that brought a real credential of its own (Remote Control's
+	// in-pod Claude login, say) keeps it: overwriting it, or adding the
+	// policy's alongside, would act as someone it didn't ask to be. It
+	// already holds that credential, so passing it through leaks nothing.
+	if clientCredential(h, r.auth) {
+		return nil
+	}
 	return &r.auth[0]
+}
+
+// clientCredential: the request carries a non-placeholder value in a header
+// one of the rule's credentials would set, or in Authorization.
+func clientCredential(h http.Header, auth []authCandidate) bool {
+	headers := []string{"Authorization"}
+	for _, c := range auth {
+		headers = append(headers, c.auth.Header)
+	}
+	for _, name := range headers {
+		vs := h.Values(name)
+		if len(vs) == 0 || presented(vs, "") != "" {
+			continue
+		}
+		for _, v := range vs {
+			if strings.TrimSpace(v) != "" && !containsPlaceholder(v) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // presented is the credential a client put in a header, unwrapped from the

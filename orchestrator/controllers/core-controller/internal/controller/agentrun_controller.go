@@ -186,6 +186,10 @@ func (r *AgentRunReconciler) createJob(ctx context.Context, run *aktisv1alpha2.A
 				logf.FromContext(ctx).Info("waiting for the egress proxy", "agentrun", run.Name, "reason", notReady.msg)
 				return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 			}
+			var unsupported *egressUnsupported
+			if errors.As(err, &unsupported) {
+				return r.markFailed(ctx, run, "EgressUnsupported", unsupported.msg)
+			}
 			return ctrl.Result{}, err
 		}
 	}

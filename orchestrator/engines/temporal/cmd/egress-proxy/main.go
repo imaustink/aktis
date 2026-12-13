@@ -7,13 +7,17 @@
 //
 //	POD_NAMESPACE         the proxy's namespace (CA Secret/ConfigMap live here)
 //	WATCH_NAMESPACE       where agent runs live; default POD_NAMESPACE
-//	EGRESS_PROXY_KEY      HMAC key for run credentials (>= 32 bytes; from a Secret)
+//	KEY_SECRET            Secret (in POD_NAMESPACE) holding the HMAC key for run
+//	                      credentials; generated on first start (default aktis-egress-proxy-key)
+//	KEY_SECRET_KEY        its data key (default key)
 //	CA_SECRET             CA keypair Secret; generated on first start (default aktis-egress-ca)
 //	CA_CONFIGMAP          published CA ConfigMap (default aktis-egress-ca)
 //	SYSTEM_ROOTS_FILE     system roots for bundle.crt (default /etc/ssl/certs/ca-certificates.crt)
 //	UPSTREAM_CA_FILE      extra roots to trust upstream (optional)
 //	VERIFY_SOURCE_IP      "false" to skip the pod-IP check (default true)
 //	SECRET_CACHE_TTL      how long a read Secret is reused (default 30s)
+//	SHUTDOWN_GRACE        how long to wait for open tunnels on SIGTERM (default 110s;
+//	                      keep it under the pod's terminationGracePeriodSeconds)
 //	PROXY_ADDR            default :3128
 //	ADMIN_ADDR            default :9090
 package main
@@ -58,10 +62,6 @@ func run(log *slog.Logger) error {
 		return errors.New("POD_NAMESPACE is required")
 	}
 	watchNS := env("WATCH_NAMESPACE", podNS)
-	key := []byte(os.Getenv("EGRESS_PROXY_KEY"))
-	if len(key) < 32 {
-		return errors.New("EGRESS_PROXY_KEY must be at least 32 bytes")
-	}
 	ttl, err := time.ParseDuration(env("SECRET_CACHE_TTL", "30s"))
 	if err != nil {
 		return err
@@ -88,6 +88,14 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	ca, err := egressproxy.EnsureCA(ctx, core, podNS, env("CA_SECRET", "aktis-egress-ca"), env("CA_CONFIGMAP", "aktis-egress-ca"), roots)
+	if err != nil {
+		return err
+	}
+
+	// Read once: core-controller derives run credentials from the same
+	// Secret, so rotating it means restarting the proxy (and in-flight runs
+	// lose their credential).
+	key, err := egressproxy.EnsureKey(ctx, core, podNS, env("KEY_SECRET", "aktis-egress-proxy-key"), env("KEY_SECRET_KEY", "key"))
 	if err != nil {
 		return err
 	}
@@ -141,16 +149,28 @@ func run(log *slog.Logger) error {
 		ReadHeaderTimeout: 30 * time.Second,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelDebug),
 	}
+	grace, err := time.ParseDuration(env("SHUTDOWN_GRACE", "110s"))
+	if err != nil {
+		return err
+	}
+	drained := make(chan struct{})
 	go func() {
+		defer close(drained)
 		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		// Out of the Service first, then stop accepting, then wait for the
+		// tunnels and intercepted sessions in flight (model streams,
+		// `git push`): Shutdown alone does not see hijacked connections.
+		ready.Store(false)
+		shutdown, cancel := context.WithTimeout(context.Background(), grace)
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
+		proxy.Drain(shutdown)
 		_ = adminSrv.Shutdown(shutdown)
 	}()
 	log.Info("egress proxy listening", "addr", srv.Addr, "namespace", watchNS)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-drained
 	return nil
 }

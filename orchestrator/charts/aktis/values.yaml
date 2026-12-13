@@ -356,6 +356,11 @@ mcp-broker:
 #
 # Off restores the previous behaviour: no NetworkPolicy, no proxy, and the
 # runtime's secretEnv/per-run credentials reach the pod as real values.
+#
+# Upgrading from a release without egress: an AgentRuntime or Agent with no
+# egressPolicyRefs (anything not from community-components) reaches only its
+# implied origins and its first run fails with 403s. Add EgressPolicies for
+# it first, or set enabled: false (README.md § Notable behaviors).
 # ---------------------------------------------------------------------------
 egress:
   enabled: true
@@ -376,9 +381,15 @@ egress:
       memory: 64Mi
     limits:
       memory: 256Mi
-  # Generated once on install and kept (lookup) if empty. Set to manage it
-  # yourself: a Secret with the key below, at least 32 random bytes. Rotating
-  # it invalidates the proxy credential of runs in flight.
+  # How long a stopping proxy pod waits for open tunnels and intercepted
+  # sessions (model streams, git pushes) to finish before closing them.
+  terminationGracePeriodSeconds: 120
+  # HMAC key run credentials are derived from. Empty name: the proxy creates
+  # <release>-egress-proxy-key on first start and reuses it (never rendered by
+  # Helm, so Argo CD syncs don't rotate it). Set it to manage the key yourself:
+  # a Secret with the key below, at least 32 bytes, in the release namespace.
+  # Rotating it means restarting the proxy, and runs in flight lose their
+  # proxy credential.
   keySecret:
     name: ""
     key: key
