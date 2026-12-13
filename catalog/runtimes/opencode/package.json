@@ -1,0 +1,25 @@
+{
+  "name": "runtime-opencode",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Generic opencode runtime (ADR 0065 §4): the agent SDK plus the opencode CLI (driven as a loopback `opencode serve`), configured entirely by the run's config (system prompt, model, MCP tools, skills) and running a built-in @aktis/swe workflow picked by runtimeOptions.workflow. No baked-in agent prompts.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aktis/agent-runtime": "0.1.0",
+    "@aktis/messaging": "0.1.0",
+    "@aktis/swe": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.16.5",
+    "typescript": "^5.6.2",
+    "vitest": "^4.0.0"
+  }
+}

@@ -420,5 +420,5 @@ email channel, and `sender` providers other than `github`.
   continuation mechanisms the conversational path reuses unchanged.
 - [docs/adr/0018](adr/0018-github-app-auth-fallback.md) — the GitHub App
   auth mechanism `@aktis/github-app-auth` gives
-  `catalog/agents/opencode-swe-agent`, which the gateway implements in Go
+  the SWE workflow (`framework/swe`), which the gateway implements in Go
   (`orchestrator/engines/temporal/internal/integrationgw/github`).

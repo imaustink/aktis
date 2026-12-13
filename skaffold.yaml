@@ -97,12 +97,12 @@ build:
         dependencies:
           dockerfile:
             path: catalog/tools/image-gen/Dockerfile
-    - image: opencode-swe-agent
+    - image: runtime-opencode
       custom:
-        buildCommand: ./scripts/cluster/build-image.sh -f catalog/agents/opencode-swe-agent/Dockerfile
+        buildCommand: ./scripts/cluster/build-image.sh -f catalog/runtimes/opencode/Dockerfile
         dependencies:
           dockerfile:
-            path: catalog/agents/opencode-swe-agent/Dockerfile
+            path: catalog/runtimes/opencode/Dockerfile
     # One Dockerfile, four runtimes via --build-arg (mirrors dev-up.sh).
     - image: localtool-executor-node
       context: orchestrator/sidecars/localtool-executor
@@ -185,7 +185,7 @@ deploy:
         setValueTemplates:
           recipeScraper.image: "{{.IMAGE_FULLY_QUALIFIED_recipe_scraper}}"
           recipePublisher.image: "{{.IMAGE_FULLY_QUALIFIED_recipe_publisher}}"
-          opencodeSweAgent.image: "{{.IMAGE_FULLY_QUALIFIED_opencode_swe_agent}}"
+          opencodeSweAgent.image: "{{.IMAGE_FULLY_QUALIFIED_runtime_opencode}}"
           webSearch.image: "{{.IMAGE_FULLY_QUALIFIED_web_search}}"
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -252,12 +252,12 @@ profiles:
             dependencies:
               dockerfile:
                 path: orchestrator/apps/fake-mcp-server/Dockerfile
-        - image: opencode-swe-agent
+        - image: runtime-opencode
           custom:
-            buildCommand: ./scripts/cluster/build-image.sh -f catalog/agents/opencode-swe-agent/Dockerfile
+            buildCommand: ./scripts/cluster/build-image.sh -f catalog/runtimes/opencode/Dockerfile
             dependencies:
               dockerfile:
-                path: catalog/agents/opencode-swe-agent/Dockerfile
+                path: catalog/runtimes/opencode/Dockerfile
         # Needed by the community-components release below: its Tool/Agent CRs
         # pin image tags, and a release deployed without freshly-built tags
         # leaves AgentRun pods stuck in ImagePullBackOff on a stale tag that
@@ -296,12 +296,12 @@ profiles:
         # reference the stub's providers are kept in step with, and its CR pins
         # an image tag -- a release deployed without a freshly-built one leaves
         # the tag dangling in the cluster.
-        - image: claude-code-swe-agent
+        - image: runtime-claude-code
           custom:
-            buildCommand: ./scripts/cluster/build-image.sh -f catalog/agents/claude-code-swe-agent/Dockerfile
+            buildCommand: ./scripts/cluster/build-image.sh -f catalog/runtimes/claude-code/Dockerfile
             dependencies:
               dockerfile:
-                path: catalog/agents/claude-code-swe-agent/Dockerfile
+                path: catalog/runtimes/claude-code/Dockerfile
         # The chart defaults route every turn through the Temporal engine, and
         # the demo values turn on the LocalTool executor sidecars, so neither
         # set is optional here. Unbuilt, they only worked on a cluster that
@@ -457,10 +457,10 @@ profiles:
               stubAgent.image: "{{.IMAGE_FULLY_QUALIFIED_stub_agent}}"
               stubSweAgent.image: "{{.IMAGE_FULLY_QUALIFIED_stub_agent}}"
               fakeMcpServer.image: "{{.IMAGE_FULLY_QUALIFIED_fake_mcp_server}}"
-              claudeCodeSweAgent.image: "{{.IMAGE_FULLY_QUALIFIED_claude_code_swe_agent}}"
+              claudeCodeSweAgent.image: "{{.IMAGE_FULLY_QUALIFIED_runtime_claude_code}}"
               recipeScraper.image: "{{.IMAGE_FULLY_QUALIFIED_recipe_scraper}}"
               recipePublisher.image: "{{.IMAGE_FULLY_QUALIFIED_recipe_publisher}}"
-              opencodeSweAgent.image: "{{.IMAGE_FULLY_QUALIFIED_opencode_swe_agent}}"
+              opencodeSweAgent.image: "{{.IMAGE_FULLY_QUALIFIED_runtime_opencode}}"
               webSearch.image: "{{.IMAGE_FULLY_QUALIFIED_web_search}}"
 
   # no-push: for a `custom` cluster (docs/local-cluster.md) that has no

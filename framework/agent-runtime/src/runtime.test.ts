@@ -122,6 +122,7 @@ describe("runAgent start-up (contract v2)", () => {
       outcome: "verdict",
       identityMode: "app",
       captureContent: true,
+      runtimeOptions: { workflow: "swe", gh: { appSlug: "a" } },
     };
     await runAgent(
       async (s) => {
@@ -150,7 +151,7 @@ describe("runAgent start-up (contract v2)", () => {
       },
       { channel: new FakeChannel(), config: { ...config, telemetry: { otlpEndpoint: "http://c:4318" } } },
     );
-    expect(seen).toMatchObject({ readOnly: false, params: {}, tools: [], skills: [], telemetry: { captureContent: false } });
+    expect(seen).toMatchObject({ readOnly: false, params: {}, runtimeOptions: {}, tools: [], skills: [], telemetry: { captureContent: false } });
     for (const key of ["outcome", "identityMode", "model", "systemPrompt", "outputSchema", "maxIterations"]) {
       expect(seen, key).not.toHaveProperty(key);
     }

@@ -238,6 +238,11 @@ func (in *AgentRevisionSpec) DeepCopyInto(out *AgentRevisionSpec) {
 		*out = new(runtime.RawExtension)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.RuntimeOptions != nil {
+		in, out := &in.RuntimeOptions, &out.RuntimeOptions
+		*out = new(runtime.RawExtension)
+		(*in).DeepCopyInto(*out)
+	}
 	in.Access.DeepCopyInto(&out.Access)
 	if in.Identity != nil {
 		in, out := &in.Identity, &out.Identity
@@ -737,6 +742,11 @@ func (in *AgentTemplateSpec) DeepCopyInto(out *AgentTemplateSpec) {
 	}
 	if in.OutputSchema != nil {
 		in, out := &in.OutputSchema, &out.OutputSchema
+		*out = new(runtime.RawExtension)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.RuntimeOptions != nil {
+		in, out := &in.RuntimeOptions, &out.RuntimeOptions
 		*out = new(runtime.RawExtension)
 		(*in).DeepCopyInto(*out)
 	}

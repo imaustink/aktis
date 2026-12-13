@@ -238,8 +238,10 @@ mechanism at all. This means:
 
 ## opencode-swe-agent: a deliberately privileged agent
 
-`catalog/agents/opencode-swe-agent` (an agentic opencode CLI wrapper, calling Anthropic
-directly, that opens pull requests) is intentionally more privileged than the
+`opencode-swe-agent` (the SWE AgentTemplate on the generic opencode runtime,
+`catalog/runtimes/opencode`, calling Anthropic directly, that opens pull
+requests; `claude-code-swe-agent` is the same template on the Claude Code
+runtime and shares this boundary) is intentionally more privileged than the
 recipe tools, so it is classified `tier: privileged` and its trust boundary is
 documented here rather than assumed away. It replaces the earlier
 Copilot-CLI-based `copilot-swe`/`copilot-swe-agent` (see

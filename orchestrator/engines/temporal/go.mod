@@ -15,7 +15,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/google/cel-go v0.26.0
 	github.com/google/uuid v1.6.0
-	github.com/imaustink/aktis/framework/protocol/go v0.0.0-20261210154507-1528df4749b2
+	github.com/imaustink/aktis/framework/protocol/go v0.0.0-20261210172344-ca7e5793235e
 	github.com/qdrant/go-client v1.18.3
 	github.com/stretchr/testify v1.12.1
 	github.com/yuin/goldmark v1.7.13

@@ -225,6 +225,7 @@ func (cp *compiler) run(ctx context.Context) error {
 	cp.spec.Catalog = aktisv1alpha2.Catalog{Description: tpl.Description, Input: tpl.Input, OrchestratorPrompt: tpl.OrchestratorPrompt}
 	cp.spec.OutputSchema = tpl.OutputSchema.DeepCopy()
 	cp.spec.MaxIterations = tpl.MaxIterations
+	cp.spec.RuntimeOptions = tpl.RuntimeOptions.DeepCopy()
 	cp.spec.ApprovalTimeoutSeconds = tpl.ApprovalTimeoutSeconds
 
 	// System prompt.

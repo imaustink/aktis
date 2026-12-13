@@ -38,7 +38,8 @@
           "params": { "repo": "o/r", "pr": "12" },
           "outcome": "verdict",
           "identityMode": "user",
-          "captureContent": false
+          "captureContent": false,
+          "runtimeOptions": { "workflow": "swe", "github": { "appSlug": "my-app" }, "maxTurns": 40, "flags": [true, null] }
         }
       }
     },
@@ -53,6 +54,7 @@
     { "name": "config with a tool without name", "valid": false, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "config", "config": { "version": 2, "tools": [{ "description": "d" }] } } },
     { "name": "config with a skill without path", "valid": false, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "config", "config": { "version": 2, "skills": [{ "name": "git" }] } } },
     { "name": "config with a model without model", "valid": false, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "config", "config": { "version": 2, "model": { "provider": "anthropic" } } } },
+    { "name": "config with runtimeOptions that is not an object", "valid": false, "json": { "agent_run_id": "r1", "seq": 0, "ts": "t", "type": "config", "config": { "version": 2, "runtimeOptions": "swe" } } },
     { "name": "tool_result without ok", "valid": false, "json": { "agent_run_id": "r1", "seq": 5, "ts": "t", "type": "tool_result", "callId": "c1" } }
   ]
 }

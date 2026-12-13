@@ -49,20 +49,23 @@ jobs:
             agent-orchestrator:
               # A Go binary in the Temporal engine's module (cmd/agent-orchestrator).
               - 'orchestrator/engines/temporal/**'
-            opencode-swe-agent:
+            # The generic coding-CLI runtimes (docs/adr/0065 §4).
+            runtime-opencode:
               - 'package.json'
               - 'package-lock.json'
               - 'framework/messaging/**'
               - 'framework/agent-runtime/**'
               - 'framework/github-app-auth/**'
-              - 'catalog/agents/opencode-swe-agent/**'
-            claude-code-swe-agent:
+              - 'framework/swe/**'
+              - 'catalog/runtimes/opencode/**'
+            runtime-claude-code:
               - 'package.json'
               - 'package-lock.json'
               - 'framework/messaging/**'
               - 'framework/agent-runtime/**'
               - 'framework/github-app-auth/**'
-              - 'catalog/agents/claude-code-swe-agent/**'
+              - 'framework/swe/**'
+              - 'catalog/runtimes/claude-code/**'
             integration-gateway:
               # A Go binary in the Temporal engine's module (cmd/integration-gateway).
               - 'orchestrator/engines/temporal/**'

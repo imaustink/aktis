@@ -391,6 +391,12 @@ type AgentRunConfig struct {
 	IdentityMode *string `protobuf:"bytes,11,opt,name=identity_mode,json=identityMode,proto3,oneof" json:"identity_mode,omitempty"`
 	// Whether telemetry may record prompt and output text (ADR 0050 §5).
 	CaptureContent *bool `protobuf:"varint,12,opt,name=capture_content,json=captureContent,proto3,oneof" json:"capture_content,omitempty"`
+	// Free-form options for the runtime, from the AgentTemplate's
+	// `runtimeOptions` (ADR 0065 §4). The contract does not interpret them;
+	// each runtime documents the keys it reads (for the generic Claude Code
+	// and opencode runtimes, `workflow` selects a built-in workflow such as
+	// "swe").
+	RuntimeOptions *structpb.Struct `protobuf:"bytes,13,opt,name=runtime_options,json=runtimeOptions,proto3" json:"runtime_options,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -507,6 +513,13 @@ func (x *AgentRunConfig) GetCaptureContent() bool {
 		return *x.CaptureContent
 	}
 	return false
+}
+
+func (x *AgentRunConfig) GetRuntimeOptions() *structpb.Struct {
+	if x != nil {
+		return x.RuntimeOptions
+	}
+	return nil
 }
 
 // The model a run uses. Credentials are not here: they reach the runtime as
@@ -794,7 +807,7 @@ const file_aktis_protocol_v1_agent_protocol_proto_rawDesc = "" +
 	"\x06_errorJ\x04\b\t\x10\n" +
 	"J\x04\b\n" +
 	"\x10\vJ\x04\b\v\x10\fJ\x04\b\f\x10\rR\n" +
-	"request_idR\x06methodR\x04pathR\x04body\"\xf4\x05\n" +
+	"request_idR\x06methodR\x04pathR\x04body\"\xb6\x06\n" +
 	"\x0eAgentRunConfig\x12%\n" +
 	"\aversion\x18\x01 \x01(\rB\x06\xbaH\x03\xc8\x01\x01H\x00R\aversion\x88\x01\x01\x12(\n" +
 	"\rsystem_prompt\x18\x02 \x01(\tH\x01R\fsystemPrompt\x88\x01\x01\x122\n" +
@@ -808,7 +821,8 @@ const file_aktis_protocol_v1_agent_protocol_proto_rawDesc = "" +
 	"\aoutcome\x18\n" +
 	" \x01(\tH\x04R\aoutcome\x88\x01\x01\x12(\n" +
 	"\ridentity_mode\x18\v \x01(\tH\x05R\fidentityMode\x88\x01\x01\x12,\n" +
-	"\x0fcapture_content\x18\f \x01(\bH\x06R\x0ecaptureContent\x88\x01\x01\x1a9\n" +
+	"\x0fcapture_content\x18\f \x01(\bH\x06R\x0ecaptureContent\x88\x01\x01\x12@\n" +
+	"\x0fruntime_options\x18\r \x01(\v2\x17.google.protobuf.StructR\x0eruntimeOptions\x1a9\n" +
 	"\vParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\n" +
@@ -880,12 +894,13 @@ var file_aktis_protocol_v1_agent_protocol_proto_depIdxs = []int32{
 	5,  // 7: aktis.protocol.v1.AgentRunConfig.skills:type_name -> aktis.protocol.v1.SkillSpec
 	8,  // 8: aktis.protocol.v1.AgentRunConfig.output_schema:type_name -> google.protobuf.Struct
 	6,  // 9: aktis.protocol.v1.AgentRunConfig.params:type_name -> aktis.protocol.v1.AgentRunConfig.ParamsEntry
-	8,  // 10: aktis.protocol.v1.ToolSpec.input_schema:type_name -> google.protobuf.Struct
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	8,  // 10: aktis.protocol.v1.AgentRunConfig.runtime_options:type_name -> google.protobuf.Struct
+	8,  // 11: aktis.protocol.v1.ToolSpec.input_schema:type_name -> google.protobuf.Struct
+	12, // [12:12] is the sub-list for method output_type
+	12, // [12:12] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_aktis_protocol_v1_agent_protocol_proto_init() }

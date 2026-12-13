@@ -1,14 +1,14 @@
 {{- /*
-  One Skill per Claude Code skill claude-code-swe-agent binds (docs/adr/0051,
+  One Skill per skill the SWE AgentTemplate (agenttemplate-swe.yaml) binds (docs/adr/0051,
   0065): the vendored ones in claudeCodeSweAgent.skills, whose files come from
   claude-code-skills-configmaps.yaml, and claudeCodeSweAgent.extraSkills,
   whose ConfigMaps are managed outside this chart. The core-controller copies
   each bundle into the AgentRevision's skills ConfigMap and mounts it at
-  /etc/aktis/skills/<Skill name>, which the agent copies into
-  ~/.claude/skills at startup, so the Skill's name is the slash command
+  /etc/aktis/skills/<Skill name>, which the runtime copies into its CLI's
+  skills directory at startup, so the Skill's name is the slash command
   ("/implement ...").
 */ -}}
-{{- if .Values.claudeCodeSweAgent.enabled }}
+{{- if include "communityComponents.sweEnabled" . }}
 {{- range $name := .Values.claudeCodeSweAgent.skills }}
 ---
 apiVersion: {{ include "communityComponents.apiVersion" $ }}

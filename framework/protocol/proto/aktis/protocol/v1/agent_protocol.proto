@@ -262,6 +262,13 @@ message AgentRunConfig {
   optional string identity_mode = 11 [json_name = "identityMode"];
   // Whether telemetry may record prompt and output text (ADR 0050 §5).
   optional bool capture_content = 12 [json_name = "captureContent"];
+
+  // Free-form options for the runtime, from the AgentTemplate's
+  // `runtimeOptions` (ADR 0065 §4). The contract does not interpret them;
+  // each runtime documents the keys it reads (for the generic Claude Code
+  // and opencode runtimes, `workflow` selects a built-in workflow such as
+  // "swe").
+  google.protobuf.Struct runtime_options = 13 [json_name = "runtimeOptions"];
 }
 
 // The model a run uses. Credentials are not here: they reach the runtime as

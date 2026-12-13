@@ -149,6 +149,7 @@ What an agent does, portable across runtimes. Referenced by Agents
     the Agent, tool approval by `approvalDefault` and the bindings.
   - `systemPrompt` or `systemPromptFrom.configMapKeyRef` (**CEL:** not both).
   - `modelConfigRef` (`{name, namespace}`), `outputSchema` (JSON Schema), `maxIterations`.
+  - `runtimeOptions`: a free-form object for the runtime, passed through the revision into the run's `config` unchanged. The generic `claudeCode`/`opencode` runtimes read `workflow` (`task`, the default, or `swe`) and that workflow's settings (e.g. `{workflow: swe, github: {appSlug: my-app}}`); no credentials ([ADR 0065 §4](adr/0065-agent-runtime-cr-hierarchy.md#4-runtimes)). Apply the CRDs before the templates that set it: a CRD without the field prunes `runtimeOptions` on admission (so does an engine without it on the way to the run), and the run silently falls back to `task`. The runtime logs the resolved workflow (`[workflow] ...`) at start.
   - `approvalDefault` (Approval, for tools that set none), `approvalTimeoutSeconds`.
   - `tools[]` (ToolBinding, ≤128), `skills[]` (`skillRef{name}`, same namespace, ≤64), `subAgents[]` (`agentRef{name}`, `description`, ≤64).
 - **Status:** none; problems show on the Agents that use it.
@@ -191,7 +192,7 @@ before uninstalling or scaling it down; otherwise the namespace stays
   - `catalog`, `systemPrompt` (resolved from `systemPromptFrom`), `model` (`configRef`, `provider`, `model`, `endpoint`, `credential`).
   - `tools[]`, sorted: `name` (`<tool>`, or `<server>__<tool>` for an MCP tool, ≤64 chars), `kind`, `target`, `execution` (`job;local;agent`), `agent` (for `agent`: the Agent each call runs), `remoteName`, `description`, `input`, `inputSchema`, effective `approval`, effective `access`, `identity`, `grantedBy` (`template` or `skill:<ns>/<name>`).
   - `skills[]`: `name`, `skillRef`, `description`, `markdown` (inline skills), `files` (bundle paths), `ociReference`, `digest`, `path` (`/etc/aktis/skills/<name>`), `allowCallerTools`.
-  - `subAgents[]` (`name`, `description`, `grantedBy`), `outputSchema`, `maxIterations`, `approvalTimeoutSeconds`, `access`, `identity`, `observability`, `egress` (`origins` implied by the model endpoint; `deniedOrigins`, the bound MCP servers' origins, which the egress proxy removes from the run's allowlist whatever names them, so MCP tools go only through the workflow; `policyRefs` from runtime and Agent), `sourceDigest`. An MCP server on the model endpoint's origin is `Compatible=False/EgressOriginConflict`.
+  - `subAgents[]` (`name`, `description`, `grantedBy`), `outputSchema`, `maxIterations`, `runtimeOptions`, `approvalTimeoutSeconds`, `access`, `identity`, `observability`, `egress` (`origins` implied by the model endpoint; `deniedOrigins`, the bound MCP servers' origins, which the egress proxy removes from the run's allowlist whatever names them, so MCP tools go only through the workflow; `policyRefs` from runtime and Agent), `sourceDigest`. An MCP server on the model endpoint's origin is `Compatible=False/EgressOriginConflict`.
 - **Status:** `skillsConfigMap` (`<revision>-skills`, owned by the revision; holds every file-based skill's files for pod runtimes), `Ready`.
 - **Engine limits on `tools[]`:** the engine runs a revision's tools by name: a Tool in its catalog namespace (`catalog.namespace`, else the release namespace) and an MCPServer through the mcp-broker in the MCP namespace (`global.knowledgeBaseNamespace` / `mcp-broker.mcpNamespace`, else the catalog namespace). So it does not offer a Tool entry whose `target` is outside the catalog namespace, or an MCPServer entry whose `target` is outside the MCP namespace (an object shared through `allowedNamespaces`): running the same-named object of its own namespace would apply this entry's approval and access to a different tool. It also does not offer an `execution: agent` entry yet: there is no dispatch path for it, and a ToolRun of it fails `ToolNotJob`. Neither is offered to the builtin loop or listed in a pod runtime's `config.tools`.
 - **Read by:** the engine (the run's `config` message) and `agentrun_controller.go` (the Job).
@@ -296,8 +297,9 @@ reason shown):
 | Model provider | `openai`, `openai-compatible` (`ProviderUnsupported`) | `anthropic` (`ProviderUnsupported`) | any | any |
 | Skills | `markdown`/`markdownFrom` only (`SkillSourceUnsupported`) | any (files under `/etc/aktis/skills`) | any | any |
 | Tools, MCP tools, sub-agents | yes | yes (MCP shim) | yes (MCP shim) | yes, if it implements contract v2 |
-| `outputSchema`, approval | enforced by the workflow | same | same | same |
-| `maxIterations` | loop limit | passed in `config` | passed in `config` | passed in `config` |
+| `outputSchema`, approval | enforced by the workflow | approval enforced; `outputSchema` validated by the `task` workflow, ignored by `swe` | same | same |
+| `maxIterations` | loop limit | passed in `config` (`--max-turns`) | passed in `config` (agent `steps`) | passed in `config` |
+| `runtimeOptions` | ignored | passed in `config`; `workflow` picks `task` or `swe` | same | passed in `config` |
 
 ---
 

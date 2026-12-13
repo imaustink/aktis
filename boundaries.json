@@ -23,8 +23,10 @@
     { "path": "framework/messaging", "layer": "framework" },
     { "path": "framework/agent-runtime", "layer": "framework" },
     { "path": "framework/github-app-auth", "layer": "framework" },
+    { "path": "framework/swe", "layer": "framework" },
 
     { "path": "catalog/agents/*", "layer": "catalog" },
+    { "path": "catalog/runtimes/*", "layer": "catalog" },
     { "path": "catalog/tools/*", "layer": "catalog" },
     { "path": "catalog/tools-local/*", "layer": "catalog" },
 

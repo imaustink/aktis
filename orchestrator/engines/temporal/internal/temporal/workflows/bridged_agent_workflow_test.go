@@ -873,6 +873,7 @@ func TestBridgedAgentSendsConfigThenGoalOnReady(t *testing.T) {
 	agent.Model = &catalog.ModelRef{Provider: "anthropic", Model: "claude-sonnet-4-5"}
 	agent.MaxIterations = 30
 	agent.OutputSchema = []byte(`{"type":"object"}`)
+	agent.RuntimeOptions = []byte(`{"workflow":"swe","github":{"appSlug":"my-app"}}`)
 	agent.Skills = []catalog.AgentSkill{{Name: "triage", Path: "/etc/aktis/skills/triage"}}
 	agent.Tools = []catalog.AgentTool{
 		{Name: "kubectl-readonly", Kind: catalog.ToolKindTool, Target: "kubectl-readonly", Execution: "job", Approval: "always", Description: "read the cluster"},
@@ -903,6 +904,7 @@ func TestBridgedAgentSendsConfigThenGoalOnReady(t *testing.T) {
 	require.Equal(t, "claude-sonnet-4-5", cfg.Model.Model)
 	require.Equal(t, uint32(30), cfg.MaxIterations)
 	require.JSONEq(t, `{"type":"object"}`, string(cfg.OutputSchema))
+	require.JSONEq(t, `{"workflow":"swe","github":{"appSlug":"my-app"}}`, string(cfg.RuntimeOptions))
 	require.Equal(t, []agentrun.SkillConfig{{Name: "triage", Path: "/etc/aktis/skills/triage"}}, cfg.Skills)
 	require.Len(t, cfg.Tools, 2)
 	require.Equal(t, "kubectl-readonly", cfg.Tools[0].Name)
