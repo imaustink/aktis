@@ -182,6 +182,12 @@ func parseClaudeLogin(raw string) (*claudeLogin, error) {
 	return l, nil
 }
 
+// usable: a login that still authenticates (unknown expiry counts as
+// usable; Anthropic's 401 then says otherwise).
+func (l *claudeLogin) usable(now time.Time) bool {
+	return l != nil && (l.expiresAt.IsZero() || now.Before(l.expiresAt))
+}
+
 // due: inside the margin of expiry, or of unknown expiry.
 func (l *claudeLogin) due(now time.Time) bool {
 	return l.expiresAt.IsZero() || !now.Before(l.expiresAt.Add(-claudeRefreshMargin))
@@ -399,7 +405,16 @@ func (c *claudeLogins) get(ctx context.Context, creds *credentials, run *agentRu
 
 	c.mu.Lock()
 	delete(c.flights, key)
-	if f.err == nil {
+	if f.err != nil && readFailure(f.err) && prev.usable(c.now()) {
+		// An API server that cannot be read does not take away a login that
+		// still works: serve it to this caller and every waiter, and wait
+		// claudeAskEvery before reading again. A login that is gone (its
+		// Secret, key or the run's link removed) is not served on.
+		c.log.Warn("claudeOAuth: could not reload a login; serving the cached one", "login", key, "retryAfter", claudeAskEvery.String(), "error", f.err.Error())
+		c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "reload", "outcome", "failed")
+		f.login, f.err = prev, nil
+		c.failedAt[key] = c.now()
+	} else if f.err == nil {
 		c.cache[key] = f.login
 		delete(c.force, key)
 		delete(c.rejected, key)
@@ -412,7 +427,7 @@ func (c *claudeLogins) get(ctx context.Context, creds *credentials, run *agentRu
 func (c *claudeLogins) parse(raw, source string) (*claudeLogin, error) {
 	l, err := parseClaudeLogin(strings.TrimSpace(raw))
 	if err != nil {
-		return nil, &credentialError{fmt.Sprintf("claudeOAuth %s: %v", source, err)}
+		return nil, &credentialError{msg: fmt.Sprintf("claudeOAuth %s: %v", source, err), cause: err}
 	}
 	l.fetched = c.now()
 	return l, nil
@@ -515,7 +530,7 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 	if c.writer == nil {
 		raw, err := c.store.SecretValue(ctx, ns, ref.Name, ref.Key)
 		if err != nil {
-			return nil, &credentialError{fmt.Sprintf("claudeOAuth %s: %v", source, err)}
+			return nil, &credentialError{msg: fmt.Sprintf("claudeOAuth %s: %v", source, err), cause: err}
 		}
 		return c.parse(string(raw), source)
 	}
@@ -523,7 +538,7 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 	for {
 		sec, err := c.writer.SecretObject(ctx, ns, ref.Name)
 		if err != nil {
-			return nil, &credentialError{fmt.Sprintf("claudeOAuth %s: %v", source, err)}
+			return nil, &credentialError{msg: fmt.Sprintf("claudeOAuth %s: %v", source, err), cause: err}
 		}
 		l, err := c.parse(string(sec.Data[ref.Key]), source)
 		if err != nil {
@@ -575,8 +590,8 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 	}
 }
 
-// backOff: a Secret login that could not be refreshed (a failed exchange, a
-// lease it cannot take or never got) is served as it is, with no further
+// backOff: a login that could not be refreshed (a failed exchange, a lease
+// it cannot take or never got) or reloaded is served as it is, with no further
 // attempt, for claudeAskEvery.
 func (c *claudeLogins) backOff(key string) {
 	c.mu.Lock()

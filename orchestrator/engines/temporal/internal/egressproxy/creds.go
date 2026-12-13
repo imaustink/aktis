@@ -3,7 +3,9 @@ package egressproxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/githubapp"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // credentials resolves an auth candidate to the credential for one run.
@@ -24,10 +27,26 @@ type credentials struct {
 
 // credentialError is a credential the proxy could not produce for a run. Its
 // message is safe to return to the pod and to log: it names sources, never
-// values.
-type credentialError struct{ msg string }
+// values. cause, when set, is the read that failed (never sent to the pod).
+type credentialError struct {
+	msg   string
+	cause error
+}
 
 func (e *credentialError) Error() string { return e.msg }
+func (e *credentialError) Unwrap() error { return e.cause }
+
+// readFailure: err is the API server failing to answer (down, slow,
+// throttling), not a credential that is missing or malformed. A cached
+// credential outlives the first and not the second.
+func readFailure(err error) bool {
+	var st apierrors.APIStatus
+	if errors.As(err, &st) {
+		return !apierrors.IsNotFound(err)
+	}
+	var ne net.Error
+	return errors.As(err, &ne) || errors.Is(err, context.DeadlineExceeded)
+}
 
 func (c *credentials) value(ctx context.Context, run *agentRun, rev *agentRevision, cand *authCandidate) (string, error) {
 	a := cand.auth
@@ -35,7 +54,7 @@ func (c *credentials) value(ctx context.Context, run *agentRun, rev *agentRevisi
 	case a.SecretKeyRef != nil:
 		v, err := c.store.SecretValue(ctx, cand.namespace, a.SecretKeyRef.Name, a.SecretKeyRef.Key)
 		if err != nil {
-			return "", &credentialError{fmt.Sprintf("secretKeyRef %s/%s: %v", cand.namespace, a.SecretKeyRef.Name, err)}
+			return "", &credentialError{msg: fmt.Sprintf("secretKeyRef %s/%s: %v", cand.namespace, a.SecretKeyRef.Name, err)}
 		}
 		return strings.TrimSpace(string(v)), nil
 	case a.IdentityProvider != "":
@@ -48,9 +67,9 @@ func (c *credentials) value(ctx context.Context, run *agentRun, rev *agentRevisi
 		return c.serviceAccounts.token(ctx, run)
 	case a.PocketIDPasskey != nil:
 		// A session cookie, set by forward on its own paths; never a header.
-		return "", &credentialError{"pocketIDPasskey sets no header"}
+		return "", &credentialError{msg: "pocketIDPasskey sets no header"}
 	}
-	return "", &credentialError{"auth has no source"}
+	return "", &credentialError{msg: "auth has no source"}
 }
 
 // Lifetime of a minted ServiceAccount token, and how long before expiry a
@@ -91,7 +110,7 @@ func (s *serviceAccountTokens) token(ctx context.Context, run *agentRun) (string
 	ns := run.Metadata.Namespace
 	pod := s.store.RunPod(ns, run.Metadata.Name)
 	if pod == nil {
-		return "", &credentialError{"serviceAccountToken: the run has no running pod"}
+		return "", &credentialError{msg: "serviceAccountToken: the run has no running pod"}
 	}
 	key := ns + "/" + pod.ServiceAccount + "/" + pod.UID
 
@@ -119,7 +138,7 @@ func (s *serviceAccountTokens) token(ctx context.Context, run *agentRun) (string
 
 	tok, expires, err := s.store.ServiceAccountToken(ctx, ns, pod, serviceAccountTokenTTL)
 	if err != nil {
-		return "", &credentialError{fmt.Sprintf("serviceAccountToken: %v", err)}
+		return "", &credentialError{msg: fmt.Sprintf("serviceAccountToken: %v", err)}
 	}
 	if expires.IsZero() {
 		expires = s.now().Add(serviceAccountTokenTTL)
@@ -151,7 +170,7 @@ func (c *credentials) identityProviderValue(ctx context.Context, run *agentRun, 
 		return "", err
 	}
 	if idp == nil || idp.Spec.EnvVar == "" {
-		return "", &credentialError{fmt.Sprintf("IdentityProvider %s/%s not found", ns, provider)}
+		return "", &credentialError{msg: fmt.Sprintf("IdentityProvider %s/%s not found", ns, provider)}
 	}
 	env := idp.Spec.EnvVar
 	refs := run.Spec.SecretEnv
@@ -164,11 +183,11 @@ func (c *credentials) identityProviderValue(ctx context.Context, run *agentRun, 
 		}
 		v, err := c.store.SecretValue(ctx, ns, e.SecretRef.Name, e.SecretRef.Key)
 		if err != nil {
-			return "", &credentialError{fmt.Sprintf("identityProvider %s: %v", provider, err)}
+			return "", &credentialError{msg: fmt.Sprintf("identityProvider %s: %v", provider, err), cause: err}
 		}
 		return strings.TrimSpace(string(v)), nil
 	}
-	return "", &credentialError{fmt.Sprintf("this run has no %s credential (identityProvider %s): the caller has not linked it, or the run acts as the agent", env, provider)}
+	return "", &credentialError{msg: fmt.Sprintf("this run has no %s credential (identityProvider %s): the caller has not linked it, or the run acts as the agent", env, provider)}
 }
 
 // defaultReadOnlyPermissions is a read-only run's GitHub token ceiling:
@@ -241,14 +260,14 @@ func (g *gitHubApps) token(ctx context.Context, namespace string, app *egressGit
 	}
 	if installation == "" {
 		if repo == "" {
-			return "", &credentialError{"githubApp: no installationId and the run has no target repository to look the installation up from"}
+			return "", &credentialError{msg: "githubApp: no installationId and the run has no target repository to look the installation up from"}
 		}
 		if installation, err = g.installationFor(ctx, apiURL, appID, key, owner, repo); err != nil {
 			return "", err
 		}
 	}
 	if _, err := strconv.ParseUint(installation, 10, 64); err != nil {
-		return "", &credentialError{"githubApp: installation id is not a number"}
+		return "", &credentialError{msg: "githubApp: installation id is not a number"}
 	}
 
 	readOnly := run.Spec.ReadOnly
@@ -292,7 +311,7 @@ func (g *gitHubApps) token(ctx context.Context, namespace string, app *egressGit
 	tok, err := githubapp.MintInstallationToken(ctx, g.http, githubapp.Credentials{AppID: appID, PrivateKey: key, InstallationID: installation}, apiURL, g.now(), opts)
 	if err != nil {
 		// The error carries GitHub's response body, not the key or a token.
-		return "", &credentialError{fmt.Sprintf("githubApp: %v", err)}
+		return "", &credentialError{msg: fmt.Sprintf("githubApp: %v", err)}
 	}
 	expires, err := time.Parse(time.RFC3339, tok.ExpiresAt)
 	if err != nil {
@@ -318,7 +337,7 @@ func permissionsKey(p map[string]string) string {
 func (g *gitHubApps) secret(ctx context.Context, namespace string, ref secretKeySelector, field string) (string, error) {
 	v, err := g.store.SecretValue(ctx, namespace, ref.Name, ref.Key)
 	if err != nil {
-		return "", &credentialError{fmt.Sprintf("githubApp %s: %v", field, err)}
+		return "", &credentialError{msg: fmt.Sprintf("githubApp %s: %v", field, err)}
 	}
 	return strings.TrimSpace(string(v)), nil
 }
@@ -335,7 +354,7 @@ func (g *gitHubApps) installationFor(ctx context.Context, apiURL, appID, key, ow
 	g.mu.Unlock()
 	jwt, err := githubapp.SignAppJWT(appID, key, g.now())
 	if err != nil {
-		return "", &credentialError{"githubApp: " + err.Error()}
+		return "", &credentialError{msg: "githubApp: " + err.Error()}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL+"/repos/"+owner+"/"+repo+"/installation", nil)
 	if err != nil {
@@ -345,17 +364,17 @@ func (g *gitHubApps) installationFor(ctx context.Context, apiURL, appID, key, ow
 	req.Header.Set("Accept", "application/vnd.github+json")
 	res, err := g.http.Do(req)
 	if err != nil {
-		return "", &credentialError{"githubApp: installation lookup: " + err.Error()}
+		return "", &credentialError{msg: "githubApp: installation lookup: " + err.Error()}
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return "", &credentialError{fmt.Sprintf("githubApp: the App is not installed on %s/%s (%d)", owner, repo, res.StatusCode)}
+		return "", &credentialError{msg: fmt.Sprintf("githubApp: the App is not installed on %s/%s (%d)", owner, repo, res.StatusCode)}
 	}
 	var body struct {
 		ID int64 `json:"id"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&body); err != nil || body.ID == 0 {
-		return "", &credentialError{"githubApp: installation lookup returned no id"}
+		return "", &credentialError{msg: "githubApp: installation lookup returned no id"}
 	}
 	id := strconv.FormatInt(body.ID, 10)
 	g.mu.Lock()

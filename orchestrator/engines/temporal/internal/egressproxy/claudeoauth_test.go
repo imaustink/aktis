@@ -37,6 +37,8 @@ type writableStore struct {
 	// forbid makes every update fail as the API server does for a Secret
 	// outside egress.writableSecrets.
 	forbid atomic.Bool
+	// failReads makes every Secret read fail, as an API server that is down.
+	failReads atomic.Bool
 }
 
 func newWritableStore() *writableStore {
@@ -45,6 +47,9 @@ func newWritableStore() *writableStore {
 
 func (w *writableStore) SecretObject(_ context.Context, ns, name string) (*corev1.Secret, error) {
 	w.reads.Add(1)
+	if w.failReads.Load() {
+		return nil, apierrors.NewServiceUnavailable("apiserver down")
+	}
 	w.wmu.Lock()
 	defer w.wmu.Unlock()
 	k := ns + "/" + name
@@ -701,6 +706,47 @@ func TestClaudeOAuthUnleasableSecretBacksOff(t *testing.T) {
 	get(t, c, "https://api.anthropic.com/v1/x", map[string]string{"Authorization": "Bearer " + placeholder})
 	if n := st.reads.Load(); n != 2 {
 		t.Fatalf("after claudeAskEvery the Secret was read %d times in all, want 2", n)
+	}
+}
+
+func TestClaudeOAuthFailedReloadServesTheCachedLogin(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-unused")
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	var mu sync.Mutex
+	now := time.Now()
+	h.server.creds.claude.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-OK", "sk-ant-ort-1", now.Add(8*time.Hour)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	placeholder := claudeOAuthPlaceholder(testNS, login)
+	c := h.runClient("run-a")
+	hdr := map[string]string{"Authorization": "Bearer " + placeholder}
+
+	if code, _ := get(t, c, "https://api.anthropic.com/v1/x", hdr); code != 200 {
+		t.Fatalf("first request: %d", code)
+	}
+	st.failReads.Store(true)
+	advance(claudeRecheck)
+	for i := 0; i < 4; i++ {
+		if code, _ := get(t, c, "https://api.anthropic.com/v1/x", hdr); code != 200 {
+			t.Fatalf("request %d while the API server is down: %d, want the cached login served", i, code)
+		}
+	}
+	if up.last().auth != "Bearer sk-ant-oat-OK" {
+		t.Fatalf("upstream got %q", up.last().auth)
+	}
+	if n := st.reads.Load(); n != 2 {
+		t.Fatalf("the Secret was read %d times, want 2 (one load, one failed reload, then a pause)", n)
+	}
+
+	// Once the cached login has expired there is nothing left to serve.
+	advance(9 * time.Hour)
+	if code, _ := get(t, c, "https://api.anthropic.com/v1/x", hdr); code != http.StatusBadGateway {
+		t.Fatalf("with an expired login and no API server: %d, want 502", code)
 	}
 }
 

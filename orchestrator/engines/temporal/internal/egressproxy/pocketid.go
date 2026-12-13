@@ -411,7 +411,7 @@ func (p *pocketIDLogins) invalidate(key, token string) {
 }
 
 func pocketIDErr(format string, args ...any) error {
-	return &credentialError{"pocketIDPasskey: " + fmt.Sprintf(format, args...)}
+	return &credentialError{msg: "pocketIDPasskey: " + fmt.Sprintf(format, args...)}
 }
 
 // login runs one WebAuthn login against origin.
