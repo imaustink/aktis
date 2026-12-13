@@ -639,7 +639,14 @@ func handleBridgedToolCall(
 	}
 
 	if toolNeedsApproval(*tool) {
-		if d := requestAgentApproval(ctx, up, prompts, msg.Tool, agentApprovalTimeout(in.Agent)); d != approval.DecisionApproved {
+		// A turn that arrived before this question goes down to the agent as
+		// the next prompt, as it would have from the main loop.
+		deliver := func(p AgentPrompt) {
+			if err := send(activities.AgentDownInput{Type: agentrun.DownPrompt, Message: p.Message}); err != nil {
+				workflow.GetLogger(ctx).Warn("could not deliver prompt to agent", "runId", runID, "error", err)
+			}
+		}
+		if d := requestAgentApproval(ctx, up, prompts, deliver, msg.Tool, agentApprovalTimeout(in.Agent)); d != approval.DecisionApproved {
 			answer(false, "", approvalRefusal(d))
 			return
 		}
