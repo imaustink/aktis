@@ -942,7 +942,7 @@ func TestBridgedAgentRefusesAnOldRuntime(t *testing.T) {
 func TestBridgedAgentConfigErrorStopsTheRun(t *testing.T) {
 	le := newLoopEnv(t)
 	agent := bridgedAgent()
-	agent.FileSkills = []string{""} // a skill with no name violates the contract
+	agent.Skills = []catalog.AgentSkill{{}} // a skill with no name violates the contract
 	le.agents = []catalog.AgentDescriptor{agent}
 	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
 
