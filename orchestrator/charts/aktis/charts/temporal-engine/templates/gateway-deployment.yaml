@@ -98,6 +98,10 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.callback.secretName }}
                   key: {{ .Values.callback.secretKey }}
+            # Also accept the master key itself, for runs launched before
+            # per-run keys (their pods hold it). Off once those have finished.
+            - name: CALLBACK_ACCEPT_MASTER_KEY
+              value: {{ .Values.callback.acceptMasterKey | quote }}
             {{- end }}
             {{- with .Values.gateway.senderAssertion.secretName }}
             # Signed sender assertion (docs/adr/0030 §6). With this set, a sender

@@ -69,7 +69,7 @@ type downResponse struct {
 
 func (s *CallbackServer) handleAgentUp(c *gin.Context) {
 	workflowID, runID := c.Param("workflowID"), c.Param("jobID")
-	raw, ok := s.readSigned(c, workflowID, runID, maxCallbackBody)
+	raw, _, ok := s.readSigned(c, workflowID, runID, maxCallbackBody)
 	if !ok {
 		return
 	}
@@ -108,7 +108,7 @@ func (s *CallbackServer) handleAgentDown(c *gin.Context) {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "this gateway cannot query workflows"})
 		return
 	}
-	raw, ok := s.readSigned(c, workflowID, runID, maxDownRequestBody)
+	raw, key, ok := s.readSigned(c, workflowID, runID, maxDownRequestBody)
 	if !ok {
 		return
 	}
@@ -137,11 +137,11 @@ func (s *CallbackServer) handleAgentDown(c *gin.Context) {
 				}
 				resp.Messages = append(resp.Messages, wire)
 			}
-			s.writeSignedDown(c, workflowID, runID, resp)
+			s.writeSignedDown(c, key, runID, resp)
 			return
 		}
 		if time.Now().Add(s.downPollInterval).After(deadline) {
-			s.writeSignedDown(c, workflowID, runID, downResponse{Messages: []json.RawMessage{}})
+			s.writeSignedDown(c, key, runID, downResponse{Messages: []json.RawMessage{}})
 			return
 		}
 		select {
@@ -152,17 +152,17 @@ func (s *CallbackServer) handleAgentDown(c *gin.Context) {
 	}
 }
 
-// writeSignedDown answers a down poll 200 with resp, signed with the run's
-// key (the only one its pod holds) over the exact body sent so the agent can
-// verify it before use.
-func (s *CallbackServer) writeSignedDown(c *gin.Context, workflowID, runID string, resp downResponse) {
+// writeSignedDown answers a down poll 200 with resp, signed with key (the one
+// the poll verified with, so the pod holds it) over the exact body sent so
+// the agent can verify it before use.
+func (s *CallbackServer) writeSignedDown(c *gin.Context, key, runID string, resp downResponse) {
 	body, err := json.Marshal(resp)
 	if err != nil {
 		log.Printf("[agent-channel] %s: cannot encode down response: %v", runID, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "cannot encode down response"})
 		return
 	}
-	c.Header(messaging.SignatureHeader, messaging.Sign(messaging.DeriveRunKey(s.master, messaging.AgentRunKey, workflowID, runID), body))
+	c.Header(messaging.SignatureHeader, messaging.Sign(key, body))
 	c.Data(http.StatusOK, "application/json; charset=utf-8", body)
 }
 
@@ -197,24 +197,26 @@ func (s *CallbackServer) queryOutbox(ctx context.Context, workflowID string, aft
 }
 
 // readSigned reads a body of at most limit bytes and verifies its signature
-// with the key of the agent run the path names, answering the request itself
-// when either fails. The key binds the workflow ID too: the down poll reads
-// that workflow's outbox, so one run's key must not open another workflow's.
-func (s *CallbackServer) readSigned(c *gin.Context, workflowID, runID string, limit int64) ([]byte, bool) {
+// with the key of the agent run the path names (or, with the fallback on,
+// the master key), answering the request itself when either fails. It
+// returns the key that verified. The run key binds the workflow ID too: the
+// down poll reads that workflow's outbox, so one run's key must not open
+// another workflow's.
+func (s *CallbackServer) readSigned(c *gin.Context, workflowID, runID string, limit int64) ([]byte, string, bool) {
 	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, limit+1))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "read body: " + err.Error()})
-		return nil, false
+		return nil, "", false
 	}
 	if int64(len(raw)) > limit {
 		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "body too large"})
-		return nil, false
+		return nil, "", false
 	}
 	// Signature over the exact raw body, before any parsing.
-	key := messaging.DeriveRunKey(s.master, messaging.AgentRunKey, workflowID, runID)
-	if err := messaging.Verify(key, raw, c.GetHeader(messaging.SignatureHeader)); err != nil {
+	key, ok := s.verifyRun(messaging.AgentRunKey, workflowID, runID, raw, c.GetHeader(messaging.SignatureHeader))
+	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "signature verification failed"})
-		return nil, false
+		return nil, "", false
 	}
-	return raw, true
+	return raw, key, true
 }

@@ -105,6 +105,27 @@ func TestCallbackDeliversSignal(t *testing.T) {
 	require.Equal(t, "succeeded", signaler.event.Type)
 }
 
+// A tool Job launched before run keys signs with the master key: accepted
+// (and counted) with the fallback on, 401 with it off. A run-key event is
+// accepted either way.
+func TestToolCallbackMasterKeyFallback(t *testing.T) {
+	body := []byte(`{"job_id":"run-1","seq":2,"ts":"t","type":"succeeded","result":"done"}`)
+	const path = "/callback/conversation-abc/run-1"
+
+	signaler := &fakeSignaler{}
+	on := gateway.NewCallbackServer(signaler, testSecret).WithMasterKeyFallback(true)
+	require.Equal(t, http.StatusAccepted, postSignedWith(on.Handler(), path, testSecret, body).Code)
+	require.Equal(t, http.StatusAccepted, post(t, on.Handler(), path, body, true).Code)
+	require.Equal(t, 2, signaler.calls)
+	require.EqualValues(t, 1, on.MasterKeyAcceptances())
+
+	signaler = &fakeSignaler{}
+	off := gateway.NewCallbackServer(signaler, testSecret).WithMasterKeyFallback(false)
+	require.Equal(t, http.StatusUnauthorized, postSignedWith(off.Handler(), path, testSecret, body).Code)
+	require.Equal(t, http.StatusAccepted, post(t, off.Handler(), path, body, true).Code)
+	require.Equal(t, 1, signaler.calls)
+}
+
 func TestCallbackRejectsBadSignature(t *testing.T) {
 	signaler := &fakeSignaler{}
 	handler := gateway.NewCallbackServer(signaler, testSecret).Handler()

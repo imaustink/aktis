@@ -214,6 +214,37 @@ func TestAgentDownAnswersAreSigned(t *testing.T) {
 	require.NoError(t, messaging.Verify(runKey, rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)))
 }
 
+// A pod launched before run keys holds the master key. With the fallback on,
+// its requests are accepted (and counted) and its down answers are signed
+// with the master key it can verify; with it off, it gets 401. A run-key
+// request is accepted either way and answered with the run key.
+func TestAgentChannelMasterKeyFallback(t *testing.T) {
+	up := []byte(`{"agent_run_id":"agentrun-swe-1","seq":1,"ts":"t","type":"reply","message":"done","final":true}`)
+	newServer := func(on bool) *gateway.CallbackServer {
+		return gateway.NewCallbackServer(&fakeAgentWorkflow{outbox: []agentrun.DownMessage{
+			{AgentRunID: "agentrun-swe-1", Seq: 1, TS: "t", Type: agentrun.DownPrompt, Message: "first"},
+		}}, testSecret).WithDownTiming(300*time.Millisecond, 20*time.Millisecond).WithMasterKeyFallback(on)
+	}
+
+	on := newServer(true)
+	require.Equal(t, http.StatusAccepted, postSignedWith(on.Handler(), agentPath+"/up", testSecret, up).Code)
+	rec := postSignedWith(on.Handler(), agentPath+"/down", testSecret, []byte(`{"after":0}`))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, messaging.Verify(testSecret, rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)), "answered with the key the pod holds")
+	require.EqualValues(t, 2, on.MasterKeyAcceptances())
+
+	rec = post(t, on.Handler(), agentPath+"/down", []byte(`{"after":0}`), true)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, messaging.Verify(runKeyFor(t, agentPath+"/down"), rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)))
+	require.EqualValues(t, 2, on.MasterKeyAcceptances(), "a run-key request is not a fallback")
+
+	off := newServer(false)
+	require.Equal(t, http.StatusUnauthorized, postSignedWith(off.Handler(), agentPath+"/up", testSecret, up).Code)
+	require.Equal(t, http.StatusUnauthorized, postSignedWith(off.Handler(), agentPath+"/down", testSecret, []byte(`{"after":0}`)).Code)
+	require.Equal(t, http.StatusAccepted, post(t, off.Handler(), agentPath+"/up", up, true).Code)
+	require.Zero(t, off.MasterKeyAcceptances())
+}
+
 func TestAgentDownOfAClosedOrMissingWorkflowIs410(t *testing.T) {
 	rec := post(t, channel(&fakeAgentWorkflow{closed: true}), agentPath+"/down", []byte(`{"after":0}`), true)
 	require.Equal(t, http.StatusGone, rec.Code)

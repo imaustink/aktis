@@ -52,6 +52,15 @@ callback:
   # and no copy is needed in catalog.namespace.
   secretName: agent-controller-callback
   secretKey: AGENT_CALLBACK_SECRET
+  # Upgrade from a release before per-run callback keys: pods launched by the
+  # old worker (agent runs and tool Jobs still running at upgrade time) sign
+  # with the master key itself. While this is true the gateway accepts that
+  # too, logging and counting each one ("accepted a master-key signature").
+  # Set it to false once no run launched before the upgrade is still going
+  # (the log line stops appearing): until then, a pod holding the master key
+  # can sign for any run. Upgrade the gateway together with, or before, the
+  # worker: an old gateway refuses the per-run keys a new worker hands out.
+  acceptMasterKey: true
   # Empty derives the in-cluster Service URL for this release.
   baseURL: ""
 

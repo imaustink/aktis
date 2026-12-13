@@ -42,7 +42,8 @@ var SecretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 // a missing secretKeyRef until it appears.
 //
 // Idempotent: an activity retry finds the Secret and re-applies the same
-// value and owner.
+// value and owner. A same-named Secret without the callback label is left
+// alone and the launch fails.
 func EnsureCallbackSecret(ctx context.Context, client dynamic.Interface, run *unstructured.Unstructured, key string) error {
 	if key == "" {
 		return fmt.Errorf("no callback key for %s %s", run.GetKind(), run.GetName())
@@ -83,6 +84,17 @@ func EnsureCallbackSecret(ctx context.Context, client dynamic.Interface, run *un
 	}
 	if !errors.IsAlreadyExists(err) {
 		return fmt.Errorf("create callback secret %s: %w", name, err)
+	}
+
+	// Only a callback Secret is taken over: the worker can patch any Secret
+	// in the namespace, and taking one over makes the garbage collector
+	// delete it with the run.
+	existing, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("read callback secret %s: %w", name, err)
+	}
+	if existing.GetLabels()[CallbackSecretLabel] != "true" {
+		return fmt.Errorf("secret %s/%s exists and is not a callback Secret (no %s=true label); refusing to overwrite it", run.GetNamespace(), name, CallbackSecretLabel)
 	}
 
 	// A JSON merge patch: it replaces ownerReferences outright, which is

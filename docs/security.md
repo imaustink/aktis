@@ -158,7 +158,17 @@ its own run:
   it. A signature made with another run's key, with the same run ID under
   another workflow, with a tool run's key on an agent route (or the reverse),
   or with the master key itself is refused with 401. The workflow ID is part
-  of the key because a `down` poll reads that workflow's outbox.
+  of the key because a `down` poll reads that workflow's outbox. A `down`
+  answer is signed with the same run key.
+- **Upgrading.** Runs launched before per-run keys (agent pods and tool Jobs
+  still running at upgrade time) hold the master key and sign with it. The
+  gateway accepts that while temporal-engine `callback.acceptMasterKey`
+  (`CALLBACK_ACCEPT_MASTER_KEY`) is true, the default for this release,
+  logging and counting each acceptance and answering their `down` polls with
+  the master key. Set it to false once those runs have finished (the log
+  line stops): while it is on, a pod holding the master key can sign for any
+  run. Upgrade the gateway with or before the worker: an old gateway refuses
+  the run keys a new worker hands out.
 
 The master key never reaches a run's pod. Anyone who can create an AgentRun
 or ToolRun can still point `spec.callback.secretRef` at any Secret in its

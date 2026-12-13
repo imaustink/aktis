@@ -119,7 +119,7 @@ func TestLaunchRetryWritesTheCallbackSecret(t *testing.T) {
 	require.NoError(t, err)
 	_, err = client.Resource(toolrun.SecretGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Secret",
-		"metadata": map[string]any{"name": "run-r-callback", "namespace": "ns"},
+		"metadata": map[string]any{"name": "run-r-callback", "namespace": "ns", "labels": map[string]any{toolrun.CallbackSecretLabel: "true"}},
 		"data":     map[string]any{toolrun.CallbackSecretKey: base64.StdEncoding.EncodeToString([]byte("stale"))},
 	}}, metav1.CreateOptions{})
 	require.NoError(t, err)
@@ -130,6 +130,33 @@ func TestLaunchRetryWritesTheCallbackSecret(t *testing.T) {
 	}))
 	require.Equal(t, messaging.DeriveRunKey(testMaster, messaging.ToolRunKey, "wf-9", "run-r"),
 		callbackKey(t, client, "ns", "run-r-callback"))
+}
+
+// A same-named Secret that isn't a callback Secret is not taken over (that
+// would hand it to the run, and the garbage collector would delete it with
+// the run): it is left exactly as it was and the launch fails.
+func TestLaunchLeavesAnUnlabelledSameNamedSecretAlone(t *testing.T) {
+	client := newFakeDynamic()
+	ctx := context.Background()
+	original := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{"name": "run-x-callback", "namespace": "ns", "labels": map[string]any{"app": "other"}},
+		"data":     map[string]any{"password": base64.StdEncoding.EncodeToString([]byte("keep-me"))},
+	}}
+	_, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Create(ctx, original, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	launcher := toolrun.NewK8sLauncher(client, "ns", testMaster)
+	err = launcher.Launch(ctx, toolrun.LaunchSpec{
+		Name: "run-x", ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/callback/wf-1/run-x",
+	})
+	require.ErrorContains(t, err, "not a callback Secret")
+
+	got, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Get(ctx, "run-x-callback", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, original.Object["data"], got.Object["data"])
+	require.Equal(t, map[string]string{"app": "other"}, got.GetLabels())
+	require.Empty(t, got.GetOwnerReferences())
 }
 
 func TestLaunchRequiresAMasterKeyAndWorkflow(t *testing.T) {
