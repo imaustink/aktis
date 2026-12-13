@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
@@ -386,6 +387,73 @@ var _ = Describe("AgentRun Controller with egress enforcement", func() {
 			// the kubeconfig's proxy-url wins over NO_PROXY for kubectl.
 			Expect(env["NO_PROXY"].Value).To(Equal("localhost,127.0.0.1,::1,callback.test,10.43.0.0/16,.svc,internal.example"))
 			Expect(c.VolumeMounts).To(ContainElement(corev1.VolumeMount{Name: "aktis-egress-kubeconfig", MountPath: "/etc/aktis/kube", ReadOnly: true}))
+		}
+	})
+
+	It("follows the kubeconfig a retried run's Secret already holds, after its policy changed", func() {
+		create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "egress-key", Namespace: "default"}, Data: map[string][]byte{"key": key}})
+		create(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "egress-ca", Namespace: "default"}, Data: map[string]string{"ca.crt": "CA", "bundle.crt": "ROOTS+CA"}})
+		create(&aktisv1alpha2.EgressPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster-read-moved", Namespace: "default"},
+			Spec: aktisv1alpha2.EgressPolicySpec{Destinations: []aktisv1alpha2.EgressDestination{
+				{Origin: "https://10.43.0.1", Auth: &aktisv1alpha2.EgressAuth{Header: "Authorization", Scheme: aktisv1alpha2.EgressAuthSchemeBearer, ServiceAccountToken: &aktisv1alpha2.EgressServiceAccountToken{}}},
+			}},
+		})
+		rev := revisionWith("egress-agent-eeeeeeeeee", &aktisv1alpha2.Workload{Image: "example.com/agent:1", ServiceAccountName: "agent"}, []string{"cluster-read-moved"}, nil)
+
+		// What an earlier reconcile wrote before its Job create failed, under
+		// the policy as it was then.
+		seed := func(r *aktisv1alpha2.AgentRun, kubeServer string) *corev1.Secret {
+			GinkgoHelper()
+			var run aktisv1alpha2.AgentRun
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(r), &run)).To(Succeed())
+			proxyURL := (&url.URL{Scheme: "http", User: url.UserPassword(run.Name, EgressRunToken(key, run.Namespace, run.Name)), Host: cfg.ProxyHost}).String()
+			sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: run.Name + "-egress", Namespace: "default"}, Data: map[string][]byte{"proxy-url": []byte(proxyURL)}}
+			if kubeServer != "" {
+				kc, err := egressKubeconfig(kubeServer, proxyURL, run.Namespace)
+				Expect(err).NotTo(HaveOccurred())
+				sec.Data["kubeconfig"] = kc
+			}
+			Expect(controllerutil.SetControllerReference(&run, sec, k8sClient.Scheme())).To(Succeed())
+			create(sec)
+			return sec
+		}
+		jobOf := func(r *aktisv1alpha2.AgentRun) corev1.PodSpec {
+			GinkgoHelper()
+			_, got := reconcileRun(r)
+			Expect(got.Status.Phase).NotTo(Equal(aktisv1alpha2.AgentRunPhaseFailed), "%v", got.Status.Conditions)
+			var job batchv1.Job
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: r.Name}, &job)).To(Succeed())
+			DeferCleanup(func() {
+				_ = k8sClient.Delete(ctx, &job, client.PropagationPolicy(metav1.DeletePropagationBackground))
+				_ = k8sClient.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: r.Name, Namespace: "default"}})
+			})
+			return job.Spec.Template.Spec
+		}
+		hasKubeconfig := func(pod corev1.PodSpec) bool {
+			for _, v := range pod.Volumes {
+				if v.Name == "aktis-egress-kubeconfig" {
+					return true
+				}
+			}
+			return false
+		}
+
+		By("a kubeconfig for the API server's old address is kept and mounted")
+		moved := newRun("egress-kube-moved", rev.Name, nil)
+		before := seed(moved, "https://10.43.0.9")
+		Expect(hasKubeconfig(jobOf(moved))).To(BeTrue())
+		var after corev1.Secret
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(before), &after)).To(Succeed())
+		Expect(after.Data).To(Equal(before.Data))
+
+		By("a Secret with no kubeconfig: the pod mounts none")
+		added := newRun("egress-kube-added", rev.Name, nil)
+		seed(added, "")
+		pod := jobOf(added)
+		Expect(hasKubeconfig(pod)).To(BeFalse())
+		for _, e := range pod.Containers[0].Env {
+			Expect(e.Name).NotTo(Equal("KUBECONFIG"))
 		}
 	})
 })

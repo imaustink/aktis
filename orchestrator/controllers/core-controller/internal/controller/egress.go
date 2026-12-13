@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -442,8 +443,20 @@ func (r *AgentRunReconciler) prepareEgress(ctx context.Context, run *aktisv1alph
 		}
 	}
 	pod.noProxy = strings.Join(append([]string{"localhost", "127.0.0.1", "::1", callback.Hostname()}, cfg.NoProxy...), ",")
-	if err := r.ensureOwnedSecret(ctx, run, pod.proxySecret, data); err != nil {
+	stored, err := r.ensureOwnedSecret(ctx, run, pod.proxySecret, data, egressProxyURLKey)
+	if err != nil {
 		return nil, err
+	}
+	// The Secret as first written wins. A retried createJob after an
+	// EgressPolicy changed (a serviceAccountToken destination added, removed
+	// or moved) keeps the kubeconfig the Secret holds, or its absence: the
+	// pod mounts what is there, rather than the run failing over content the
+	// controller would now write differently.
+	pod.kubeServer = ""
+	if kc := stored[egressKubeconfigKey]; len(kc) > 0 {
+		if pod.kubeServer, err = kubeconfigServer(kc); err != nil {
+			return nil, &egressUnsupported{fmt.Sprintf("Secret %s/%s holds a kubeconfig that does not load: %v", run.Namespace, pod.proxySecret, err)}
+		}
 	}
 
 	if err := r.ensureRunNetworkPolicy(ctx, run, callback); err != nil {
@@ -589,7 +602,25 @@ func egressSecretName(run string) string {
 	return strings.TrimRight(run[:253-len(suffix)-11], "-.") + "-" + hex.EncodeToString(sum[:])[:10] + suffix
 }
 
-func (r *AgentRunReconciler) ensureOwnedSecret(ctx context.Context, run *aktisv1alpha2.AgentRun, name string, data map[string][]byte) error {
+// kubeconfigServer is the server of an egress kubeconfig's current context.
+func kubeconfigServer(kc []byte) (string, error) {
+	cfg, err := clientcmd.Load(kc)
+	if err != nil {
+		return "", err
+	}
+	if c := cfg.Contexts[cfg.CurrentContext]; c != nil {
+		if cl := cfg.Clusters[c.Cluster]; cl != nil && cl.Server != "" {
+			return cl.Server, nil
+		}
+	}
+	return "", errors.New("no server for its current context")
+}
+
+// ensureOwnedSecret creates the run's Secret with data, or, on a retried
+// reconcile, checks that the existing one is the run's and holds the same
+// value under each of the keys in fixed. It returns the data the Secret
+// holds, which the caller follows for every other key.
+func (r *AgentRunReconciler) ensureOwnedSecret(ctx context.Context, run *aktisv1alpha2.AgentRun, name string, data map[string][]byte, fixed ...string) (map[string][]byte, error) {
 	s := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -600,29 +631,33 @@ func (r *AgentRunReconciler) ensureOwnedSecret(ctx context.Context, run *aktisv1
 		Data: data,
 	}
 	if err := setOwner(run, s, r.Scheme); err != nil {
-		return err
+		return nil, err
 	}
 	err := r.Create(ctx, s)
-	if !apierrors.IsAlreadyExists(err) {
-		return err
+	if err == nil {
+		return data, nil
 	}
-	// A retried reconcile: the content is deterministic, so what's there is
-	// what we'd write. Checked rather than overwritten, so the controller
+	if !apierrors.IsAlreadyExists(err) {
+		return nil, err
+	}
+	// A retried reconcile. Checked rather than overwritten, so the controller
 	// needs no cluster-wide `update` on Secrets, and a Secret of that name the
-	// run doesn't own is refused instead of taken over.
+	// run doesn't own is refused instead of taken over. Only the fixed keys
+	// are compared: they change only with the proxy's key, while the rest
+	// (the kubeconfig) follows EgressPolicies that may have changed since.
 	var existing corev1.Secret
 	if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(s), &existing); err != nil {
-		return err
+		return nil, err
 	}
 	if !metav1.IsControlledBy(&existing, run) {
-		return &egressUnsupported{fmt.Sprintf("Secret %s/%s already exists and is not owned by AgentRun %s", s.Namespace, s.Name, run.Name)}
+		return nil, &egressUnsupported{fmt.Sprintf("Secret %s/%s already exists and is not owned by AgentRun %s", s.Namespace, s.Name, run.Name)}
 	}
-	for k, v := range data {
-		if !bytes.Equal(existing.Data[k], v) {
-			return &egressUnsupported{fmt.Sprintf("Secret %s/%s has stale content: the egress proxy key changed after this run started", s.Namespace, s.Name)}
+	for _, k := range fixed {
+		if !bytes.Equal(existing.Data[k], data[k]) {
+			return nil, &egressUnsupported{fmt.Sprintf("Secret %s/%s has stale content: the egress proxy key changed after this run started", s.Namespace, s.Name)}
 		}
 	}
-	return nil
+	return existing.Data, nil
 }
 
 func (r *AgentRunReconciler) copyCAConfigMap(ctx context.Context, src *corev1.ConfigMap, namespace string) error {
