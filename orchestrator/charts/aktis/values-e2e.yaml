@@ -425,6 +425,10 @@ connection-broker:
 egress:
   enabled: true
   replicas: 1
+  # egress.e2e.ts's run is stub-agent's, and reads the API server through
+  # the proxy's minted token.
+  tokenServiceAccounts:
+    - stub-agent
   # The CA fake-https-echo's certificate chains to (bootstrap-secrets.sh), so
   # the proxy can verify that upstream when it terminates TLS for it.
   upstreamCA:

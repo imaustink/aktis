@@ -114,17 +114,18 @@ rules:
       {{- end }}
     verbs: ["update"]
   {{- end }}
+  {{- with $.Values.egress.tokenServiceAccounts }}
   # Tokens for a run pod's own ServiceAccount (EgressPolicy
   # auth.serviceAccountToken: kubectl in the pod, which mounts no token).
   # Minted bound to the pod, which the API server checks runs as that
-  # ServiceAccount.
+  # ServiceAccount. Named ServiceAccounts only: the run namespace may hold
+  # the engine's own.
   - apiGroups: [""]
     resources: ["serviceaccounts/token"]
-    {{- with $.Values.egress.tokenServiceAccounts }}
     resourceNames:
       {{- toYaml . | nindent 6 }}
-    {{- end }}
     verbs: ["create"]
+  {{- end }}
   {{- else }}
   # Its CA keypair and HMAC key: created on first start, read after.
   - apiGroups: [""]

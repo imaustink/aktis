@@ -432,9 +432,13 @@ egress:
   # ServiceAccounts in runNamespace the proxy may mint tokens for, for
   # EgressPolicy auth.serviceAccountToken (agent pods mount no token; the
   # proxy sets one for the pod's own ServiceAccount on requests to the API
-  # server). Empty: any ServiceAccount there, which lets the proxy mint for
-  # any of them. List the agent runtimes' ServiceAccounts to narrow it.
-  tokenServiceAccounts: []
+  # server). The default is the community coding runtimes' (clusterRead).
+  # runNamespace often holds the engine's own ServiceAccounts too, so the
+  # list is never widened implicitly: empty grants no token minting at all.
+  # Add your own runtimes' ServiceAccounts here.
+  tokenServiceAccounts:
+    - claude-code-swe-agent
+    - opencode-swe-agent
   # Extra roots the proxy trusts upstream (a private registry's CA, ...): a
   # ConfigMap key in the release namespace.
   upstreamCA:
