@@ -87,6 +87,14 @@ const (
 	claudeAskEvery = 30 * time.Second
 	// claudeLeaseDuration bounds how long a refresh may hold a Secret's lease.
 	claudeLeaseDuration = time.Minute
+	// claudeWriteBackBudget is how long writing a rotated login back may take,
+	// on its own clock: by then the old refresh token is spent.
+	claudeWriteBackBudget = 30 * time.Second
+	// claudeLinkedIdle: a run's linked login not used for this long is
+	// dropped from memory (its run is over, or it re-reads it from its
+	// credential Secret). Longer than claudeRecheck, so a live run that
+	// keeps working keeps its entry.
+	claudeLinkedIdle = 30 * time.Minute
 	// ClaudeLeaseAnnotation marks the Secret whose login a proxy is
 	// refreshing: "<holder> <unix ms until>".
 	ClaudeLeaseAnnotation = "egress.aktis.ai/claude-refresh-lease"
@@ -234,6 +242,16 @@ type claudeLogins struct {
 	flights map[string]*claudeFlight
 	force   map[string]bool
 	asked   map[string]time.Time
+	// rejected is the access token a 401 came back for, per login; forcedAt
+	// when a 401 last made a Secret login refresh. Together they keep a
+	// route that answers 401 to a fresh token from rotating the login on
+	// every request.
+	rejected map[string]string
+	forcedAt map[string]time.Time
+	// used is when each login was last asked for; swept is the last sweep of
+	// idle linked logins.
+	used  map[string]time.Time
+	swept time.Time
 }
 
 func newClaudeLogins(cfg Config, st Store, hc *http.Client, metrics *Metrics, log *slog.Logger) *claudeLogins {
@@ -241,6 +259,7 @@ func newClaudeLogins(cfg Config, st Store, hc *http.Client, metrics *Metrics, lo
 		store: st, http: hc, now: time.Now, tokenURL: cfg.ClaudeTokenURL, clientID: cfg.ClaudeClientID,
 		gatewayURL: cfg.ClaudeCredentialURL, holder: cfg.Holder, metrics: metrics, log: log,
 		cache: map[string]*claudeLogin{}, flights: map[string]*claudeFlight{}, force: map[string]bool{}, asked: map[string]time.Time{},
+		rejected: map[string]string{}, forcedAt: map[string]time.Time{}, used: map[string]time.Time{},
 	}
 	if w, ok := st.(SecretWriter); ok {
 		c.writer = w
@@ -275,12 +294,57 @@ func (c *claudeLogins) accessToken(ctx context.Context, creds *credentials, run 
 	return l.accessToken, nil
 }
 
-// invalidate makes the next use re-read the login and renew it (after a 401).
-func (c *claudeLogins) invalidate(key string) {
+// invalidate makes the next use re-read the login and renew it, after token
+// got a 401.
+func (c *claudeLogins) invalidate(key, token string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.cache, key)
 	c.force[key] = true
+	c.rejected[key] = token
+}
+
+// forceRefresh decides whether a 401 should make a Secret login refresh even
+// though it isn't due: only if the stored access token is the one the 401
+// was for (another replica, or a hand rotation, may already have replaced
+// it) and no 401 forced a refresh of this login in the last claudeAskEvery.
+func (c *claudeLogins) forceRefresh(key, stored string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if rejected, ok := c.rejected[key]; ok && rejected != stored {
+		return false
+	}
+	now := c.now()
+	if now.Sub(c.forcedAt[key]) < claudeAskEvery {
+		return false
+	}
+	c.forcedAt[key] = now
+	return true
+}
+
+// sweepLocked drops linked logins (one per run) not asked for in
+// claudeLinkedIdle, with everything kept about them, so a replica holds
+// neither finished runs' logins nor a map that grows by one per run. Secret
+// logins are a handful, shared by every run, and stay. Callers hold c.mu.
+func (c *claudeLogins) sweepLocked(now time.Time) {
+	if now.Sub(c.swept) < claudeLinkedIdle/2 {
+		return
+	}
+	c.swept = now
+	for key, last := range c.used {
+		if !strings.HasPrefix(key, "idp|") || now.Sub(last) < claudeLinkedIdle {
+			continue
+		}
+		if _, flying := c.flights[key]; flying {
+			continue
+		}
+		delete(c.used, key)
+		delete(c.cache, key)
+		delete(c.force, key)
+		delete(c.asked, key)
+		delete(c.rejected, key)
+		delete(c.forcedAt, key)
+	}
 }
 
 // get is the login for cand, renewed when due; concurrent callers for one
@@ -289,6 +353,8 @@ func (c *claudeLogins) get(ctx context.Context, creds *credentials, run *agentRu
 	key := claudeKey(run, cand)
 	now := c.now()
 	c.mu.Lock()
+	c.sweepLocked(now)
+	c.used[key] = now
 	prev := c.cache[key]
 	if prev != nil && !c.force[key] && !prev.due(now) && now.Sub(prev.fetched) < claudeRecheck {
 		c.mu.Unlock()
@@ -312,7 +378,7 @@ func (c *claudeLogins) get(ctx context.Context, creds *credentials, run *agentRu
 	// refresh halfway (the rotated token would be lost).
 	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeLeaseDuration)
 	if cand.auth.ClaudeOAuth.SecretKeyRef != nil {
-		f.login, f.err = c.loadSecret(lctx, cand.namespace, *cand.auth.ClaudeOAuth.SecretKeyRef, force)
+		f.login, f.err = c.loadSecret(lctx, key, cand.namespace, *cand.auth.ClaudeOAuth.SecretKeyRef, force)
 	} else {
 		f.login, f.err = c.loadLinked(lctx, creds, key, run, rev, cand.auth.ClaudeOAuth.IdentityProvider, prev, force)
 	}
@@ -323,6 +389,7 @@ func (c *claudeLogins) get(ctx context.Context, creds *credentials, run *agentRu
 	if f.err == nil {
 		c.cache[key] = f.login
 		delete(c.force, key)
+		delete(c.rejected, key)
 	}
 	c.mu.Unlock()
 	close(f.done)
@@ -430,7 +497,7 @@ func (c *claudeLogins) askGateway(ctx context.Context, run *agentRun) (string, e
 }
 
 // loadSecret: a login in a Secret key, refreshed in place when due.
-func (c *claudeLogins) loadSecret(ctx context.Context, ns string, ref secretKeySelector, force bool) (*claudeLogin, error) {
+func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secretKeySelector, force bool) (*claudeLogin, error) {
 	source := fmt.Sprintf("secretKeyRef %s/%s", ns, ref.Name)
 	if c.writer == nil {
 		raw, err := c.store.SecretValue(ctx, ns, ref.Name, ref.Key)
@@ -450,9 +517,15 @@ func (c *claudeLogins) loadSecret(ctx context.Context, ns string, ref secretKeyS
 			return nil, err
 		}
 		now := c.now()
-		if (!force && !l.due(now)) || l.refreshToken == "" {
+		if l.refreshToken == "" {
 			return l, nil
 		}
+		if !l.due(now) && (!force || !c.forceRefresh(key, l.accessToken)) {
+			return l, nil
+		}
+		// Decided once: a later pass (after waiting on another replica's
+		// lease) refreshes only if the login is due.
+		force = false
 		if holder, until := leaseOf(sec); holder != "" && holder != c.holder && now.Before(until) {
 			// Someone else is refreshing it: wait for their result.
 			if now.After(deadline) {
@@ -510,6 +583,10 @@ func (c *claudeLogins) refreshLeased(ctx context.Context, sec *corev1.Secret, re
 		c.releaseLease(ctx, sec)
 		return l, nil
 	}
+	// The old refresh token is spent: write back on a fresh budget, whatever
+	// the lease wait left of ctx.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeWriteBackBudget)
+	defer cancel()
 	cur := sec
 	for attempt := 0; attempt < 10; attempt++ {
 		upd := cur.DeepCopy()
@@ -709,7 +786,7 @@ func claudeInjects(cand *authCandidate, r *http.Request) bool {
 func (s *Server) claudeResponse(key, token, placeholder string) func(*http.Response) error {
 	return func(res *http.Response) error {
 		if res.StatusCode == http.StatusUnauthorized {
-			s.creds.claude.invalidate(key)
+			s.creds.claude.invalidate(key, token)
 		}
 		for k, vs := range res.Header {
 			for i, v := range vs {

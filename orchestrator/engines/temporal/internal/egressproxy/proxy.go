@@ -436,6 +436,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 			pr.Out.URL.Path, pr.Out.URL.RawPath = pr.In.URL.Path, pr.In.URL.RawPath
 			if cand != nil {
 				pr.Out.Header.Set(cand.auth.Header, value)
+				if cand.auth.ClaudeOAuth != nil {
+					// Let the transport negotiate compression and decode it,
+					// so claudeResponse redacts plain bytes: a gzip or br
+					// body the pod asked for would hide the token from it.
+					pr.Out.Header.Del("Accept-Encoding")
+				}
 			}
 			if pocket != nil {
 				// Never the pod's own Pocket ID session; the proxy's only on

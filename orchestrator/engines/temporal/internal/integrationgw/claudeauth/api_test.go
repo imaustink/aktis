@@ -526,6 +526,21 @@ func TestAPICredentialGrant(t *testing.T) {
 		assert.Equal(t, `{"credentialsJson":"{\"fresh\":1}"}`, credential(h, tok, `{}`).Body.String())
 	})
 
+	t.Run("never answers the refresh token, keeping every other field", func(t *testing.T) {
+		h := newAPIHarness(true)
+		h.put("user-wb-7", Record{Kind: KindLogin, CredentialsJSON: `{"claudeAiOauth":{"accessToken":"at","refreshToken":"sk-ant-ort-SECRET","expiresAt":1,"scopes":["user:inference"],"subscriptionType":"max"},"other":1}`})
+		tok := mint(t, h, "user-wb-7")
+		rec := credential(h, tok, `{}`)
+		assert.Equal(t, 200, rec.Code)
+		assert.Equal(t, `{"credentialsJson":"{\"claudeAiOauth\":{\"accessToken\":\"at\",\"expiresAt\":1,\"scopes\":[\"user:inference\"],\"subscriptionType\":\"max\"},\"other\":1}"}`, rec.Body.String())
+
+		// A flat blob, and a freshly refreshed one, likewise.
+		h.api.o.Refresher = stubRefresher{blob: `{"accessToken":"new","refreshToken":"sk-ant-ort-ROTATED","expiresAt":2}`}
+		rec = credential(h, tok, `{}`)
+		assert.NotContains(t, rec.Body.String(), "sk-ant-ort")
+		assert.Equal(t, `{"credentialsJson":"{\"accessToken\":\"new\",\"expiresAt\":2}"}`, rec.Body.String())
+	})
+
 	t.Run("takes the subject from the grant, never from the body", func(t *testing.T) {
 		h := newAPIHarness(true)
 		h.put("victim", Record{Kind: KindLogin, CredentialsJSON: `{"claudeAiOauth":"victim-blob"}`})

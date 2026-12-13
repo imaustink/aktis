@@ -114,6 +114,19 @@ func (o *orderedObject) set(k string, v json.RawMessage) {
 	o.values[k] = v
 }
 
+func (o *orderedObject) del(k string) {
+	if _, ok := o.values[k]; !ok {
+		return
+	}
+	delete(o.values, k)
+	for i, key := range o.keys {
+		if key == k {
+			o.keys = append(o.keys[:i:i], o.keys[i+1:]...)
+			break
+		}
+	}
+}
+
 func (o *orderedObject) clone() *orderedObject {
 	c := &orderedObject{keys: append([]string(nil), o.keys...), values: make(map[string]json.RawMessage, len(o.values))}
 	for k, v := range o.values {
@@ -333,6 +346,24 @@ func mergeRefreshed(parsed oauthBlob, accessToken, refreshToken string, expiresA
 	}
 	// Keep the nesting the file actually had.
 	if parsed.nested {
+		root := parsed.root.clone()
+		root.set("claudeAiOauth", json.RawMessage(inner.marshal()))
+		return root.marshal()
+	}
+	return inner.marshal()
+}
+
+// withoutRefreshToken is blob with refreshToken removed (under claudeAiOauth
+// or flat) and every other field kept, for a reader that may use the login
+// but must never spend it. A blob that doesn't parse yields "".
+func withoutRefreshToken(blob string) string {
+	parsed, ok := readOauth(blob)
+	if !ok {
+		return ""
+	}
+	inner := parsed.inner.clone()
+	inner.del("refreshToken")
+	if parsed.nested && parsed.inner != parsed.root {
 		root := parsed.root.clone()
 		root.set("claudeAiOauth", json.RawMessage(inner.marshal()))
 		return root.marshal()

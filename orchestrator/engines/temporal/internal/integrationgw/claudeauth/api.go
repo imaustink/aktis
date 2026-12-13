@@ -2,6 +2,7 @@ package claudeauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -387,7 +388,9 @@ func (a *API) handleWritebackToken(w http.ResponseWriter, r *http.Request) {
 // renewed copy when the one the run started with nears expiry. The gateway
 // stays the only party that ever spends the stored refresh token: neither
 // the proxy nor the pod refreshes a linked login itself, so the rotation race
-// a pod-side refresh had (two runs spending one token) cannot happen.
+// a pod-side refresh had (two runs spending one token) cannot happen. The
+// answer therefore carries no refreshToken: the proxy needs only the access
+// token, its expiry and scopes, and whoever holds a grant can't spend it.
 //
 // The subject comes from the grant, NEVER from the request: a grant reads
 // exactly one subject's login, and only until it expires (the run's timeout
@@ -417,9 +420,14 @@ func (a *API) handleCredential(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	blob := withoutRefreshToken(a.freshLoginBlob(ctx, subject, record.CredentialsJSON))
+	if blob == "" {
+		a.fail(w, "credential", errors.New("stored login is not a credentials file"))
+		return
+	}
 	idlink.WriteJSON(w, http.StatusOK, struct {
 		CredentialsJSON string `json:"credentialsJson"`
-	}{a.freshLoginBlob(ctx, subject, record.CredentialsJSON)})
+	}{blob})
 }
 
 type statusBody struct {

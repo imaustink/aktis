@@ -2,6 +2,7 @@ package egressproxy
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -118,6 +119,19 @@ func newClaudeUpstream(t *testing.T) *claudeUpstream {
 				_, _ = rw.WriteString("echo " + line)
 				_ = rw.Flush()
 			}
+		case r.URL.Path == "/always-401":
+			// A route that wants some other credential than the OAuth token.
+			w.WriteHeader(http.StatusUnauthorized)
+		case r.URL.Path == "/echo-gzip":
+			// Reflects the credential in a compressed body, when asked for one.
+			if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+				fmt.Fprintf(w, "you sent %s", r.Header.Get("Authorization"))
+				return
+			}
+			w.Header().Set("Content-Encoding", "gzip")
+			zw := gzip.NewWriter(w)
+			fmt.Fprintf(zw, "you sent %s", r.Header.Get("Authorization"))
+			_ = zw.Close()
 		case r.URL.Path == "/echo":
 			// A careless endpoint that reflects the credential.
 			w.Header().Set("X-Echo", r.Header.Get("Authorization"))
@@ -466,6 +480,113 @@ func TestClaudeOAuthRefreshIsSingleFlightAcrossRunsAndReplicas(t *testing.T) {
 	}
 }
 
+// A route that answers 401 to a fresh OAuth token (one that wants another
+// credential) must not rotate the shared login on every request: a 401
+// forces at most one refresh per claudeAskEvery, and none once the stored
+// token is no longer the one that was refused.
+func TestClaudeOAuthRepeated401sRefreshAtMostOnce(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-1")
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-FRESH", "sk-ant-ort-1", time.Now().Add(8*time.Hour)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	placeholder := claudeOAuthPlaceholder(testNS, login)
+	c := h.runClient("run-a")
+
+	for i := 0; i < 6; i++ {
+		if code, _ := get(t, c, "https://api.anthropic.com/always-401", map[string]string{"Authorization": "Bearer " + placeholder}); code != http.StatusUnauthorized {
+			t.Fatalf("request %d: %d", i, code)
+		}
+	}
+	te.mu.Lock()
+	calls := te.calls
+	te.mu.Unlock()
+	if calls > 1 {
+		t.Fatalf("repeated 401s refreshed the login %d times", calls)
+	}
+	// Ordinary requests still work with whatever login is stored.
+	if code, _ := get(t, c, "https://api.anthropic.com/v1/x", map[string]string{"Authorization": "Bearer " + placeholder}); code != 200 {
+		t.Fatal(code)
+	}
+}
+
+// A run's linked login is dropped from memory once no request has asked for
+// it in claudeLinkedIdle; a Secret login, shared by every run, stays.
+func TestClaudeOAuthIdleLinkedLoginsAreEvicted(t *testing.T) {
+	c := newClaudeLogins(Config{}, newFakeStore(), nil, NewMetrics(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t0 := time.Now()
+	c.now = func() time.Time { return t0 }
+	old, live, shared := "idp|ns/run-done|claude", "idp|ns/run-live|claude", "secret|ns/claude/login"
+	for _, k := range []string{old, live, shared} {
+		c.cache[k] = &claudeLogin{accessToken: "t", fetched: t0}
+		c.used[k] = t0
+		c.asked[k] = t0
+		c.force[k] = true
+		c.rejected[k] = "t"
+		c.forcedAt[k] = t0
+	}
+	c.used[live] = t0.Add(claudeLinkedIdle)
+
+	c.mu.Lock()
+	c.sweepLocked(t0.Add(claudeLinkedIdle + time.Minute))
+	c.mu.Unlock()
+
+	for name, m := range map[string]int{"cache": len(c.cache), "used": len(c.used), "asked": len(c.asked), "force": len(c.force), "rejected": len(c.rejected), "forcedAt": len(c.forcedAt)} {
+		if m != 2 {
+			t.Fatalf("%s holds %d entries, want 2", name, m)
+		}
+	}
+	if _, ok := c.cache[old]; ok {
+		t.Fatal("a finished run's login was kept")
+	}
+	if c.cache[live] == nil || c.cache[shared] == nil {
+		t.Fatal("evicted a login still in use, or a Secret login")
+	}
+}
+
+// The pod's own Accept-Encoding is not forwarded with an injected login, so
+// a body that reflects the token is decoded before redaction.
+func TestClaudeOAuthRedactsCompressedBodies(t *testing.T) {
+	up := newClaudeUpstream(t)
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, nil, "", "")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-REAL", "sk-ant-ort-REAL", time.Now().Add(8*time.Hour)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	placeholder := claudeOAuthPlaceholder(testNS, login)
+
+	tr := h.runClient("run-a").Transport.(*http.Transport).Clone()
+	tr.DisableCompression = true // read the bytes as they arrive
+	c := &http.Client{Transport: tr}
+	for _, enc := range []string{"gzip", "gzip, br"} {
+		req, _ := http.NewRequest(http.MethodGet, "https://api.anthropic.com/echo-gzip", nil)
+		req.Header.Set("Authorization", "Bearer "+placeholder)
+		req.Header.Set("Accept-Encoding", enc)
+		res, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body []byte
+		if res.Header.Get("Content-Encoding") == "gzip" {
+			zr, err := gzip.NewReader(res.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ = io.ReadAll(zr)
+		} else {
+			body, _ = io.ReadAll(res.Body)
+		}
+		res.Body.Close()
+		if strings.Contains(string(body), "REAL") || !strings.Contains(string(body), placeholder) {
+			t.Fatalf("%s: the pod got %q", enc, body)
+		}
+	}
+}
+
 func TestClaudeOAuthRejectedRefreshKeepsTheStoredLogin(t *testing.T) {
 	up := newClaudeUpstream(t)
 	te := newTokenEndpoint(t, "sk-ant-ort-someone-elses")
@@ -547,7 +668,7 @@ func TestClaudeOAuthLinkedLoginIsRenewedByTheGateway(t *testing.T) {
 
 	// A run without the login: a 502 naming the source, nothing forwarded.
 	run.Spec.SecretEnv = nil
-	h.server.creds.claude.invalidate(claudeKey(run, &authCandidate{auth: egressAuth{ClaudeOAuth: &login}, namespace: testNS}))
+	h.server.creds.claude.invalidate(claudeKey(run, &authCandidate{auth: egressAuth{ClaudeOAuth: &login}, namespace: testNS}), "")
 	n := up.count()
 	code, body := get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/x", map[string]string{"Authorization": "Bearer " + placeholder})
 	if code != http.StatusBadGateway || !strings.Contains(body, "CLAUDE_LOGIN_CREDENTIALS_JSON") || up.count() != n {
