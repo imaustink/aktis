@@ -115,6 +115,8 @@ The only place a model is named.
 
 - **Key spec fields:** `provider` (**required**, enum `anthropic;openai;openai-compatible`), `model` (**required**), `endpoint` (`^https?://`; **CEL:** required for `openai-compatible`), `credential` (exactly one of `secretKeyRef` or `identityProvider`; optional), `allowedNamespaces`.
 - **Status:** `Ready` (credential IdentityProvider exists).
+- A `secretKeyRef` Secret must be labelled `core.aktis.ai/model-credential=true`. The ModelConfig's author also picks the endpoint the key is sent to, so the Secret's owner opting in is what stops a ModelConfig from sending an unrelated Secret to a host its author controls; the builtin runtime refuses an unlabelled one.
+- The builtin runtime reads a `secretKeyRef` Secret only from the engine's catalog namespace (the worker's Secret `get` is a Role there), so a builtin agent can't use a ModelConfig shared from another namespace with a `secretKeyRef`: its plan steps fail on the credential read.
 - The model endpoint's origin (or the provider's default API origin) joins the revision's egress origins.
 - **Sample:** `config/samples/core_v1alpha2_modelconfig.yaml`.
 
