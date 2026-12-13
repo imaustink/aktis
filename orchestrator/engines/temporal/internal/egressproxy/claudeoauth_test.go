@@ -39,6 +39,9 @@ type writableStore struct {
 	forbid atomic.Bool
 	// failReads makes every Secret read fail, as an API server that is down.
 	failReads atomic.Bool
+	// failDataWrites makes every update that changes a Secret's data fail
+	// (a lease, which changes only annotations, still goes through).
+	failDataWrites atomic.Bool
 }
 
 func newWritableStore() *writableStore {
@@ -75,6 +78,17 @@ func (w *writableStore) UpdateSecret(ctx context.Context, s *corev1.Secret) (*co
 	}
 	w.wmu.Lock()
 	k := s.Namespace + "/" + s.Name
+	if w.failDataWrites.Load() {
+		w.fakeStore.mu.Lock()
+		cur := w.fakeStore.secrets[k]
+		w.fakeStore.mu.Unlock()
+		for dk, dv := range s.Data {
+			if cur[dk] != string(dv) {
+				w.wmu.Unlock()
+				return nil, apierrors.NewInternalError(fmt.Errorf("write failed"))
+			}
+		}
+	}
 	if s.ResourceVersion != strconv.Itoa(w.rv[k]) {
 		w.wmu.Unlock()
 		return nil, apierrors.NewConflict(corev1.Resource("secrets"), s.Name, fmt.Errorf("stale resourceVersion"))
@@ -597,6 +611,104 @@ func TestClaudeOAuthRedactsCompressedBodies(t *testing.T) {
 		if strings.Contains(string(body), "REAL") || !strings.Contains(string(body), placeholder) {
 			t.Fatalf("%s: the pod got %q", enc, body)
 		}
+	}
+}
+
+// A route that answers 401 to every fresh token forces one refresh, not one
+// per claudeAskEvery for as long as the run keeps calling it.
+func TestClaudeOAuth401OnAForcedTokenForcesNothingMore(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-1")
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	var mu sync.Mutex
+	now := time.Now()
+	h.server.creds.claude.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-FRESH", "sk-ant-ort-1", now.Add(8*time.Hour)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	hdr := map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}
+	c := h.runClient("run-a")
+
+	for i := 0; i < 6; i++ {
+		get(t, c, "https://api.anthropic.com/always-401", hdr)
+		get(t, c, "https://api.anthropic.com/always-401", hdr)
+		mu.Lock()
+		now = now.Add(claudeAskEvery)
+		mu.Unlock()
+	}
+	te.mu.Lock()
+	calls := te.calls
+	te.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("401s on the fresh token kept forcing refreshes: %d exchanges, want 1", calls)
+	}
+	if code, _ := get(t, c, "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-NEW-1" {
+		t.Fatalf("got %d with %q", code, up.last().auth)
+	}
+}
+
+// A login refreshed but not written back is not lost at the next reload: the
+// Secret, still holding the spent refresh token, gets the login from memory
+// instead of a refresh with that token.
+func TestClaudeOAuthUnwrittenLoginIsWrittenBackNotReplaced(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-1")
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	var mu sync.Mutex
+	now := time.Now()
+	h.server.creds.claude.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", now.Add(time.Minute)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	hdr := map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}
+	c := h.runClient("run-a")
+	stored := func() *claudeLogin {
+		sec, err := st.SecretObject(context.Background(), testNS, "claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := parseClaudeLogin(string(sec.Data["login"]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	exchanges := func() int { te.mu.Lock(); defer te.mu.Unlock(); return te.calls }
+
+	st.failDataWrites.Store(true)
+	if code, _ := get(t, c, "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-NEW-1" {
+		t.Fatalf("first request: %d with %q", code, up.last().auth)
+	}
+	if l := stored(); l.refreshToken != "sk-ant-ort-1" {
+		t.Fatalf("the write-back was meant to fail, Secret holds %q", l.refreshToken)
+	}
+
+	// Reload while writes still fail: the login in memory is served, and the
+	// spent token is not refreshed.
+	advance(claudeRecheck)
+	if code, _ := get(t, c, "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-NEW-1" {
+		t.Fatalf("reload with writes failing: %d with %q", code, up.last().auth)
+	}
+	if n := exchanges(); n != 1 {
+		t.Fatalf("the spent refresh token was exchanged again: %d exchanges", n)
+	}
+
+	// Writes work again: the next reload puts the login back in the Secret.
+	st.failDataWrites.Store(false)
+	advance(claudeRecheck)
+	if code, _ := get(t, c, "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-NEW-1" {
+		t.Fatalf("reload after writes recovered: %d with %q", code, up.last().auth)
+	}
+	if l := stored(); l.accessToken != "sk-ant-oat-NEW-1" || l.refreshToken != "sk-ant-ort-ROTATED-1" {
+		t.Fatalf("the Secret was not repaired: %q / %q", l.accessToken, l.refreshToken)
+	}
+	if n := exchanges(); n != 1 {
+		t.Fatalf("%d exchanges, want 1", n)
 	}
 }
 

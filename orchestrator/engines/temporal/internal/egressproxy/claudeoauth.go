@@ -143,6 +143,10 @@ type claudeLogin struct {
 	expiresAt    time.Time // zero: unknown
 	scopes       []string
 	fetched      time.Time
+	// from is the refresh token this proxy rotated away to get this login
+	// (empty for a login it only read). A Secret that still holds it never
+	// got this login written back.
+	from string
 }
 
 // parseClaudeLogin reads a credentials file: nested under claudeAiOauth, or
@@ -258,6 +262,10 @@ type claudeLogins struct {
 	// every request.
 	rejected map[string]string
 	forcedAt map[string]time.Time
+	// forcedFresh is the access token a 401-forced refresh of a Secret login
+	// produced. A 401 on that token too says the route wants something else,
+	// so it forces nothing more; the login is refreshed again only when due.
+	forcedFresh map[string]string
 	// failedAt is when a Secret login's refresh last failed: until
 	// claudeAskEvery has passed, the cached login is served as it is rather
 	// than re-read, re-leased and refreshed again on every request.
@@ -273,7 +281,7 @@ func newClaudeLogins(cfg Config, st Store, hc *http.Client, metrics *Metrics, lo
 		store: st, http: hc, now: time.Now, tokenURL: cfg.ClaudeTokenURL, clientID: cfg.ClaudeClientID,
 		gatewayURL: cfg.ClaudeCredentialURL, holder: cfg.Holder, metrics: metrics, log: log,
 		cache: map[string]*claudeLogin{}, flights: map[string]*claudeFlight{}, force: map[string]bool{}, asked: map[string]time.Time{},
-		rejected: map[string]string{}, forcedAt: map[string]time.Time{}, failedAt: map[string]time.Time{}, used: map[string]time.Time{},
+		rejected: map[string]string{}, forcedAt: map[string]time.Time{}, forcedFresh: map[string]string{}, failedAt: map[string]time.Time{}, used: map[string]time.Time{},
 	}
 	if w, ok := st.(SecretWriter); ok {
 		c.writer = w
@@ -328,6 +336,9 @@ func (c *claudeLogins) forceRefresh(key, stored string) bool {
 	if rejected, ok := c.rejected[key]; ok && rejected != stored {
 		return false
 	}
+	if c.forcedFresh[key] == stored {
+		return false
+	}
 	now := c.now()
 	if now.Sub(c.forcedAt[key]) < claudeAskEvery {
 		return false
@@ -358,6 +369,7 @@ func (c *claudeLogins) sweepLocked(now time.Time) {
 		delete(c.asked, key)
 		delete(c.rejected, key)
 		delete(c.forcedAt, key)
+		delete(c.forcedFresh, key)
 		delete(c.failedAt, key)
 	}
 }
@@ -397,7 +409,7 @@ func (c *claudeLogins) get(ctx context.Context, creds *credentials, run *agentRu
 	// refresh halfway (the rotated token would be lost).
 	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeLeaseDuration)
 	if cand.auth.ClaudeOAuth.SecretKeyRef != nil {
-		f.login, f.err = c.loadSecret(lctx, key, cand.namespace, *cand.auth.ClaudeOAuth.SecretKeyRef, force)
+		f.login, f.err = c.loadSecret(lctx, key, cand.namespace, *cand.auth.ClaudeOAuth.SecretKeyRef, prev, force)
 	} else {
 		f.login, f.err = c.loadLinked(lctx, creds, key, run, rev, cand.auth.ClaudeOAuth.IdentityProvider, prev, force)
 	}
@@ -524,8 +536,11 @@ func (c *claudeLogins) askGateway(ctx context.Context, run *agentRun) (string, e
 	return body.CredentialsJSON, nil
 }
 
-// loadSecret: a login in a Secret key, refreshed in place when due.
-func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secretKeySelector, force bool) (*claudeLogin, error) {
+// loadSecret: a login in a Secret key, refreshed in place when due. prev is
+// the login this replica serves now, if any: when the Secret still holds the
+// refresh token prev was rotated from (its write-back failed), prev is written
+// back rather than the spent token refreshed.
+func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secretKeySelector, prev *claudeLogin, force bool) (*claudeLogin, error) {
 	source := fmt.Sprintf("secretKeyRef %s/%s", ns, ref.Name)
 	if c.writer == nil {
 		raw, err := c.store.SecretValue(ctx, ns, ref.Name, ref.Key)
@@ -545,11 +560,27 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 			return nil, err
 		}
 		now := c.now()
+		if prev != nil && prev.from != "" && l.refreshToken == prev.from {
+			// The Secret still holds the token prev spent: put prev back
+			// there, then look again. Never refresh the spent token.
+			repaired, err := c.repairSecret(ctx, sec, ref, prev)
+			if err == nil || apierrors.IsConflict(err) {
+				prev = nil // written, or someone wrote first: judge it afresh
+				continue
+			}
+			c.log.Error("claudeOAuth: the Secret still holds a spent refresh token and the newer login could not be written back; serving it from memory, retrying after a pause", "secret", ns+"/"+ref.Name, "retryAfter", claudeAskEvery.String(), "error", err.Error())
+			c.backOff(key)
+			return repaired, nil
+		}
 		if l.refreshToken == "" {
 			return l, nil
 		}
-		if !l.due(now) && (!force || !c.forceRefresh(key, l.accessToken)) {
-			return l, nil
+		forced := false
+		if !l.due(now) {
+			if !force || !c.forceRefresh(key, l.accessToken) {
+				return l, nil
+			}
+			forced = true
 		}
 		// Decided once: a later pass (after waiting on another replica's
 		// lease) refreshes only if the login is due.
@@ -586,8 +617,37 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 		// Anthropic has rotated the token but before its answer is read.
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeExchangeBudget)
 		defer cancel()
-		return c.refreshLeased(rctx, key, leased, ref, l, source)
+		got, err := c.refreshLeased(rctx, key, leased, ref, l, source)
+		if forced && err == nil && got.accessToken != l.accessToken {
+			c.mu.Lock()
+			c.forcedFresh[key] = got.accessToken
+			c.mu.Unlock()
+		}
+		return got, err
 	}
+}
+
+// repairSecret writes prev, a login this replica refreshed but could not
+// write back, over the Secret's copy, whose refresh token is already spent.
+// It answers prev (re-stamped) either way; a Conflict means someone else
+// wrote the Secret first.
+func (c *claudeLogins) repairSecret(ctx context.Context, sec *corev1.Secret, ref secretKeySelector, prev *claudeLogin) (*claudeLogin, error) {
+	upd := sec.DeepCopy()
+	if upd.Data == nil {
+		upd.Data = map[string][]byte{}
+	}
+	upd.Data[ref.Key] = []byte(prev.raw)
+	if holder, _ := leaseOf(upd); holder == c.holder {
+		delete(upd.Annotations, ClaudeLeaseAnnotation)
+	}
+	cp := *prev
+	cp.fetched = c.now()
+	if _, err := c.writer.UpdateSecret(ctx, upd); err != nil {
+		return &cp, err
+	}
+	c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "repaired")
+	c.log.Info("claudeOAuth: wrote back a refreshed login the Secret had missed", "secret", sec.Namespace+"/"+sec.Name)
+	return &cp, nil
 }
 
 // backOff: a login that could not be refreshed (a failed exchange, a lease
@@ -620,6 +680,9 @@ func (c *claudeLogins) refreshLeased(ctx context.Context, key string, sec *corev
 	if err == nil {
 		var fresh *claudeLogin
 		if fresh, err = c.parse(newRaw, source); err == nil {
+			if fresh.refreshToken != l.refreshToken {
+				fresh.from = l.refreshToken
+			}
 			return c.writeBack(ctx, key, sec, ref, newRaw, fresh)
 		}
 	}
@@ -661,7 +724,7 @@ func (c *claudeLogins) writeBack(ctx context.Context, key string, sec *corev1.Se
 		}
 	}
 	c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "unpersisted")
-	c.log.Error("claudeOAuth: REFRESHED BUT NOT WRITTEN BACK: the Secret's refresh token is now spent; serving the new login from memory, and the Secret will need a new login", "secret", sec.Namespace+"/"+sec.Name, "error", fmt.Sprint(err))
+	c.log.Error("claudeOAuth: REFRESHED BUT NOT WRITTEN BACK: the Secret's refresh token is now spent; serving the new login from memory and writing it back at the next reload (if this replica restarts first, the Secret needs a new login)", "secret", sec.Namespace+"/"+sec.Name, "error", fmt.Sprint(err))
 	return fresh, nil
 }
 
