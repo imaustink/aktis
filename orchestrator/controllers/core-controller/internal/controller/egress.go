@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -94,7 +95,7 @@ func EgressConfigFromEnv() (EgressConfig, error) {
 		CallbackNamespace: os.Getenv("EGRESS_CALLBACK_NAMESPACE"),
 		DNSPodLabels:      parseLabels(os.Getenv("EGRESS_DNS_POD_LABELS")),
 	}
-	for _, h := range strings.Split(os.Getenv("EGRESS_NO_PROXY"), ",") {
+	for h := range strings.SplitSeq(os.Getenv("EGRESS_NO_PROXY"), ",") {
 		if h = strings.TrimSpace(h); h != "" {
 			c.NoProxy = append(c.NoProxy, h)
 		}
@@ -147,7 +148,7 @@ func envPort(name string, def int32) (int32, error) {
 // parseLabels reads "k=v,k2=v2".
 func parseLabels(s string) map[string]string {
 	out := map[string]string{}
-	for _, kv := range strings.Split(s, ",") {
+	for kv := range strings.SplitSeq(s, ",") {
 		k, v, ok := strings.Cut(strings.TrimSpace(kv), "=")
 		if ok && k != "" {
 			out[k] = v
@@ -467,11 +468,26 @@ func (r *AgentRunReconciler) ensureOwnedSecret(ctx context.Context, run *aktisv1
 		return err
 	}
 	err := r.Create(ctx, s)
-	if apierrors.IsAlreadyExists(err) {
-		// A retried reconcile: the content is deterministic, so rewrite it.
-		return r.Update(ctx, s)
+	if !apierrors.IsAlreadyExists(err) {
+		return err
 	}
-	return err
+	// A retried reconcile: the content is deterministic, so what's there is
+	// what we'd write. Checked rather than overwritten, so the controller
+	// needs no cluster-wide `update` on Secrets, and a Secret of that name the
+	// run doesn't own is refused instead of taken over.
+	var existing corev1.Secret
+	if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(s), &existing); err != nil {
+		return err
+	}
+	if !metav1.IsControlledBy(&existing, run) {
+		return &egressUnsupported{fmt.Sprintf("Secret %s/%s already exists and is not owned by AgentRun %s", s.Namespace, s.Name, run.Name)}
+	}
+	for k, v := range data {
+		if !bytes.Equal(existing.Data[k], v) {
+			return &egressUnsupported{fmt.Sprintf("Secret %s/%s has stale content: the egress proxy key changed after this run started", s.Namespace, s.Name)}
+		}
+	}
+	return nil
 }
 
 func (r *AgentRunReconciler) copyCAConfigMap(ctx context.Context, src *corev1.ConfigMap, namespace string) error {

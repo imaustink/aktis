@@ -33,11 +33,12 @@ rules:
   # verify.secretRef Secret exists (ADR 0048), through an uncached reader --
   # `get` only, never list/watch, so no cluster-wide Secret informer. With
   # egress enforcement (ADR 0065 §5) the AgentRun reconciler also reads the
-  # egress proxy's key Secret and creates/updates each run's `<run>-egress`
-  # Secret (its proxy URL), owned by the run.
+  # egress proxy's key Secret and creates each run's `<run>-egress` Secret
+  # (its proxy URL), owned by the run. No update: an existing one is checked,
+  # never overwritten, so this ClusterRole can't rewrite other Secrets.
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["create", "get", "update"]
+    verbs: ["create", "get"]
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
