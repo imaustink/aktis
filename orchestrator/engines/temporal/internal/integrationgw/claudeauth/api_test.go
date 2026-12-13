@@ -528,17 +528,34 @@ func TestAPICredentialGrant(t *testing.T) {
 
 	t.Run("never answers the refresh token, keeping every other field", func(t *testing.T) {
 		h := newAPIHarness(true)
-		h.put("user-wb-7", Record{Kind: KindLogin, CredentialsJSON: `{"claudeAiOauth":{"accessToken":"at","refreshToken":"sk-ant-ort-SECRET","expiresAt":1,"scopes":["user:inference"],"subscriptionType":"max"},"other":1}`})
+		h.put("user-wb-7", Record{Kind: KindLogin, CredentialsJSON: `{"claudeAiOauth":{"accessToken":"at","refreshToken":"sk-ant-ort-SECRET","expiresAt":4102444800000,"scopes":["user:inference"],"subscriptionType":"max"},"other":1}`})
 		tok := mint(t, h, "user-wb-7")
 		rec := credential(h, tok, `{}`)
 		assert.Equal(t, 200, rec.Code)
-		assert.Equal(t, `{"credentialsJson":"{\"claudeAiOauth\":{\"accessToken\":\"at\",\"expiresAt\":1,\"scopes\":[\"user:inference\"],\"subscriptionType\":\"max\"},\"other\":1}"}`, rec.Body.String())
+		assert.Equal(t, `{"credentialsJson":"{\"claudeAiOauth\":{\"accessToken\":\"at\",\"expiresAt\":4102444800000,\"scopes\":[\"user:inference\"],\"subscriptionType\":\"max\"},\"other\":1}"}`, rec.Body.String())
 
 		// A flat blob, and a freshly refreshed one, likewise.
-		h.api.o.Refresher = stubRefresher{blob: `{"accessToken":"new","refreshToken":"sk-ant-ort-ROTATED","expiresAt":2}`}
+		h.api.o.Refresher = stubRefresher{blob: `{"accessToken":"new","refreshToken":"sk-ant-ort-ROTATED","expiresAt":4102444800001}`}
 		rec = credential(h, tok, `{}`)
 		assert.NotContains(t, rec.Body.String(), "sk-ant-ort")
-		assert.Equal(t, `{"credentialsJson":"{\"accessToken\":\"new\",\"expiresAt\":2}"}`, rec.Body.String())
+		assert.Equal(t, `{"credentialsJson":"{\"accessToken\":\"new\",\"expiresAt\":4102444800001}"}`, rec.Body.String())
+	})
+
+	t.Run("an expired login it could not renew is a 503, never a stale 200", func(t *testing.T) {
+		h := newAPIHarness(true)
+		expired := `{"claudeAiOauth":{"accessToken":"sk-ant-oat-EXPIRED","refreshToken":"rt","expiresAt":1000}}`
+		h.put("user-wb-8", Record{Kind: KindLogin, CredentialsJSON: expired})
+		tok := mint(t, h, "user-wb-8")
+		// No refresher (GATEWAY_CLAUDE_CREDENTIAL_REFRESH=false), and one
+		// that fails: both fall back to the stored, expired blob.
+		rec := credential(h, tok, `{}`)
+		assert.Equal(t, 503, rec.Code)
+		assert.NotContains(t, rec.Body.String(), "sk-ant")
+		h.api.o.Refresher = stubRefresher{blob: ""}
+		assert.Equal(t, 503, credential(h, tok, `{}`).Code)
+		// A login with no stated expiry is served as it is.
+		h.put("user-wb-9", Record{Kind: KindLogin, CredentialsJSON: `{"claudeAiOauth":{"accessToken":"at"}}`})
+		assert.Equal(t, 200, credential(h, mint(t, h, "user-wb-9"), `{}`).Code)
 	})
 
 	t.Run("takes the subject from the grant, never from the body", func(t *testing.T) {

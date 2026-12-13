@@ -486,7 +486,20 @@ func (a *API) handleCredential(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	blob := withoutRefreshToken(a.freshLoginBlob(ctx, subject, record.CredentialsJSON))
+	fresh := a.freshLoginBlob(ctx, subject, record.CredentialsJSON)
+	// The gateway is the only thing that renews a linked login (the proxy
+	// and the pod never do), so one it could not renew is a failure, said
+	// out loud here and counted by the proxy, not a stale 200.
+	if HasExpired(fresh, a.o.Now()) {
+		why := "the refresh failed"
+		if a.o.Refresher == nil {
+			why = "no refresher is wired"
+		}
+		a.o.Logf("[claude-auth] credential: the stored login has expired and %s; the run's Remote Control requests will fail until the human links again (or GATEWAY_CLAUDE_CREDENTIAL_REFRESH is turned back on)", why)
+		idlink.WriteJSON(w, http.StatusServiceUnavailable, idlink.ErrorBody{Error: "The stored login has expired and could not be refreshed"})
+		return
+	}
+	blob := withoutRefreshToken(fresh)
 	if blob == "" {
 		a.fail(w, "credential", errors.New("stored login is not a credentials file"))
 		return

@@ -397,7 +397,9 @@ Where the implementation refines or departs from the bullets above:
     `claudeCredentialRefresh` workflow, one per subject): near expiry (10
     min) the proxy calls `POST /claude-auth/api/credential` with the run's
     grant (which reads only that subject's login, until the run's timeout
-    plus 15 min) and uses the fresh copy. The pod no longer writes logins
+    plus 15 min) and uses the fresh copy. A login the gateway cannot renew
+    (refresh failed, or `GATEWAY_CLAUDE_CREDENTIAL_REFRESH=false`) and that
+    has expired is a 503, not a stale copy. The pod no longer writes logins
     back; the old `/claude-auth/api/refresh` route stays only for runs
     launched before the upgrade, behind integration-gateway
     `claudeAuth.acceptLegacyRefresh`, and goes in the next release. A static login

@@ -478,6 +478,9 @@ func run() error {
 	opts.ClaudeCredentialRefreshDisabled = !cfg.ClaudeCredentialRefreshEnabled
 	opts.ClaudeCredentialRefreshMargin = cfg.ClaudeCredentialRefreshMargin
 	opts.ClaudeAcceptLegacyRefresh = cfg.ClaudeAcceptLegacyRefresh
+	if !cfg.ClaudeCredentialRefreshEnabled && opts.ClaudeLoginFlows != nil {
+		log.Printf("WARNING: claude-auth credential refresh is off (GATEWAY_CLAUDE_CREDENTIAL_REFRESH=false). The gateway is the only thing that renews a Remote Control login, so a linked login expires mid-run and its requests fail until the human links again")
+	}
 	if cfg.ClaudeAcceptLegacyRefresh && opts.ClaudeLoginFlows != nil {
 		log.Printf("claude-auth also accepts in-pod login write-backs at /claude-auth/api/refresh (GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH); turn this off once Remote Control runs launched before the upgrade have finished")
 	}

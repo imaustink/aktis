@@ -320,6 +320,17 @@ func NeedsRefresh(blob string, margin time.Duration, now time.Time) bool {
 	return f.expiresAt-float64(now.UnixMilli()) <= float64(margin.Milliseconds())
 }
 
+// HasExpired reports whether the blob states an expiry that has passed. A
+// blob with no expiry has not (unlike NeedsRefresh, which refreshes it).
+func HasExpired(blob string, now time.Time) bool {
+	parsed, ok := readOauth(blob)
+	if !ok {
+		return false
+	}
+	f := fieldsOf(parsed.inner)
+	return f.hasExpiry && f.expiresAt <= float64(now.UnixMilli())
+}
+
 // IsRefreshable reports whether the blob carries a refresh token at all. A
 // blob without one can never be refreshed, so a due one is served as it is
 // without asking Temporal to serialize a refresh that cannot happen.

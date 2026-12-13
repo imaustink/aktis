@@ -426,8 +426,11 @@ bounds what that buys an attacker:
   URLs, and redacts the real token from response headers and non-streaming
   bodies. A linked login is renewed by integration-gateway only, which the
   proxy asks with the run's grant; a static one the proxy renews itself
-  under a Secret lease and writes back. Remote Control does not run without
-  the egress proxy. Remote Control's own session tokens (derived, short-lived
+  under a Secret lease and writes back. Remote Control therefore needs
+  gateway refresh on (`GATEWAY_CLAUDE_CREDENTIAL_REFRESH`, the default): with
+  it off, a linked login expires mid-run, the gateway warns at startup and
+  answers the proxy 503, and the run's Claude requests fail until the human
+  links again. Remote Control does not run without the egress proxy. Remote Control's own session tokens (derived, short-lived
   JWTs the service hands the CLI) do reach the pod, as they must.
 - **Upgrading Remote Control.** Runs launched before this still hold the real
   login in the pod, refresh it there, and POST the rotated file to
