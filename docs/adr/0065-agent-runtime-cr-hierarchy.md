@@ -299,10 +299,10 @@ AgentRun references them (a finalizer holds them until then).
    5. Deploy the v1alpha2 controller and engine, then install the rewritten
       catalog and re-enable triggers.
 
-   The `release.yml` `deploy` job applies `config/crd/bases/` with `kubectl
-   apply --server-side --force-conflicts` on every push, and against the
-   existing v1alpha1 CRDs that apply would be refused. The release that ships
-   v1alpha2 therefore runs steps 1-3 as a one-off migration job ahead of its
-   CRD apply step (or documents them as a manual pre-upgrade step for the two
-   deployments). The apply step itself then does step 4 and is unchanged
-   afterwards.
+   The CRDs reach clusters through the chart's `crds/` (Argo CD syncs them;
+   `release.yml` only publishes the charts), and against the existing
+   v1alpha1 CRDs that apply would be refused. The release that ships v1alpha2
+   therefore documents steps 1-3 as a manual pre-upgrade step for the two
+   deployments, with Argo CD automated sync paused so it doesn't recreate the
+   v1alpha1 CRDs deleted in step 3 (docs/crds.md, "Migrating from
+   v1alpha1"). The next sync then does step 4.

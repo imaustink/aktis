@@ -187,8 +187,12 @@ references (an MCPServer's `url`, a Tool's image) makes a new one. Labelled
 `core.aktis.ai/agent-uid`. Every revision carries the
 `core.aktis.ai/revision-in-use` finalizer: a deleted revision (retention, or
 its Agent's deletion) stays, with its skills ConfigMap, until no
-non-terminal AgentRun names it (`agentrevision_controller.go`). **Do not
-write these by hand.**
+non-terminal AgentRun names it (`agentrevision_controller.go`). Only
+core-controller removes that finalizer, so delete namespaces with Agents
+before uninstalling or scaling it down; otherwise the namespace stays
+`Terminating` until you remove the finalizers by hand:
+`kubectl get agentrevisions.core.aktis.ai -n <ns> -o name | xargs -r kubectl patch -n <ns> --type=merge -p '{"metadata":{"finalizers":null}}'`.
+**Do not write these by hand.**
 
 - **Spec (CEL: immutable):**
   - `agent` (`name`, `uid`, `generation`), `runtime` (`name`, `type`, `workload`, `identityProviders`).
@@ -510,8 +514,13 @@ cluster can't move its CRDs to it in place: the API server refuses a CRD
 update that drops a version still in `status.storedVersions`. So the cutover
 deletes the v1alpha1 objects and CRDs and recreates them
 ([ADR 0065](adr/0065-agent-runtime-cr-hierarchy.md), implementation step 5).
-The release's CRD apply (`release.yml` `deploy`) fails against the old CRDs
-until steps 1-3 are done, so run them by hand before upgrading:
+The CRD apply (Argo CD syncing the chart's `crds/`, or `kubectl apply` of
+`config/crd/bases/`) fails against the old CRDs until steps 1-3 are done, so
+run them by hand before upgrading. On Argo CD, first turn off automated sync
+(and self-heal) on the Applications that install the `aktis` and
+`community-components` charts, or Argo CD recreates the v1alpha1 CRDs you
+delete in step 3 and step 4 is refused; turn it back on, at the v1alpha2
+chart version, in step 5:
 
 1. **Stop new work.** Disable EventTriggers and the facade's run endpoints.
    Let running AgentRuns and ToolRuns finish, or cancel them after a
@@ -519,8 +528,11 @@ until steps 1-3 are done, so run them by hand before upgrading:
    event and delegate workflows that refer to v1alpha1 agents. Their users
    start a new conversation after the cutover.
 2. **Export, then delete every v1alpha1 object.** Export the kinds that are
-   only reworked, which you'll re-apply in step 5:
-   `kubectl get eventsources,eventtriggers,connections,corpora,knowledgebases,identityproviders.core.aktis.ai -A -o yaml > keep.yaml`.
+   only reworked, which you'll re-apply in step 5. Qualify every resource
+   name with `.core.aktis.ai` (a bare `eventsources` resolves to Argo
+   Events' kind where it is installed), drop the server-set fields (a create
+   is refused if `resourceVersion` is set) and set the new `apiVersion`:
+   `kubectl get eventsources.core.aktis.ai,eventtriggers.core.aktis.ai,connections.core.aktis.ai,corpora.core.aktis.ai,knowledgebases.core.aktis.ai,identityproviders.core.aktis.ai -A -o json | jq '.items |= map(del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields, .metadata.finalizers, .metadata.ownerReferences, .status) | .apiVersion = "core.aktis.ai/v1alpha2")' > keep.json`.
    Then uninstall `community-components` and delete what remains: Agent,
    Tool, MCPTool, LocalTool, Skill, MCPServer, AgentRun, ToolRun and the
    exported kinds. A deleted Corpus drops out of the knowledge-base index and
@@ -535,10 +547,11 @@ until steps 1-3 are done, so run them by hand before upgrading:
    `kubectl apply --server-side --force-conflicts -f orchestrator/controllers/core-controller/config/crd/bases/`.
    (The chart's `crds/` directory is empty in a checkout; it is filled by
    `make sync-crds` or the release job.)
-5. **Deploy the v1alpha2 controller and engine**, re-apply the exported
-   objects with `apiVersion: core.aktis.ai/v1alpha2` (their fields are
-   unchanged), install the rewritten catalog (`community-components`, or your
-   own manifests rewritten with the table below), and re-enable triggers.
+5. **Deploy the v1alpha2 controller and engine** (on Argo CD, turn automated
+   sync back on at the v1alpha2 chart version), re-apply the exported
+   objects, whose fields are unchanged (`kubectl apply -f keep.json`),
+   install the rewritten catalog (`community-components`, or your own
+   manifests rewritten with the table below), and re-enable triggers.
 
 | v1alpha1 | v1alpha2 |
 | --- | --- |
