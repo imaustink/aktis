@@ -17,14 +17,15 @@
     is off, so the controller turns it off too.
 
   Agent runs, their policies and their credential Secrets live in
-  egress.runNamespace (default the release namespace): where the engine
-  creates AgentRuns (temporal-engine catalog.namespace).
+  egress.runNamespace: where the engine creates AgentRuns, so it defaults to
+  temporal-engine's catalog.namespace, then the release namespace.
 */ -}}
 {{- $name := printf "%s-egress-proxy" .Release.Name | trunc 63 | trimSuffix "-" }}
 {{- $keySecret := .Values.egress.keySecret.name | default (printf "%s-egress-proxy-key" .Release.Name) }}
 {{- $caSecret := .Values.egress.caSecretName | default (printf "%s-egress-proxy-ca" .Release.Name) }}
 {{- $caConfigMap := .Values.egress.caConfigMapName | default (printf "%s-egress-ca" .Release.Name) }}
-{{- $runNS := .Values.egress.runNamespace | default .Release.Namespace }}
+{{- $engineCatalog := (index .Values "temporal-engine" | default dict).catalog | default dict }}
+{{- $runNS := .Values.egress.runNamespace | default $engineCatalog.namespace | default .Release.Namespace }}
 {{- $selector := dict "app.kubernetes.io/name" "egress-proxy" "app.kubernetes.io/instance" .Release.Name }}
 {{- $callbackLabels := .Values.egress.networkPolicy.callback.podLabels }}
 {{- if not $callbackLabels }}

@@ -345,9 +345,10 @@ mcp-broker:
 # lets it reach only DNS, the engine's callback and the aktis egress proxy,
 # and runs with HTTPS_PROXY pointing at the proxy plus the proxy's CA bundle.
 # The proxy allows only the origins the run's AgentRevision implies (model
-# endpoint, MCP servers, telemetry) and those in its Agent's and runtime's
-# EgressPolicies, and injects their credentials, so the pod holds only
-# placeholders. See docs/security.md § Egress.
+# endpoint, telemetry) and those in its Agent's and runtime's EgressPolicies,
+# never a bound MCP server's (those go only through the workflow), and
+# injects their credentials, so the pod holds only placeholders. See
+# docs/security.md § Egress.
 #
 # REQUIRES a CNI that enforces NetworkPolicy (Calico, Cilium, k3s's built-in
 # kube-router netpol, ...). On one that ignores it (e.g. flannel alone) the
@@ -372,8 +373,10 @@ egress:
   # The proxy's listen port (the Service port too).
   port: 3128
   # Where AgentRuns (and their revisions, EgressPolicies, IdentityProviders
-  # and credential Secrets) live: the engine's catalog namespace. Empty: the
-  # release namespace.
+  # and credential Secrets) live: the engine's catalog namespace. Empty:
+  # temporal-engine.catalog.namespace, else the release namespace. Set it
+  # only when the engine is deployed separately; it must match the namespace
+  # the engine creates AgentRuns in.
   runNamespace: ""
   resources:
     requests:
