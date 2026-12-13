@@ -360,8 +360,11 @@ bounds what that buys an attacker:
   CNI must enforce NetworkPolicy. Without that, the pod still holds no
   credentials but can reach the internet directly.
 - **Allow list.** The proxy allows the origins the run's revision implies
-  (model endpoint, MCP servers, telemetry) plus its runtime's and Agent's
-  EgressPolicies, and nothing else. A denied request gets a 403 with
+  (model endpoint, telemetry) plus its runtime's and Agent's EgressPolicies,
+  and nothing else. Bound MCP servers' origins (the revision's
+  `deniedOrigins`) are refused even when an EgressPolicy or wildcard covers
+  them: MCP tools go only through the workflow, under the binding's tool
+  subset, RBAC and approval. A denied request gets a 403 with
   `X-Aktis-Egress: denied`. It never dials loopback, link-local or metadata
   addresses, nor private addresses for wildcard origins.
 - **Credentials.** For a destination with `auth` the proxy terminates TLS
@@ -370,7 +373,13 @@ bounds what that buys an attacker:
   one. The pod sees only `aktis-placeholder-…` strings for model keys, the
   Claude OAuth token, GitHub App keys, PATs and per-user linked tokens. A
   stolen placeholder is useless outside its run. Tunnelled destinations
-  (no `auth`) are not intercepted.
+  (no `auth`) are not intercepted. A request that already carries a real
+  (non-placeholder) credential in `Authorization` or the destination's auth
+  header keeps it and gets nothing added: Remote Control's own claude.ai
+  login reaches `api.anthropic.com` as itself. An allowed `http://` origin
+  may also be reached through a CONNECT tunnel (Node's `fetch` behind
+  `HTTPS_PROXY` does this); with `auth`, the tunnel is served as plain HTTP
+  and the credential injected the same way.
 - **What still reaches the pod.** `secretEnv` entries no policy injects
   (e.g. a preview environment's test identity), the App ID and installation
   ID (not secrets), the ServiceAccount token, and for Claude Remote Control
@@ -378,14 +387,23 @@ bounds what that buys an attacker:
   rotates in-pod. Inject these through an EgressPolicy where the protocol
   allows it.
 - **The proxy itself** holds the HMAC key and can read every Secret in the
-  run namespace (`get` only, no list/watch). It logs decisions and counts
-  (`/metrics`), never header values. It is on the critical path of every run:
-  two replicas, a PDB and anti-affinity by default.
+  run namespace (`get` only, no list/watch). It creates the key Secret on
+  first start, like its CA (Helm never renders it, so a GitOps sync can't
+  rotate it); core-controller holds runs until it exists. It logs decisions
+  and counts (`/metrics`), never header values. It is on the critical path of
+  every run: two replicas, a PDB and anti-affinity by default, and a stopping
+  replica drains its open tunnels (`egress.terminationGracePeriodSeconds`).
+  A ModelConfig `secretKeyRef` outside the run namespace can't be read by it:
+  such a run fails with `EgressUnsupported` instead of starting.
 - **Limits.** Credentials are scoped per destination, not per path: a run
   allowed `api.github.com` with the App can do anything the App's token
   allows on that host (repo-scoped to the run's target repository when it
-  has one, read-only on a read-only run). A continuation's write token is
-  installation-wide when no target repository is set.
+  has one, read-only on a read-only run). A continuation is pinned by the
+  engine to the repository its previous episode reported, so its token is
+  scoped to that repository; a continuation whose repository isn't the run's
+  target repository is refused before any work. A fresh task with no target
+  repository still gets an installation-wide token, checked after the fact
+  (the post-flight in `@aktis/swe`), as without egress.
 
 ## Local Tools: registry code execution inside the orchestrator pod (ADR 0014)
 
@@ -431,6 +449,20 @@ trade and the highest-trust surface in the repo. Threats and mitigations:
   `secrets: get` (for `secretEnv`) when local Tools are enabled.
 - **Disabled by default.** The Helm feature (`localTool.enabled`) is off unless
   turned on, and operators trim `localTool.runtimes` to the languages they use.
+
+## Skill content from ConfigMaps
+
+The core-controller has cluster-wide ConfigMap `get`/`list`/`watch` (and
+`create`, for revision skills ConfigMaps). When it compiles an Agent it
+copies a Skill's `markdownFrom` key, or its `source.configMap` (the whole
+ConfigMap when `files` is unset), into the `AgentRevision` spec and the
+revision's skills ConfigMap. That copy is not checked against the Skill
+author's own RBAC: anyone who can create a Skill and an Agent in a namespace
+can read every ConfigMap in that namespace through the revision or the run.
+A Skill reads ConfigMaps only from its own namespace, and is bound only from
+there. Treat create on `skills` and `agents`
+as equivalent to read on that namespace's ConfigMaps, and keep anything
+sensitive in Secrets: Skill content can't come from a Secret.
 
 ## Reporting
 

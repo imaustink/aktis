@@ -149,7 +149,11 @@ is the other ([ADR 0064](adr/0064-remove-nats-and-redis.md) §3).
 - **Down:** a long poll, `POST <callbackUrl>/down` with the signed body
   `{"after": <highest down seq received>}`. The gateway answers with the
   workflow's newer outbox messages as soon as there are any, or an empty list
-  after about 25 s. Failed polls back off from 1 s to 10 s.
+  after about 25 s. The answer is signed the same way (`x-signature` over its
+  exact body), because it carries the run's `config` and with it the write
+  gate (`readOnly`, `identityMode`): the runtime ignores an unsigned or
+  mis-signed answer, and any message addressed to another run. Failed polls
+  back off from 1 s to 10 s.
 - **410** from either means the workflow is gone. The run is over, and the
   runtime treats it as a `cancel`.
 

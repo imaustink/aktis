@@ -355,6 +355,14 @@ type ConversationState struct {
 	// the same agent's next goal (never shown to the transcript).
 	AgentContinuations map[string]string `json:"agentContinuations,omitempty"`
 
+	// AgentContinuationRepositories holds, per agent, the "owner/name" its
+	// last banked episode reported working in (outcome.repository). The next
+	// episode of that agent is pinned to it as TargetRepository, so the read
+	// gate checks it and the run's GitHub App credential is scoped to it
+	// (the egress proxy mints a token for that one repository). Set and
+	// cleared together with AgentContinuations.
+	AgentContinuationRepositories map[string]string `json:"agentContinuationRepositories,omitempty"`
+
 	// PendingIdentityLink anchors a turn that stopped to ask the caller to
 	// link an account. It carries the ORIGINAL request, so the turn that
 	// notices the link completed re-delegates the goal the user actually

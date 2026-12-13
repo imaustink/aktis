@@ -43,9 +43,13 @@ only from a `Ready` revision of its own Agent.
 Conditions used across kinds: `Ready` (usable), `Accepted` (spec valid in
 context), `ResolvedRefs`, `Compatible`. Each carries `observedGeneration`.
 
-Cross-namespace references (to a `ModelConfig`, `Tool`, `MCPServer` or
-`Skill`) need the target's `spec.allowedNamespaces` to list the referrer's
-namespace, or `"*"`. Everything else is same-namespace.
+Cross-namespace references (to a `ModelConfig`, `Tool` or `MCPServer`) need
+the target's `spec.allowedNamespaces` to list the referrer's namespace, or
+`"*"`. Everything else is same-namespace, and the schema has no namespace
+field for it: `runtimeRef`, `template.ref`, `skillRef`, `egressPolicyRefs`,
+`subAgents[].agentRef` and a `kind: agent` Tool's `agentRef`
+([ADR 0065](adr/0065-agent-runtime-cr-hierarchy.md) §1). A `Tool` or
+`MCPServer` bound through a Skill must allow the Agent's namespace too.
 
 ## At a glance
 
@@ -104,7 +108,7 @@ How an agent runs. One runtime serves every agent of its type.
 - **Key spec fields:**
   - `type` (**required**, enum `builtin;claudeCode;opencode;byo`). `builtin` is the engine-hosted loop with no pod.
   - `workload` (Workload) — the pod. **CEL:** required for every type but `builtin`, forbidden for `builtin`.
-  - `identityProviders` — providers the runtime itself needs (e.g. `claude`).
+  - `identityProviders` — the providers its pods may act with: the model credential (e.g. `claude`) and those its Agents' runs use on a caller's behalf (e.g. `github`).
   - `egressPolicyRefs` — default EgressPolicies for its agents.
 - **Status:** `image`, `warnings` (e.g. image not pinned by digest), `Ready` (ServiceAccount exists, resources parse, IdentityProviders and EgressPolicies exist).
 - **Sample:** `config/samples/core_v1alpha2_agentruntime.yaml`.
@@ -115,6 +119,8 @@ The only place a model is named.
 
 - **Key spec fields:** `provider` (**required**, enum `anthropic;openai;openai-compatible`), `model` (**required**), `endpoint` (`^https?://`; **CEL:** required for `openai-compatible`), `credential` (exactly one of `secretKeyRef` or `identityProvider`; optional), `allowedNamespaces`.
 - **Status:** `Ready` (credential IdentityProvider exists).
+- A `secretKeyRef` Secret must be labelled `core.aktis.ai/model-credential=true`. The ModelConfig's author also picks the endpoint the key is sent to, so the Secret's owner opting in is what stops a ModelConfig from sending an unrelated Secret to a host its author controls; the builtin runtime refuses an unlabelled one.
+- The builtin runtime reads a `secretKeyRef` Secret only from the engine's catalog namespace (the worker's Secret `get` is a Role there), so a builtin agent can't use a ModelConfig shared from another namespace with a `secretKeyRef`: its plan steps fail on the credential read.
 - The model endpoint's origin (or the provider's default API origin) joins the revision's egress origins.
 - **Sample:** `config/samples/core_v1alpha2_modelconfig.yaml`.
 
@@ -147,12 +153,14 @@ What an agent does, portable across runtimes. Referenced by Agents
 (`template.ref`) or written inline (`template.inline`, same shape).
 
 - **Key spec fields:**
-  - Catalog (`description` **required**, `input`, `output`, `orchestratorPrompt`).
+  - `description` (**required**), `input`, `orchestratorPrompt`. No `output`
+    (`outputSchema` replaces it), access fields or `approval`: access is set on
+    the Agent, tool approval by `approvalDefault` and the bindings.
   - `systemPrompt` or `systemPromptFrom.configMapKeyRef` (**CEL:** not both).
   - `modelConfigRef` (`{name, namespace}`), `outputSchema` (JSON Schema), `maxIterations`.
-  - `runtimeOptions`: a free-form object for the runtime, passed through the revision into the run's `config` unchanged. The generic `claudeCode`/`opencode` runtimes read `workflow` (`task`, the default, or `swe`) and that workflow's settings (e.g. `{workflow: swe, github: {appSlug: my-app}}`); no credentials ([ADR 0065 §4](adr/0065-agent-runtime-cr-hierarchy.md#4-runtimes)).
+  - `runtimeOptions`: a free-form object for the runtime, passed through the revision into the run's `config` unchanged. The generic `claudeCode`/`opencode` runtimes read `workflow` (`task`, the default, or `swe`) and that workflow's settings (e.g. `{workflow: swe, github: {appSlug: my-app}}`); no credentials ([ADR 0065 §4](adr/0065-agent-runtime-cr-hierarchy.md#4-runtimes)). Apply the CRDs before the templates that set it: a CRD without the field prunes `runtimeOptions` on admission (so does an engine without it on the way to the run), and the run silently falls back to `task`. The runtime logs the resolved workflow (`[workflow] ...`) at start.
   - `approvalDefault` (Approval, for tools that set none), `approvalTimeoutSeconds`.
-  - `tools[]` (ToolBinding, ≤128), `skills[]` (`skillRef{name, namespace}`, ≤64), `subAgents[]` (`agentRef{name}`, `description`, ≤64).
+  - `tools[]` (ToolBinding, ≤128), `skills[]` (`skillRef{name}`, same namespace, ≤64), `subAgents[]` (`agentRef{name}`, `description`, ≤64).
 - **Status:** none; problems show on the Agents that use it.
 - **Sample:** `config/samples/core_v1alpha2_agenttemplate.yaml`.
 
@@ -163,26 +171,39 @@ A deployable agent: a runtime, a template and who may use it.
 - **Key spec fields:**
   - `runtimeRef` (**required**), `template` (**CEL:** exactly one of `inline` / `ref`).
   - `access` (**required**, Access).
-  - `identity`: `identityProviders`, `defaultIdentity` (`agent;delegated;hybrid`), `allowedIdentities` (**CEL:** must include `defaultIdentity`); [ADR 0049](adr/0049-configurable-agent-identity-mode.md).
+  - `defaultIdentity` (`agent;delegated;hybrid`), `allowedIdentities` (**CEL:** must include `defaultIdentity`); [ADR 0049](adr/0049-configurable-agent-identity-mode.md). The identity providers its runs can use are its AgentRuntime's `identityProviders`.
   - `observability.capture` (`metadata;content`), `egressPolicyRefs`.
 - **Status:** `observedGeneration`, `latestRevision` (newest compiled), `servingRevision` (newest Ready; what new runs use), `warnings`, conditions `Accepted`, `ResolvedRefs`, `Compatible`, `Ready` (`Serving`, or why not, "still serving X" when an older revision is).
-- **Acted on by:** `agent_controller.go`: compiles on any change to the Agent or anything it references (field indexes over template, skill and tool refs, plus ConfigMap metadata), creates the revision, keeps the newest 10 plus the serving revision and any a live AgentRun uses.
+- **Acted on by:** `agent_controller.go`: compiles on any change to the Agent or anything it references (field indexes over template, skill and tool refs, plus ConfigMap metadata), creates the revision, keeps the newest 10 plus the serving revision and any a live AgentRun uses. Deleting an Agent deletes its revisions once no live AgentRun uses them.
 - **Sample:** `config/samples/core_v1alpha2_agent.yaml`.
 
 ### AgentRevision
 
 The compiled, immutable config for one Agent generation, written by
 core-controller and owned by the Agent. Its name is `<agent>-<10 hex>`, a
-hash of its content, so recompiling an unchanged Agent reuses it. Labelled
-`core.aktis.ai/agent-uid`. **Do not write these by hand.**
+hash of its content, which includes `sourceDigest`: a hash of the spec of
+everything the compile read (the Agent, template, runtime, ModelConfig,
+Tools, Skills, EgressPolicies, MCPServers with their `discoveredTools`). So
+recompiling an unchanged Agent reuses it, and changing anything it
+references (an MCPServer's `url`, a Tool's image) makes a new one. Labelled
+`core.aktis.ai/agent-uid`. Every revision carries the
+`core.aktis.ai/revision-in-use` finalizer: a deleted revision (retention, or
+its Agent's deletion) stays, with its skills ConfigMap, until no
+non-terminal AgentRun names it (`agentrevision_controller.go`). Only
+core-controller removes that finalizer, so delete namespaces with Agents
+before uninstalling or scaling it down; otherwise the namespace stays
+`Terminating` until you remove the finalizers by hand:
+`kubectl get agentrevisions.core.aktis.ai -n <ns> -o name | xargs -r kubectl patch -n <ns> --type=merge -p '{"metadata":{"finalizers":null}}'`.
+**Do not write these by hand.**
 
 - **Spec (CEL: immutable):**
   - `agent` (`name`, `uid`, `generation`), `runtime` (`name`, `type`, `workload`, `identityProviders`).
   - `catalog`, `systemPrompt` (resolved from `systemPromptFrom`), `model` (`configRef`, `provider`, `model`, `endpoint`, `credential`).
-  - `tools[]`, sorted: `name` (`<tool>`, or `<server>__<tool>` for an MCP tool, ≤64 chars), `kind`, `target`, `execution` (`job;local`), `remoteName`, `description`, `input`, `inputSchema`, effective `approval`, effective `access`, `identity`, `grantedBy` (`template` or `skill:<ns>/<name>`).
+  - `tools[]`, sorted: `name` (`<tool>`, or `<server>__<tool>` for an MCP tool, ≤64 chars), `kind`, `target`, `execution` (`job;local;agent`), `agent` (for `agent`: the Agent each call runs), `remoteName`, `description`, `input`, `inputSchema`, effective `approval`, effective `access`, `identity`, `grantedBy` (`template` or `skill:<ns>/<name>`).
   - `skills[]`: `name`, `skillRef`, `description`, `markdown` (inline skills), `files` (bundle paths), `ociReference`, `digest`, `path` (`/etc/aktis/skills/<name>`), `allowCallerTools`.
-  - `subAgents[]` (`name`, `description`, `grantedBy`), `outputSchema`, `maxIterations`, `runtimeOptions`, `approvalTimeoutSeconds`, `access`, `identity`, `observability`, `egress` (`origins` implied by the model endpoint and MCP servers; `policyRefs` from runtime and Agent).
+  - `subAgents[]` (`name`, `description`, `grantedBy`), `outputSchema`, `maxIterations`, `runtimeOptions`, `approvalTimeoutSeconds`, `access`, `identity`, `observability`, `egress` (`origins` implied by the model endpoint; `deniedOrigins`, the bound MCP servers' origins, which the egress proxy removes from the run's allowlist whatever names them, so MCP tools go only through the workflow; `policyRefs` from runtime and Agent), `sourceDigest`. An MCP server on the model endpoint's origin is `Compatible=False/EgressOriginConflict`.
 - **Status:** `skillsConfigMap` (`<revision>-skills`, owned by the revision; holds every file-based skill's files for pod runtimes), `Ready`.
+- **Engine limits on `tools[]`:** the engine runs a revision's tools by name: a Tool in its catalog namespace (`catalog.namespace`, else the release namespace) and an MCPServer through the mcp-broker in the MCP namespace (`global.knowledgeBaseNamespace` / `mcp-broker.mcpNamespace`, else the catalog namespace). So it does not offer a Tool entry whose `target` is outside the catalog namespace, or an MCPServer entry whose `target` is outside the MCP namespace (an object shared through `allowedNamespaces`): running the same-named object of its own namespace would apply this entry's approval and access to a different tool. It also does not offer an `execution: agent` entry yet: there is no dispatch path for it, and a ToolRun of it fails `ToolNotJob`. Neither is offered to the builtin loop or listed in a pod runtime's `config.tools`.
 - **Read by:** the engine (the run's `config` message) and `agentrun_controller.go` (the Job).
 
 ### AgentRun
@@ -192,7 +213,7 @@ revision's runtime workload.
 
 - **Key spec fields:** `agentRef`, `revisionRef` (**required**, immutable; must name a `Ready` revision of `agentRef`), `goal`, `callback` (`url` **required** `^https?://`, `secretRef` **required**), `secretEnv` (merged over the workload's by name), `readOnly`, `params`, `outcome` (`verdict;coordination;plan`), `identityMode`, `contentCapture`, `launch` (immutable once set), `telemetry`, `timeoutSeconds`.
 - **Job env (bootstrap only):** `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET`, `AKTIS_RUN_ID`, `AKTIS_REVISION`, telemetry. Everything else reaches the agent in the `config` message.
-- **Status:** `phase` (`Pending;Running;Succeeded;Failed`), `jobName`, `startTime`, `completionTime`, `message`, `Ready`. A run whose revision is missing (`RevisionNotFound`), belongs to another Agent (`RevisionAgentMismatch`) or is `builtin` (`NoPodRuntime`) fails without a Job; one whose revision isn't Ready yet waits.
+- **Status:** `phase` (`Pending;Running;Succeeded;Failed`), `jobName`, `startTime`, `completionTime`, `message`, `Ready`. A run whose revision is missing or being deleted (`RevisionNotFound`), belongs to another Agent (`RevisionAgentMismatch`) or is `builtin` (`NoPodRuntime`) fails without a Job; one whose revision isn't Ready yet waits.
 - **Sample:** `config/samples/core_v1alpha2_agentrun.yaml`.
 
 ---
@@ -202,17 +223,19 @@ revision's runtime workload.
 ### Tool
 
 A catalog tool. `kind: job` runs a container Job per call; `kind: local` runs
-packaged code in an executor sidecar of the engine pod ([ADR 0014](adr/0014-local-tool-sidecar-execution.md)).
+packaged code in an executor sidecar of the engine pod ([ADR 0014](adr/0014-local-tool-sidecar-execution.md));
+`kind: agent` runs an AgentRun of the Agent named by `agentRef` (same
+namespace), from its serving revision.
 
 - **Key spec fields:**
-  - `kind` (**required**, `job;local`); **CEL:** `job` needs `job` and no `local`, and the reverse.
+  - `kind` (**required**, `job;local;agent`); **CEL:** `job` needs only `job`, `local` only `local`, `agent` only `agentRef` (and no `timeoutSeconds` or `identity`: it runs as its Agent).
   - Catalog; `inputSchema`; `access` (**required**); `approval`; `timeoutSeconds`.
   - `identity`: `identityProviders`, `defaultIdentity` (`agent;delegated`).
   - `job` (Workload).
   - `local`: `runtime` (`node;python;go;shell`), `package` + `version` (or, for `shell`, `sourceURL` + `checksum`; **CEL**), `entry`, `env`, `secretEnv`, `network`, `resources`. Creating a local Tool runs third-party code: gate it with RBAC.
   - `allowedNamespaces`.
-- **Status:** `warnings`, `Ready` (job: ServiceAccount exists, resources parse; `agent` identity: every resource provider has an `agentCredential`).
-- **Samples:** `config/samples/core_v1alpha2_tool.yaml`, `core_v1alpha2_tool_local.yaml`.
+- **Status:** `warnings`, `Ready` (job: ServiceAccount exists, resources parse; kind `agent`: the Agent exists and isn't `Ready=False`; `agent` identity: every resource provider has an `agentCredential`).
+- **Samples:** `config/samples/core_v1alpha2_tool.yaml`, `core_v1alpha2_tool_local.yaml`, `core_v1alpha2_tool_agent.yaml`.
 
 ### ToolRun
 
@@ -230,11 +253,19 @@ One invocation of a `job` Tool. Created by the engine.
 
 Instructions an agent loads on demand, plus the tools and sub-agents they need.
 Binding a Skill grants its tools and sub-agents too (`grantedBy: skill:<ns>/<name>`).
+Skills are bound only from their own namespace.
 
 - **Key spec fields:**
   - Catalog.
   - Content, **CEL:** exactly one of `markdown`, `markdownFrom.configMapKeyRef`, or `source`: `configMap{name, files[]{key, path}}` (a bundle; paths relative, no `..`) or `oci.reference` (pinned `repo@sha256:…`, mounted as an image volume).
-  - `tools[]` (ToolBinding), `subAgents[]` (`agentRef`, same namespace only), `allowedPrincipals`, `allowCallerTools`, `allowedNamespaces`.
+  - ConfigMap content (`markdownFrom`, `source.configMap`; with `files` unset,
+    every key) is copied by the controller into the AgentRevision and its
+    skills ConfigMap, which the Agent's runs mount. Whoever can create a Skill
+    and an Agent in a namespace can therefore expose any ConfigMap there to
+    their agent, whatever their own ConfigMap RBAC is. Don't keep data in
+    those namespaces' ConfigMaps that Skill authors shouldn't read; see
+    [security.md](security.md#skill-content-from-configmaps).
+  - `tools[]` (ToolBinding), `subAgents[]` (`agentRef`, same namespace only), `allowedPrincipals`, `allowCallerTools`.
 - **Status:** `Ready` (content ConfigMap and keys exist, same-namespace refs exist).
 - **In a revision:** markdown becomes a `SKILL.md` with generated frontmatter; ConfigMap files are copied into the revision's skills ConfigMap, so a later edit to the source needs a recompile (automatic) and never changes a running agent's files.
 - **Sample:** `config/samples/core_v1alpha2_skill.yaml`.
@@ -275,7 +306,7 @@ reason shown):
 | Model provider | `openai`, `openai-compatible` (`ProviderUnsupported`) | `anthropic` (`ProviderUnsupported`) | any | any |
 | Skills | `markdown`/`markdownFrom` only (`SkillSourceUnsupported`) | any (files under `/etc/aktis/skills`) | any | any |
 | Tools, MCP tools, sub-agents | yes | yes (MCP shim) | yes (MCP shim) | yes, if it implements contract v2 |
-| `outputSchema`, approval | enforced by the workflow | same | same | same |
+| `outputSchema`, approval | enforced by the workflow | approval enforced; `outputSchema` validated by the `task` workflow, ignored by `swe` | same | same |
 | `maxIterations` | loop limit | passed in `config` (`--max-turns`) | passed in `config` (agent `steps`) | passed in `config` |
 | `runtimeOptions` | ignored | passed in `config`; `workflow` picks `task` or `swe` | same | passed in `config` |
 
@@ -424,7 +455,7 @@ fallback.
   - `match.cel` — a `bool` CEL expression over the envelope (absent = every event from `sourceRef`). A compile failure is `Ready=False`; an evaluation error is a non-match.
   - `params` — name → CEL, evaluated to typed values; rendered into every `{{name}}` template.
   - `sessionKey` — template for the turn's session id (else `event:<source>:<id>`).
-  - `target` — **CEL:** exactly one of `orchestrator: {}` (ordinary conversational turn), `skillRef`, `agentRef`, `toolRef` (runs the Tool once with `params` as its input, skipping the planner); `promptTemplate` (required unless `toolRef`); `readOnly` — the deterministic write gate, carried onto every `AgentRun`/`ToolRun` the turn launches; `identity` (`agent` | `delegated` | `hybrid`) — identity-mode override for every agent the turn authorizes, must be in the target Agent's `identity.allowedIdentities` (`IdentityNotAllowed` otherwise), invalid with `toolRef`, signed-dispatch only ([ADR 0049](adr/0049-configurable-agent-identity-mode.md)).
+  - `target` — **CEL:** exactly one of `orchestrator: {}` (ordinary conversational turn), `skillRef`, `agentRef`, `toolRef` (runs the Tool once with `params` as its input, skipping the planner); `promptTemplate` (required unless `toolRef`); `readOnly` — the deterministic write gate, carried onto every `AgentRun`/`ToolRun` the turn launches; `identity` (`agent` | `delegated` | `hybrid`) — identity-mode override for every agent the turn authorizes, must be in the target Agent's `allowedIdentities` (`IdentityNotAllowed` otherwise), invalid with `toolRef`, signed-dispatch only ([ADR 0049](adr/0049-configurable-agent-identity-mode.md)).
   - `reply.github` — `repository`, `issueNumber`, `ack` (+ `sessionPage`), `result`, `removeLabel` (on every outcome, durably), `onIdentityError` (post the printable message of an identity `403` as a comment; ADR 0049 §6). `reply.http` — a **literal** `url` (never templated) + optional signing `secretRef`. Executed by `integration-gateway`.
 - **Status:** `Ready` condition (CEL compiles, refs resolve).
 - **Acted on by:** `eventtrigger_controller.go` (compile + ref check); agent-orchestrator and the Temporal gateway match and dispatch.
@@ -473,7 +504,7 @@ orchestrator so this is cluster config, watched like the catalog kinds
   - `crossEntryPoint` (bool) — key the credential by principal vs raw entry-point subject ([ADR 0030](adr/0030-authorization-preflight-outside-the-llm.md) §6).
   - `agentCredential.secretRef` ({name, key}) — the operator's own credential for the provider, used by `agent`-identity Tools and MCPServers ([ADR 0049](adr/0049-configurable-agent-identity-mode.md) step 5). The Secret must be labelled `core.aktis.ai/agent-credential=true`, so an IdentityProvider alone cannot point the engine at an unrelated Secret.
 - **Status:** `conditions`.
-- **Referenced by:** `identityProviders` on `Agent.identity`, `Tool.identity`, `MCPServer.identity`, `AgentRuntime`, `Connection`; `ModelConfig.credential.identityProvider`; `EgressPolicy` `auth.identityProvider`.
+- **Referenced by:** `identityProviders` on `Tool.identity`, `MCPServer.identity`, `AgentRuntime`, `Connection`; `ModelConfig.credential.identityProvider`; `EgressPolicy` `auth.identityProvider`.
 - **Acted on by:** `identityprovider_controller.go` (uniqueness, and the `agentCredential` Secret's existence, key and opt-in label); the orchestrator reads it, and the Temporal worker reads `agentCredential` per agent-identity tool call.
 - **Sample:** none.
 
@@ -481,77 +512,76 @@ orchestrator so this is cluster config, watched like the catalog kinds
 
 ## Upgrading to v1alpha2
 
-`v1alpha2` is a clean break: no conversion webhook, no compatibility fields.
-The CRDs keep `v1alpha1` only as an unserved, non-storage placeholder (any
-fields), because the API server refuses a CRD update that drops a version
-still listed in `status.storedVersions`. Nothing can read or write
-`v1alpha1`. The checklist, in order:
+`v1alpha2` is a clean break: no conversion webhook, no compatibility fields,
+and `v1alpha2` is the only version the CRDs serve and store. An existing
+cluster can't move its CRDs to it in place: the API server refuses a CRD
+update that drops a version still in `status.storedVersions`. So the cutover
+deletes the v1alpha1 objects and CRDs and recreates them
+([ADR 0065](adr/0065-agent-runtime-cr-hierarchy.md), implementation step 5).
+The CRD apply (Argo CD syncing the chart's `crds/`, or `kubectl apply` of
+`config/crd/bases/`) fails against the old CRDs until steps 1-3 are done, so
+run them by hand before upgrading. On Argo CD, first turn off automated sync
+(and self-heal) on the Applications that install the `aktis` and
+`community-components` charts, or Argo CD recreates the v1alpha1 CRDs you
+delete in step 3 and step 4 is refused; turn it back on, at the v1alpha2
+chart version, in step 5:
 
-1. **Pin.** Pin both charts (`aktis`, `community-components`) and every image
-   to the release you are leaving, so nothing upgrades halfway while you
-   prepare (an Argo CD `targetRevision`, a Helm `--version`).
-2. **Drain runs.** Stop starting new work (pause EventTriggers, or the
-   factory), and let running AgentRuns and ToolRuns finish. A `v1alpha1`
-   AgentRun has no `revisionRef` and can't be relaunched.
-3. **Rewrite the catalog** to `v1alpha2` (table below): your own manifests,
-   and your `community-components` values (the SWE agents are now one
-   `AgentTemplate` on the shared `claude-code`/`opencode` AgentRuntimes; see
-   [its README](../orchestrator/charts/community-components/README.md)). Every
-   Tool image must read `AKTIS_TRANSPORT`, `AKTIS_CALLBACK_URL`,
-   `AKTIS_CALLBACK_SECRET` (and the other `AKTIS_*` names in
-   [messaging.md](messaging.md#configuration)): the `RECIPE_*` names are gone,
-   with no fallback, and a Tool that reads the old names falls back to stdout,
-   so its result never reaches the orchestrator and the ToolRun stalls until
-   it times out. That includes the catalog Tool images you pinned in step 1
-   (`githubTool.image`, `webSearch.image`, `sshTool.image`, ...): bump them to
-   this release's builds, along with any custom Tool image. Commit all of it
-   with the chart bump, so one sync applies both.
-4. **Check the egress prerequisites.** Agent pod egress is on by default
-   (`egress.enabled`, [ADR 0065 §5](adr/0065-agent-runtime-cr-hierarchy.md)):
-   - your CNI must enforce NetworkPolicy, or pods are not isolated (the proxy
+1. **Stop new work.** Disable EventTriggers and the facade's run endpoints.
+   Let running AgentRuns and ToolRuns finish, or cancel them after a
+   deadline, and terminate open `ConversationWorkflow` sessions and in-flight
+   event and delegate workflows that refer to v1alpha1 agents. Their users
+   start a new conversation after the cutover.
+2. **Export, then delete every v1alpha1 object.** Export the kinds that are
+   only reworked, which you'll re-apply in step 5. Qualify every resource
+   name with `.core.aktis.ai` (a bare `eventsources` resolves to Argo
+   Events' kind where it is installed), drop the server-set fields (a create
+   is refused if `resourceVersion` is set) and set the new `apiVersion`:
+   `kubectl get eventsources.core.aktis.ai,eventtriggers.core.aktis.ai,connections.core.aktis.ai,corpora.core.aktis.ai,knowledgebases.core.aktis.ai,identityproviders.core.aktis.ai -A -o json | jq '.items |= map(del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields, .metadata.finalizers, .metadata.ownerReferences, .status) | .apiVersion = "core.aktis.ai/v1alpha2")' > keep.json`.
+   Then uninstall `community-components` and delete what remains: Agent,
+   Tool, MCPTool, LocalTool, Skill, MCPServer, AgentRun, ToolRun and the
+   exported kinds. A deleted Corpus drops out of the knowledge-base index and
+   is re-synced in full when it's re-applied.
+3. **Delete the v1alpha1 CRDs**, including `localtools` and `mcptools`
+   (deleting a CRD deletes any object of its kind still left):
+   `kubectl get crd -o name | grep '\.core\.aktis\.ai$' | xargs kubectl delete`.
+   Recreating a CRD is what resets its `storedVersions`.
+4. **Apply the v1alpha2 CRDs**, so `storedVersions` starts as `[v1alpha2]`.
+   Argo CD applies them from the chart's `crds/`. With plain Helm, which
+   never upgrades CRDs, apply them yourself:
+   `kubectl apply --server-side --force-conflicts -f orchestrator/controllers/core-controller/config/crd/bases/`.
+   (The chart's `crds/` directory is empty in a checkout; it is filled by
+   `make sync-crds` or the release job.)
+5. **Deploy the v1alpha2 controller and engine** (on Argo CD, turn automated
+   sync back on at the v1alpha2 chart version), re-apply the exported
+   objects, whose fields are unchanged (`kubectl apply -f keep.json`),
+   install the rewritten catalog (`community-components`, or your own
+   manifests rewritten with the table below), and re-enable triggers.
+   - **Tool images move in the same sync.** Every Tool image must read
+     `AKTIS_TRANSPORT`, `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET` (and the
+     other `AKTIS_*` names in [messaging.md](messaging.md#configuration)): the
+     `RECIPE_*` names are gone, with no fallback, and a Tool that reads the
+     old names falls back to stdout, so its result never reaches the
+     orchestrator and the ToolRun stalls until it times out. That includes
+     the catalog Tool images in your `community-components` values
+     (`githubTool.image`, `webSearch.image`, `sshTool.image`, ...): bump them
+     to this release's builds, along with any custom Tool image.
+   - **Check the egress prerequisites.** Agent pod egress is on by default
+     (`egress.enabled`, [ADR 0065 §5](adr/0065-agent-runtime-cr-hierarchy.md)):
+     your CNI must enforce NetworkPolicy, or pods are not isolated (the proxy
      still enforces origins for traffic sent to it);
-   - `egress.networkPolicy.dnsPodLabels` must match your cluster DNS pods
+     `egress.networkPolicy.dnsPodLabels` must match your cluster DNS pods
      (default `k8s-app: kube-dns`; check with
      `kubectl -n kube-system get pods --show-labels`), or agent pods cannot
-     resolve anything. `null` allows port 53 to any destination;
-   - every origin an agent reaches must come from its revision (model
-     endpoint, MCP servers) or an `EgressPolicy` on its Agent or AgentRuntime;
-   - a private upstream CA goes in `egress.upstreamCA`.
-   Set `egress.enabled: false` to upgrade first and turn egress on later.
-5. **Sync the platform.** Bump the `aktis` chart. Argo CD applies the new
-   CRDs from `crds/`. With plain Helm, which never upgrades CRDs, apply them
-   first: `kubectl apply --server-side -f orchestrator/charts/aktis/charts/core-controller/crds/`.
-   From then on every stored object reads as `v1alpha2`; fields the new schema
-   doesn't have are dropped on read, so an object you haven't rewritten shows
-   up incomplete until your new manifest is applied.
-   With plain Helm, a release whose last manifest names `v1alpha1` (usually
-   `community-components`) fails to upgrade with `resource mapping not found
-   ... core.aktis.ai/v1alpha1`. Run
-   [`scripts/helm-map-v1alpha2.sh <namespace> <release>`](../scripts/helm-map-v1alpha2.sh)
-   for it first (Helm's documented fix for a removed API version: it rewrites
-   only the apiVersion in that release's stored manifest). Argo CD does not
-   need this.
-6. **Let the migration hook finish.** The `migrate-aktis` hook (Helm
-   post-upgrade, Argo PostSync) rewrites every `core.aktis.ai` object
-   unchanged, which stores it as `v1alpha2`, then sets each CRD's
-   `status.storedVersions` to `[v1alpha2]`. An object that doesn't validate as
-   `v1alpha2` (one not yet rewritten) is skipped and named in the Job's log,
-   and its CRD keeps `v1alpha1` in `storedVersions`. Fix or delete the object;
-   the next sync finishes the job. The hook is idempotent. Then check
-   `kubectl get agents`: every Agent should show a `SERVING` revision.
-7. **Delete the removed CRDs by hand.** The `localtools` and `mcptools` CRDs
-   are no longer in the chart, but neither Helm nor Argo CD (chart CRDs carry
-   `Prune=false`) deletes them. Once LocalTools are rewritten as `Tool`
-   `kind: local`, delete them; deleting a CRD deletes every object of that
-   kind: `kubectl delete crd localtools.core.aktis.ai mcptools.core.aktis.ai`.
-8. **Unpin** and resume triggers.
-
-A later release drops the `v1alpha1` placeholder; before upgrading to it,
-check every `core.aktis.ai` CRD has `status.storedVersions: [v1alpha2]`.
+     resolve anything (`null` allows port 53 to any destination); every
+     origin an agent reaches must come from its revision (model endpoint) or
+     an `EgressPolicy` on its Agent or AgentRuntime; and a private upstream
+     CA goes in `egress.upstreamCA`. Set `egress.enabled: false` to upgrade
+     first and turn egress on later.
 
 | v1alpha1 | v1alpha2 |
 | --- | --- |
-| `Agent` `description`, `input`, `output`, `orchestratorPrompt` | `AgentTemplate` (or `Agent.template.inline`) catalog fields |
+| `Agent` `description`, `input`, `orchestratorPrompt` | `AgentTemplate` (or `Agent.template.inline`) fields |
+| `Agent.output` | removed: `template.outputSchema`, or say what it returns in `orchestratorPrompt` |
 | `Agent` `image`, `command`, `args`, `serviceAccountName`, `resources`, `env`, `secretEnv`, `initContainers` | `AgentRuntime.workload`; `Agent.runtimeRef` |
 | `durable-agents.dev/bridged`, `…/step-tool` annotations | `AgentRuntime.type` |
 | `Agent.agentPrompt` | `template.systemPrompt` / `systemPromptFrom` |
@@ -560,9 +590,10 @@ check every `core.aktis.ai` CRD has `status.storedVersions: [v1alpha2]`.
 | `Agent.skills[]` (ConfigMap bundles) | a `Skill` with `source.configMap`, bound in `template.skills[]` |
 | `Agent.maxIterations`, `approvalDefault`, `approvalTimeoutSeconds` | the template |
 | `Agent.allowedRoles`, `allowedPrincipals`, `tier` | `Agent.access` |
-| `Agent.identityProviders`, `defaultIdentity`, `allowedIdentities` | `Agent.identity` |
+| `Agent.identityProviders` | `AgentRuntime.identityProviders` |
+| `Agent.defaultIdentity`, `allowedIdentities` | unchanged, on the Agent |
 | `Tool` `image` … `serviceAccountName` | `kind: job` + `job` (Workload) |
-| `Tool.agentRef` (agent-backed tool) | removed: bind the agent in `subAgents[]` |
+| `Tool.agentRef` (agent-backed tool) | `kind: agent` + `agentRef{name}` (same namespace), or bind the agent in `subAgents[]` |
 | `Tool` `allowedRoles`, `allowedPrincipals`, `tier` / `identityProviders`, `defaultIdentity` | `access` / `identity` |
 | `LocalTool` | `Tool` `kind: local` + `local` |
 | `MCPServer.exposure[]` (default deny) | `tools[]`, still a default-deny allowlist: `remoteToolName` → `name`, `expose: false` → `disabled: true`, `allowedRoles`/`allowedPrincipals`/`tier` → `access` (optional; the server's `access` otherwise). `toolID` is gone. `exposeUnlistedTools: true` opts in to the rest. Bind a subset with `ToolBinding.tools` |
@@ -572,7 +603,7 @@ check every `core.aktis.ai` CRD has `status.storedVersions: [v1alpha2]`.
 | `AgentRun.callback` (`ToolRunCallback`, NATS fields) | `AgentRunCallback{url, secretRef}`, both required; plus `revisionRef` |
 | `ToolRun.callback` NATS fields | removed |
 | `AgentRun`/`ToolRun` `status.phase` type `ToolRunPhase` | `AgentRunPhase` / `ToolRunPhase` (same values) |
-| `Connection`, `Corpus`, `KnowledgeBase`, `EventSource`, `EventTrigger`, `IdentityProvider` | unchanged but for `apiVersion` |
+| `Connection`, `Corpus`, `KnowledgeBase`, `EventSource`, `EventTrigger`, `IdentityProvider` | unchanged but for `apiVersion`; exported and re-applied (steps 2 and 5) |
 
 ## Adding or changing a CRD
 

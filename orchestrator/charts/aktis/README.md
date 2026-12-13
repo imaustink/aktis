@@ -162,6 +162,17 @@ helm upgrade agent-controller orchestrator/charts/aktis -n controller-agent \
   restarted). The bundled qdrant has no annotation: it only uses its own
   ConfigMap, which its chart already rolls the pod on. Langfuse's bundled
   stores (Postgres, Valkey, SeaweedFS, ClickHouse) aren't opted in either.
+- **Agent egress is enforced by default** (`egress.enabled: true`,
+  [docs/security.md](../../../docs/security.md#agent-pod-egress-adr-0065-5)).
+  When upgrading from a release without it: every AgentRun pod can now reach
+  only the origins its revision implies (model endpoint, telemetry) plus its
+  AgentRuntime's and Agent's EgressPolicies, never a bound MCP server's. The
+  community-components runtimes ship theirs; any other AgentRuntime or Agent
+  with no `egressPolicyRefs` will see its first run fail with 403s from the
+  proxy (`X-Aktis-Egress: denied`). Before upgrading, add EgressPolicies for
+  those runtimes, or set `egress.enabled: false`. Enforcement also needs a CNI
+  that enforces NetworkPolicy, and a ModelConfig whose `secretKeyRef` lives
+  outside `egress.runNamespace` is refused (`EgressUnsupported`).
 - **CRDs are never removed by Helm.** Uninstalling this release leaves the
   CRDs (and thus any surviving `community-components` CRs) in place; delete
   them explicitly if you want a full teardown.

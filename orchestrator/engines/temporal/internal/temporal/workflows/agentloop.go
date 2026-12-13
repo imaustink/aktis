@@ -49,6 +49,10 @@ const (
 	// A trigger-forced agent's failure fails the turn instead of answering
 	// with the failure as a reply (forcedAgentFailure).
 	versionForcedAgentFailFails = "forced-agent-fail-fails"
+	// A continuation of a GitHub-acting agent is pinned to the repository
+	// its previous episode reported, instead of one extracted from the new
+	// request (continuationRepository).
+	versionPinContinuationRepo = "pin-continuation-repo"
 )
 
 // TurnMeta reports what the agent loop did, for TurnResult/debugging.

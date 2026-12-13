@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 
 	"go.temporal.io/sdk/workflow"
 
@@ -55,6 +56,17 @@ func delegateToAgent(ctx workflow.Context, actx workflow.Context, state *Convers
 	// from its event and nowhere else: its sender was verified on THAT
 	// repository, so a different one read out of the prompt would be
 	// unverified.
+	//
+	// A continuation works in the repository its previous episode did (the
+	// agent re-clones it from its continuation token), so that one is pinned
+	// rather than whatever the new message mentions: it is what the read gate
+	// must check and what the run's App credential must be scoped to.
+	if agentActsOnGitHub(agent) && in.TargetRepository == "" {
+		if repo := continuationRepository(state, agent.ID); repo != "" &&
+			workflow.GetVersion(ctx, versionPinContinuationRepo, workflow.DefaultVersion, 1) == 1 {
+			in.TargetRepository = repo
+		}
+	}
 	if agentActsOnGitHub(agent) && in.TargetRepository == "" && in.Caller.PerUser {
 		var repo string
 		if err := workflow.ExecuteActivity(actx, activities.ExtractTargetRepositoryActivityName, activities.ExtractTargetRepositoryInput{
@@ -257,6 +269,7 @@ func handleAgentUp(ctx workflow.Context, state *ConversationState, agentID, chil
 					state.AgentContinuations = map[string]string{}
 				}
 				state.AgentContinuations[agentID] = u.Result
+				bankContinuationRepository(state, agentID, u.Outcome)
 			}
 			return u.Message, u.Outcome, false, false
 		default: // a question — the episode stays active across turns
@@ -298,4 +311,36 @@ func launchOutcome(in TurnInput, agentID string, pending *authz.PendingLink) str
 		return in.Outcome
 	}
 	return ""
+}
+
+// repositoryRe is GitHub's "owner/name".
+var repositoryRe = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
+
+// bankContinuationRepository records the repository a finished episode
+// reported (its outcome's `repository`), next to its continuation token, or
+// forgets a previous one when it reported none.
+func bankContinuationRepository(state *ConversationState, agentID string, outcome json.RawMessage) {
+	var o struct {
+		Repository string `json:"repository"`
+	}
+	if len(outcome) > 0 {
+		_ = json.Unmarshal(outcome, &o)
+	}
+	if !repositoryRe.MatchString(o.Repository) {
+		delete(state.AgentContinuationRepositories, agentID)
+		return
+	}
+	if state.AgentContinuationRepositories == nil {
+		state.AgentContinuationRepositories = map[string]string{}
+	}
+	state.AgentContinuationRepositories[agentID] = o.Repository
+}
+
+// continuationRepository is the repository agentID's next episode continues
+// in, when it has a banked continuation that reported one.
+func continuationRepository(state *ConversationState, agentID string) string {
+	if state.AgentContinuations[agentID] == "" {
+		return ""
+	}
+	return state.AgentContinuationRepositories[agentID]
 }

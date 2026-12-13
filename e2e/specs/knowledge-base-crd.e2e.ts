@@ -129,7 +129,8 @@ describe("the CRDs this branch generates are the ones installed", () => {
       "crd",
       "corpora.core.aktis.ai",
       "-o",
-      // The storage version: versions[0] is the unserved v1alpha1 placeholder.
+      // The storage version, not versions[0], so the check survives a CRD
+      // that lists more than one version.
       "jsonpath={.spec.versions[?(@.storage==true)].schema.openAPIV3Schema.properties.spec.properties}",
     ]);
 

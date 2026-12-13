@@ -938,6 +938,28 @@ func TestBridgedAgentRefusesAnOldRuntime(t *testing.T) {
 	require.Len(t, le.agentRunStops, 1, "the run is stopped")
 }
 
+// A config the contract refuses fails the run with config_error and stops
+// its AgentRun: the agent would otherwise wait for a config that never comes,
+// until the Job deadline.
+func TestBridgedAgentConfigErrorStopsTheRun(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	agent.Skills = []catalog.AgentSkill{{}} // a skill with no name violates the contract
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+
+	var result workflows.TurnResult
+	le.sendTurn(t, "turn-1", "fix the flaky test", &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Contains(t, result.Reply, "config_error")
+	require.Empty(t, le.agentOutbox, "neither the config nor the goal went down")
+	require.Len(t, le.agentRunStops, 1, "the run is stopped")
+}
+
 // A run started before docs/adr/0065 replays without the config: its goal
 // was in the pod's env, and nothing followed ready.
 func TestBridgedAgentStartedBeforeContractV2SendsNoConfig(t *testing.T) {
@@ -1137,4 +1159,54 @@ func TestBridgedAgentDeniedToolCallAnswersNotOK(t *testing.T) {
 	require.False(t, *res.OK)
 	require.Contains(t, res.Error, approval.DeniedCode)
 	require.Equal(t, "OK, stopped.", resumed.Reply)
+}
+
+// deliverUpTo is deliverUp for the index-th AgentRun of the conversation.
+func (le *loopEnv) deliverUpTo(index int, msg agentrun.UpMessage, at time.Duration) {
+	var attempt func()
+	attempt = func() {
+		if len(le.agentRunLaunches) <= index {
+			le.env.RegisterDelayedCallback(attempt, 100*time.Millisecond)
+			return
+		}
+		launch := le.agentRunLaunches[index]
+		msg.AgentRunID = launch.RunID
+		_ = le.env.SignalWorkflowByID(launch.WorkflowID, agentrun.UpSignalPrefix+launch.RunID, msg)
+	}
+	le.env.RegisterDelayedCallback(attempt, at)
+}
+
+// A continuation works in the repository its previous episode reported, so
+// that one is what the read gate checks and the run is scoped to -- not one
+// extracted from the follow-up's text, which may name none (or another).
+func TestAContinuationIsPinnedToTheRepositoryItsPreviousEpisodeReported(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	agent.IdentityProviders = []string{"github", "claude"}
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.resolvedAgent = &agent
+	le.delegate = activities.DelegateChoice{Kind: activities.DelegateAgent, ID: agent.ID}
+	le.extractedRepo = "someone-else/elsewhere"
+
+	alice := activities.Caller{Subject: "openwebui:alice", Roles: []string{"cook"}, PerUser: true}
+	var first, second workflows.TurnResult
+	le.sendTurnAs(t, "turn-1", "start a widgets service", alice, "", &first, time.Millisecond)
+	le.deliverUpTo(0, agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
+	le.deliverUpTo(0, agentrun.UpMessage{
+		Seq: 2, Type: agentrun.UpReply, Final: true, Message: "Opened a PR.",
+		Result: []byte(`"repo=acme/widgets branch=b pr=1 session=s"`), Outcome: []byte(`{"repository":"acme/widgets","madeNewCommits":true}`),
+	}, 2*time.Second)
+	le.sendTurnAs(t, "turn-2", "also fix the tests, see someone-else/elsewhere", alice, "", &second, 10*time.Second)
+	le.deliverUpTo(1, agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, 11*time.Second)
+	le.deliverUpTo(1, agentrun.UpMessage{Seq: 2, Type: agentrun.UpReply, Final: true, Message: "Fixed."}, 12*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+
+	require.Equal(t, "Fixed.", second.Reply)
+	require.Len(t, le.authorizeInputs, 2)
+	require.Equal(t, "someone-else/elsewhere", le.authorizeInputs[0].TargetRepository, "a fresh episode still extracts")
+	require.Equal(t, "acme/widgets", le.authorizeInputs[1].TargetRepository, "the continuation is pinned")
+	require.Len(t, le.extractInputs, 1, "nothing is extracted for the continuation")
 }

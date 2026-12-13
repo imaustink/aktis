@@ -21,8 +21,10 @@ package v1alpha2
 // same thing on every kind that has them.
 
 // Catalog is how callers find and use a thing: the text the orchestrator
-// embeds for retrieval and shows its planner. Embedded inline in
-// AgentTemplate, Tool and Skill, so its fields sit at the top of their spec.
+// embeds for retrieval and shows its planner. Embedded inline in Tool and
+// Skill, so its fields sit at the top of their spec. An AgentRevision
+// carries the Agent's: its template's description, input and
+// orchestratorPrompt (no output; outputSchema replaces it).
 type Catalog struct {
 	// description is fed to the orchestrator's embedder for retrieval and is
 	// the tool description a model sees.

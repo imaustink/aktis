@@ -22,7 +22,7 @@ import (
 )
 
 // ToolExecution is how a Tool runs.
-// +kubebuilder:validation:Enum=job;local
+// +kubebuilder:validation:Enum=job;local;agent
 type ToolExecution string
 
 const (
@@ -31,6 +31,9 @@ const (
 	// ToolExecutionLocal runs packaged code in an executor sidecar of the
 	// orchestrator pod (ADR 0014; formerly the LocalTool kind).
 	ToolExecutionLocal ToolExecution = "local"
+	// ToolExecutionAgent dispatches an AgentRun of the Agent named by
+	// agentRef for each call (replaces v1alpha1's spec.agentRef).
+	ToolExecutionAgent ToolExecution = "agent"
 )
 
 // LocalToolPackage is packaged code fetched from a language registry and run
@@ -87,14 +90,13 @@ type LocalToolPackage struct {
 	Resources ResourceRequirements `json:"resources,omitempty"`
 }
 
-// ToolSpec is a callable capability: a container Job or packaged local code
-// (docs/adr/0010, 0014, 0065).
-//
-// v1alpha1's agentRef (a Tool wrapping an Agent) is gone: bind the Agent as
-// a sub-agent (AgentTemplate.subAgents, Skill.subAgents) instead.
-// +kubebuilder:validation:XValidation:rule="self.kind == 'job' ? (has(self.job) && !has(self.local)) : (has(self.local) && !has(self.job))",message="kind job needs job (and no local); kind local needs local (and no job)"
+// ToolSpec is a callable capability: a container Job, packaged local code,
+// or another Agent (docs/adr/0010, 0014, 0065).
+// +kubebuilder:validation:XValidation:rule="self.kind == 'job' ? (has(self.job) && !has(self.local) && !has(self.agentRef)) : self.kind == 'local' ? (has(self.local) && !has(self.job) && !has(self.agentRef)) : (has(self.agentRef) && !has(self.job) && !has(self.local))",message="kind job needs only job; kind local needs only local; kind agent needs only agentRef"
+// +kubebuilder:validation:XValidation:rule="self.kind != 'agent' || (!has(self.timeoutSeconds) && !has(self.identity))",message="a kind agent Tool runs as its Agent: timeoutSeconds and identity are not used"
 type ToolSpec struct {
-	// kind is how the tool runs: job (a ToolRun Job) or local (a sidecar).
+	// kind is how the tool runs: job (a ToolRun Job), local (a sidecar) or
+	// agent (an AgentRun of agentRef).
 	// +required
 	Kind ToolExecution `json:"kind"`
 
@@ -135,6 +137,11 @@ type ToolSpec struct {
 	// local is the package, for kind local.
 	// +optional
 	Local *LocalToolPackage `json:"local,omitempty"`
+
+	// agentRef, for kind agent, names an Agent in the Tool's namespace. Each
+	// call dispatches an AgentRun from that Agent's serving revision.
+	// +optional
+	AgentRef *LocalObjectReference `json:"agentRef,omitempty"`
 
 	// allowedNamespaces lists the namespaces whose Agents, AgentTemplates and
 	// Skills may bind this tool. Its own namespace always may; "*" is every

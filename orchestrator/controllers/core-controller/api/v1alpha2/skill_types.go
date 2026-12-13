@@ -80,7 +80,8 @@ type SkillSource struct {
 // SkillSpec is one concept (docs/adr/0065 §1): trusted instructions, as
 // markdown or a file bundle, plus the tools and sub-agents they may use. A
 // Skill is never run as a pod. It carries no allowedRoles: its audience is
-// derived from what it binds (ADR 0011).
+// derived from what it binds (ADR 0011). Skills are bound only from their
+// own namespace, so they carry no allowedNamespaces.
 // +kubebuilder:validation:XValidation:rule="(has(self.markdown) ? 1 : 0) + (has(self.markdownFrom) ? 1 : 0) + (has(self.source) ? 1 : 0) == 1",message="exactly one of markdown, markdownFrom or source must be set"
 type SkillSpec struct {
 	Catalog `json:",inline"`
@@ -125,12 +126,6 @@ type SkillSpec struct {
 	// boundary.
 	// +optional
 	AllowCallerTools *bool `json:"allowCallerTools,omitempty"`
-
-	// allowedNamespaces lists the namespaces whose Agents and AgentTemplates
-	// may bind this skill. Its own namespace always may; "*" is every
-	// namespace.
-	// +optional
-	AllowedNamespaces AllowedNamespaces `json:"allowedNamespaces,omitempty"`
 }
 
 // SkillStatus is the observed state of a Skill.

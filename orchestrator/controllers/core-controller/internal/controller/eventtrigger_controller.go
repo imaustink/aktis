@@ -204,8 +204,8 @@ func (r *EventTriggerReconciler) check(ctx context.Context, trigger *aktisv1alph
 	// (docs/adr/0049). Checked here so a bad trigger fails when applied, not
 	// on its first event. An orchestrator or skill target's agent is chosen
 	// later, so the engine's pre-flight is the check for those.
-	if agent, isAgent := obj.(*aktisv1alpha2.Agent); isAgent && target.Identity != "" && agent.Spec.Identity != nil {
-		if allowed := agent.Spec.Identity.AllowedIdentities; len(allowed) > 0 && !slices.Contains(allowed, target.Identity) {
+	if agent, isAgent := obj.(*aktisv1alpha2.Agent); isAgent && target.Identity != "" {
+		if allowed := agent.Spec.AllowedIdentities; len(allowed) > 0 && !slices.Contains(allowed, target.Identity) {
 			return "IdentityNotAllowed", fmt.Sprintf("identity %q is not in Agent %q's allowedIdentities %v", target.Identity, name, allowed), nil
 		}
 	}

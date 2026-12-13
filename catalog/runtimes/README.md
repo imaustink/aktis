@@ -43,7 +43,7 @@ through a `CodingAgent { prepare, runTurn, close }` interface
   open the PR if none, outcome, continuation). Settings come from
   `runtimeOptions` (`github.appSlug`, `github.apiUrl`, `aws.profiles`,
   `aws.region`) over the runtime's env (`GITHUB_APP_SLUG`, `SWE_AWS_*`).
-  It is headless: no `ask_user`.
+  It is headless: no `ask_user`, and it ignores `outputSchema`.
 
 Both enforce the same deny-listed shell commands (force-push, history
 rewrites, and on a read-only run any push or PR write) through the CLI's own

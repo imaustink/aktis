@@ -30,19 +30,13 @@ type AgentTemplateSource struct {
 	Ref *LocalObjectReference `json:"ref,omitempty"`
 }
 
-// AgentIdentity is the identity an agent's runs act as (docs/adr/0049).
-// +kubebuilder:validation:XValidation:rule="!has(self.defaultIdentity) || !has(self.allowedIdentities) || self.defaultIdentity in self.allowedIdentities",message="defaultIdentity must be one of allowedIdentities"
+// AgentIdentity is the identity an agent's runs act as (docs/adr/0049). The
+// identity providers it can use are its AgentRuntime's identityProviders.
 type AgentIdentity struct {
-	// identityProviders the agent can use on the caller's behalf (e.g.
-	// "github"); the caller must have linked them, depending on the mode.
-	// +optional
-	// +listType=set
-	IdentityProviders []string `json:"identityProviders,omitempty"`
-
 	// defaultIdentity: agent (its own credential), delegated (the caller's),
-	// or hybrid (caller reads, agent writes). Unset infers hybrid when
-	// "github" is declared, agent otherwise. An EventTrigger may override it
-	// within allowedIdentities.
+	// or hybrid (caller reads, agent writes). Unset infers hybrid when the
+	// runtime declares "github", agent otherwise. An EventTrigger may
+	// override it within allowedIdentities.
 	// +optional
 	DefaultIdentity IdentityMode `json:"defaultIdentity,omitempty"`
 
@@ -67,6 +61,7 @@ type AgentObservability struct {
 
 // AgentSpec pairs a runtime (how) with a template (what), and says who may
 // call it and as whom. Nothing else (docs/adr/0065 §1).
+// +kubebuilder:validation:XValidation:rule="!has(self.defaultIdentity) || !has(self.allowedIdentities) || self.defaultIdentity in self.allowedIdentities",message="defaultIdentity must be one of allowedIdentities"
 type AgentSpec struct {
 	// runtimeRef names the AgentRuntime in the Agent's namespace.
 	// +required
@@ -82,9 +77,8 @@ type AgentSpec struct {
 	// +required
 	Access Access `json:"access"`
 
-	// identity is the identity its runs act as.
-	// +optional
-	Identity *AgentIdentity `json:"identity,omitempty"`
+	// defaultIdentity and allowedIdentities: the identity its runs act as.
+	AgentIdentity `json:",inline"`
 
 	// observability tunes this agent's traces.
 	// +optional

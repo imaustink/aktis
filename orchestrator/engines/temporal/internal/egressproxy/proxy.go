@@ -50,6 +50,7 @@ type Server struct {
 	metrics  *Metrics
 	log      *slog.Logger
 	upstream *http.Transport
+	sessions sessions
 }
 
 // NewServer builds the proxy. httpClient is used for GitHub App token mints.
@@ -219,7 +220,18 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, id *runId
 		http.Error(w, "aktis egress proxy: bad CONNECT target", http.StatusBadRequest)
 		return
 	}
+	// A CONNECT is usually TLS, but HTTP clients behind HTTPS_PROXY tunnel
+	// plain http too (Node's fetch with NODE_USE_ENV_PROXY: undici's
+	// ProxyAgent CONNECTs to host:80). So an allowed http:// origin is
+	// tunnelled as well, and, when its rule injects a credential, served as
+	// plain HTTP on the tunnel instead of TLS.
+	scheme := "https"
 	rl := id.pol.match("https", host, port)
+	if rl == nil {
+		if rl = id.pol.match("http", host, port); rl != nil {
+			scheme = "http"
+		}
+	}
 	if rl == nil {
 		s.deny(w, id, "https", host, port)
 		return
@@ -254,6 +266,17 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, id *runId
 		return
 	}
 	client := &bufferedConn{Conn: conn, r: rw.Reader}
+	sess := &session{conn: conn}
+	if !s.sessions.add(sess) {
+		// Shutting down: no new tunnels. The client retries on another replica.
+		_, _ = conn.Write([]byte("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
+		conn.Close()
+		if upstream != nil {
+			upstream.Close()
+		}
+		return
+	}
+	defer s.sessions.done(sess)
 	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
 		conn.Close()
 		if upstream != nil {
@@ -271,29 +294,33 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, id *runId
 		return
 	}
 	s.metrics.inc("aktis_egress_requests_total", "decision", "allow", "mode", "intercept")
-	s.intercept(ctx, client, id, rl, host, port)
+	s.intercept(ctx, client, sess, id, rl, scheme, host, port)
 }
 
-// intercept terminates the client's TLS with a leaf for host signed by the
-// deployment CA and serves its requests, injecting the credential, over the
-// one connection.
-func (s *Server) intercept(ctx context.Context, conn net.Conn, id *runIdentity, rl *rule, host string, port int) {
-	tlsConn := tls.Server(conn, &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		NextProtos: []string{"http/1.1"},
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			// Always the CONNECT host, whatever SNI says: the leaf must match
-			// where the bytes actually go.
-			return s.ca.leaf(host)
-		},
-	})
-	target := &url.URL{Scheme: "https", Host: net.JoinHostPort(host, strconv.Itoa(port))}
-	if port == 443 {
+// intercept serves the client's requests over the one tunnelled connection,
+// injecting the credential. For https it terminates the client's TLS with a
+// leaf for host signed by the deployment CA; for an http rule the tunnel
+// carries plain HTTP/1.1.
+func (s *Server) intercept(ctx context.Context, conn net.Conn, sess *session, id *runIdentity, rl *rule, scheme, host string, port int) {
+	served := conn
+	if scheme == "https" {
+		served = tls.Server(conn, &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			NextProtos: []string{"http/1.1"},
+			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+				// Always the CONNECT host, whatever SNI says: the leaf must
+				// match where the bytes actually go.
+				return s.ca.leaf(host)
+			},
+		})
+	}
+	target := &url.URL{Scheme: scheme, Host: net.JoinHostPort(host, strconv.Itoa(port))}
+	if (scheme == "https" && port == 443) || (scheme == "http" && port == 80) {
 		target.Host = host
 	}
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			reqHost, _, err := splitHostPort(r.Host, "https")
+			reqHost, _, err := splitHostPort(r.Host, scheme)
 			if err != nil || !strings.EqualFold(strings.TrimSuffix(reqHost, "."), strings.TrimSuffix(host, ".")) {
 				http.Error(w, "aktis egress proxy: Host does not match the CONNECT target", http.StatusMisdirectedRequest)
 				return
@@ -304,7 +331,8 @@ func (s *Server) intercept(ctx context.Context, conn net.Conn, id *runIdentity, 
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
 	}
-	_ = srv.Serve(newOneConnListener(tlsConn))
+	s.sessions.setInner(sess, srv)
+	_ = srv.Serve(newOneConnListener(served))
 }
 
 // forward sends one request upstream through the reverse proxy, with the
@@ -328,6 +356,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 		value = headerValue(cand.auth, v)
 		s.metrics.inc("aktis_egress_injections_total", "source", cand.auth.sourceKind())
 		s.log.Info("egress request", "run", id.name(), "host", target.Hostname(), "method", r.Method, "path", r.URL.Path, "auth", cand.auth.sourceKind(), "header", cand.auth.Header)
+	} else if len(rl.auth) > 0 {
+		s.metrics.inc("aktis_egress_client_credentials_total")
+		s.log.Info("egress request", "run", id.name(), "host", target.Hostname(), "method", r.Method, "path", r.URL.Path, "auth", "client")
 	} else if mode == "http" {
 		s.log.Info("egress request", "run", id.name(), "host", target.Hostname(), "method", r.Method, "path", r.URL.Path)
 	}

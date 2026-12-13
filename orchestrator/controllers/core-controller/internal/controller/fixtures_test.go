@@ -23,6 +23,8 @@ import (
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
@@ -110,4 +112,17 @@ func testAgentCallback() aktisv1alpha2.AgentRunCallback {
 
 func testToolCallback() aktisv1alpha2.ToolRunCallback {
 	return aktisv1alpha2.ToolRunCallback{URL: testCallbackURL, SecretRef: testCallbackSecret}
+}
+
+// deleteRevision deletes an AgentRevision in a spec's cleanup, lifting its
+// in-use finalizer first (no AgentRevisionReconciler runs in envtest).
+func deleteRevision(ctx context.Context, rev *aktisv1alpha2.AgentRevision) {
+	var fresh aktisv1alpha2.AgentRevision
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(rev), &fresh); err != nil {
+		return
+	}
+	if controllerutil.RemoveFinalizer(&fresh, aktisv1alpha2.AgentRevisionInUseFinalizer) {
+		_ = k8sClient.Update(ctx, &fresh)
+	}
+	_ = k8sClient.Delete(ctx, &fresh)
 }

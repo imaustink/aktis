@@ -26,6 +26,13 @@ const (
 	// AgentRevisionAgentUIDLabel is on every AgentRevision: the owning
 	// Agent's UID (names can exceed a label value's 63 characters).
 	AgentRevisionAgentUIDLabel = "core.aktis.ai/agent-uid"
+
+	// AgentRevisionInUseFinalizer is on every AgentRevision. When the
+	// revision is deleted (by retention, or with its Agent), the controller
+	// removes it only once no non-terminal AgentRun names the revision, so a
+	// running agent keeps its revision and skills ConfigMap (docs/adr/0065
+	// §2).
+	AgentRevisionInUseFinalizer = "core.aktis.ai/revision-in-use"
 	// AgentRevisionLabel is on an AgentRun's Job and pod: the revision it
 	// runs.
 	AgentRevisionLabel = "core.aktis.ai/revision"
@@ -59,7 +66,8 @@ type RevisionRuntime struct {
 	// AgentRun's Job is built from this, never from the live AgentRuntime.
 	// +optional
 	Workload *Workload `json:"workload,omitempty"`
-	// identityProviders the runtime itself needs.
+	// identityProviders are the AgentRuntime's: the model credential and
+	// the providers its runs use on a caller's behalf.
 	// +optional
 	IdentityProviders []string `json:"identityProviders,omitempty"`
 }
@@ -100,9 +108,14 @@ type RevisionTool struct {
 	// +required
 	Target ObjectReference `json:"target"`
 
-	// execution is a Tool's kind (job or local); empty for MCP.
+	// execution is a Tool's kind (job, local or agent); empty for MCP.
 	// +optional
 	Execution ToolExecution `json:"execution,omitempty"`
+
+	// agent, for execution agent, is the Agent (in target's namespace) each
+	// call dispatches an AgentRun of.
+	// +optional
+	Agent string `json:"agent,omitempty"`
 
 	// remoteName is the MCP tool's name on the server (the tools/call
 	// argument); empty for a Tool.
@@ -206,10 +219,16 @@ type RevisionSubAgent struct {
 // RevisionEgress is what an agent pod may reach (enforced from ADR 0065
 // phase 4).
 type RevisionEgress struct {
-	// origins are implied by the revision: the model endpoint and the bound
-	// MCP servers, as scheme://host[:port].
+	// origins are implied by the revision: the model endpoint, as
+	// scheme://host[:port].
 	// +optional
 	Origins []string `json:"origins,omitempty"`
+	// deniedOrigins are the bound MCP servers' origins. The proxy removes
+	// them from the run's allowlist whichever origin or EgressPolicy names
+	// them, so MCP tools are reached only through the workflow, under the
+	// binding's tool subset, RBAC and approval (docs/adr/0065 §5).
+	// +optional
+	DeniedOrigins []string `json:"deniedOrigins,omitempty"`
 	// policyRefs are the Agent's and the runtime's EgressPolicies.
 	// +optional
 	PolicyRefs []LocalObjectReference `json:"policyRefs,omitempty"`
@@ -286,6 +305,16 @@ type AgentRevisionSpec struct {
 
 	// +optional
 	Egress RevisionEgress `json:"egress,omitempty"`
+
+	// sourceDigest is a sha256 over the spec of every object the compile
+	// read (the Agent, its AgentTemplate, AgentRuntime, ModelConfig, Tools,
+	// Skills, EgressPolicies and MCPServers) and each bound MCPServer's
+	// status.discoveredTools. It is part of the revision's name hash, so a
+	// change to any of them (an MCPServer's url or auth, a Tool's image)
+	// yields a new revision even when the compiled config looks the same
+	// (docs/adr/0065 §2).
+	// +optional
+	SourceDigest string `json:"sourceDigest,omitempty"`
 }
 
 // AgentRevisionStatus is the observed state of an AgentRevision.
@@ -296,7 +325,8 @@ type AgentRevisionStatus struct {
 	SkillsConfigMap string `json:"skillsConfigMap,omitempty"`
 
 	// conditions: Ready (everything the revision needs, such as its skills
-	// ConfigMap, exists). The AgentRun controller refuses to start a run
+	// ConfigMap, exists). A deleted revision is held by
+	// AgentRevisionInUseFinalizer until no non-terminal AgentRun names it. The AgentRun controller refuses to start a run
 	// from a revision that is not Ready.
 	// +optional
 	// +listType=map

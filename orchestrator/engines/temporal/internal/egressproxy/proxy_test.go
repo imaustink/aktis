@@ -312,6 +312,40 @@ func TestDenyAndTunnel(t *testing.T) {
 	}
 }
 
+func TestDeniedOriginRefused(t *testing.T) {
+	up := newUpstream(t)
+	h := newHarness(t, up.pool(), nil)
+	h.store.setSecret("s", "k", "real")
+	// Both an implied origin and an EgressPolicy with auth name the bound
+	// MCP server's origin; deniedOrigins still wins.
+	h.store.addPolicy("p", egressDestination{Origin: up.origin(), Auth: &egressAuth{Header: "Authorization", Scheme: "bearer", SecretKeyRef: &secretKeySelector{Name: "s", Key: "k"}}})
+	run := h.store.addRun("run-a", false, []string{up.origin()}, "p")
+	rev, _ := h.store.Revision(testNS, run.Spec.RevisionRef)
+	rev.Spec.Egress.DeniedOrigins = []string{up.origin()}
+
+	conn, err := net.Dial("tcp", h.proxy.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	auth := base64.StdEncoding.EncodeToString([]byte("run-a:" + RunToken(testKey, testNS, "run-a")))
+	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n", up.Listener.Addr(), up.Listener.Addr(), auth)
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "is not allowed for run run-a") {
+		t.Fatalf("got %d %q", res.StatusCode, body)
+	}
+	up.mu.Lock()
+	reached := len(up.seen)
+	up.mu.Unlock()
+	if reached != 0 {
+		t.Fatal("upstream reached")
+	}
+}
+
 func TestInterceptInjectsCredential(t *testing.T) {
 	up := newUpstream(t)
 	h := newHarness(t, up.pool(), nil)
@@ -591,5 +625,232 @@ func TestDialGuard(t *testing.T) {
 	ctx := context.WithValue(context.Background(), allowPrivateKey, false)
 	if _, err := s.dial(ctx, "tcp", "10.255.255.1:80"); err == nil || !strings.Contains(err.Error(), "wildcard origin") {
 		t.Fatalf("private address via wildcard: %v", err)
+	}
+}
+
+func TestEnsureKeyCreatesOnceAndReuses(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	ctx := context.Background()
+	a, err := EnsureKey(ctx, cs, testNS, "key", "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a) < 32 {
+		t.Fatalf("generated key is %d bytes", len(a))
+	}
+	b, err := EnsureKey(ctx, cs, testNS, "key", "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(a) != string(b) {
+		t.Fatal("second replica generated another key")
+	}
+
+	// An operator-managed Secret is read, never replaced.
+	if _, err := cs.CoreV1().Secrets(testNS).Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: testNS},
+		Data:       map[string][]byte{"hmac": []byte("operator-managed-key-0123456789abcdef")},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := EnsureKey(ctx, cs, testNS, "mine", "hmac")
+	if err != nil || string(got) != "operator-managed-key-0123456789abcdef" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	// A short key is refused, not silently used.
+	if _, err := cs.CoreV1().Secrets(testNS).Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "short", Namespace: testNS},
+		Data:       map[string][]byte{"key": []byte("short")},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureKey(ctx, cs, testNS, "short", "key"); err == nil {
+		t.Fatal("short key accepted")
+	}
+}
+
+// connectHTTP sends one plain-HTTP request through a CONNECT tunnel, as
+// Node's fetch (undici's ProxyAgent) does for an http:// target behind
+// HTTPS_PROXY.
+func connectHTTP(t *testing.T, h *harness, run, target, path string, hdr map[string]string) (int, string) {
+	t.Helper()
+	conn, err := net.Dial("tcp", h.proxy.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	br := bufio.NewReader(conn)
+	auth := base64.StdEncoding.EncodeToString([]byte(run + ":" + RunToken(testKey, testNS, run)))
+	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n", target, target, auth)
+	res, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(body)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://"+target+path, nil)
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	if err := req.Write(conn); err != nil {
+		t.Fatal(err)
+	}
+	res, err = http.ReadResponse(br, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(body)
+}
+
+func TestConnectToHTTPOrigin(t *testing.T) {
+	var seen atomic.Value
+	plain := func() *httptest.Server {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen.Store(r.Header.Get("Authorization"))
+			io.WriteString(w, "plain "+r.URL.Path)
+		}))
+		t.Cleanup(s.Close)
+		return s
+	}
+	open, authed, other := plain(), plain(), plain()
+	h := newHarness(t, nil, nil)
+	h.store.setSecret("s", "k", "secret")
+	h.store.addPolicy("p", egressDestination{Origin: "http://" + authed.Listener.Addr().String(), Auth: &egressAuth{Header: "Authorization", Scheme: "bearer", SecretKeyRef: &secretKeySelector{Name: "s", Key: "k"}}})
+	h.store.addRun("run-a", false, []string{"http://" + open.Listener.Addr().String()}, "p")
+
+	// No auth: tunnelled untouched.
+	code, body := connectHTTP(t, h, "run-a", open.Listener.Addr().String(), "/o", map[string]string{"Authorization": "Bearer mine"})
+	if code != 200 || body != "plain /o" || seen.Load() != "Bearer mine" {
+		t.Fatalf("tunnel: %d %q %v", code, body, seen.Load())
+	}
+	// With auth: served as plain HTTP on the tunnel, credential injected.
+	placeholder := secretKeyPlaceholder(testNS, "s", "k")
+	code, body = connectHTTP(t, h, "run-a", authed.Listener.Addr().String(), "/a", map[string]string{"Authorization": "Bearer " + placeholder})
+	if code != 200 || body != "plain /a" || seen.Load() != "Bearer secret" {
+		t.Fatalf("intercept: %d %q %v", code, body, seen.Load())
+	}
+	// Not allowed: still a 403.
+	if code, body := connectHTTP(t, h, "run-a", other.Listener.Addr().String(), "/", nil); code != http.StatusForbidden {
+		t.Fatalf("deny: %d %q", code, body)
+	}
+}
+
+func TestDrainWaitsForTunnelsThenCloses(t *testing.T) {
+	up := newUpstream(t)
+	h := newHarness(t, up.pool(), nil)
+	h.store.addRun("run-a", false, []string{up.origin()})
+	addr := up.Listener.Addr().String()
+	open := func() net.Conn {
+		t.Helper()
+		conn, err := net.Dial("tcp", h.proxy.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		auth := base64.StdEncoding.EncodeToString([]byte("run-a:" + RunToken(testKey, testNS, "run-a")))
+		fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n", addr, addr, auth)
+		res, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+		if err != nil || res.StatusCode != 200 {
+			t.Fatalf("CONNECT: %v %v", res, err)
+		}
+		return conn
+	}
+
+	// A tunnel that closes on its own: Drain returns once it has.
+	conn := open()
+	drained := make(chan struct{})
+	go func() {
+		h.server.Drain(context.Background())
+		close(drained)
+	}()
+	select {
+	case <-drained:
+		t.Fatal("Drain returned with a tunnel open")
+	case <-time.After(100 * time.Millisecond):
+	}
+	conn.Close()
+	select {
+	case <-drained:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Drain did not return after the tunnel closed")
+	}
+
+	// Draining: a new tunnel is refused.
+	c2, err := net.Dial("tcp", h.proxy.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	auth := base64.StdEncoding.EncodeToString([]byte("run-a:" + RunToken(testKey, testNS, "run-a")))
+	fmt.Fprintf(c2, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n", addr, addr, auth)
+	res, err := http.ReadResponse(bufio.NewReader(c2), &http.Request{Method: http.MethodConnect})
+	if err != nil || res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("CONNECT while draining: %v %v", res, err)
+	}
+}
+
+func TestDrainTimeoutClosesTunnels(t *testing.T) {
+	up := newUpstream(t)
+	h := newHarness(t, up.pool(), nil)
+	h.store.addRun("run-a", false, []string{up.origin()})
+	addr := up.Listener.Addr().String()
+	conn, err := net.Dial("tcp", h.proxy.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	auth := base64.StdEncoding.EncodeToString([]byte("run-a:" + RunToken(testKey, testNS, "run-a")))
+	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n", addr, addr, auth)
+	br := bufio.NewReader(conn)
+	if res, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect}); err != nil || res.StatusCode != 200 {
+		t.Fatalf("CONNECT: %v %v", res, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	h.server.Drain(ctx)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := br.ReadByte(); err == nil {
+		t.Fatal("tunnel still open after the drain timed out")
+	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Fatal("tunnel not closed by the drain timeout")
+	}
+}
+
+func TestClientCredentialPassesThrough(t *testing.T) {
+	up := newUpstream(t)
+	h := newHarness(t, up.pool(), nil)
+	h.store.setSecret("swe", "ANTHROPIC_API_KEY", "sk-policy")
+	h.store.addPolicy("anthropic", egressDestination{
+		Origin: up.origin(),
+		Auth:   &egressAuth{Header: "x-api-key", SecretKeyRef: &secretKeySelector{Name: "swe", Key: "ANTHROPIC_API_KEY"}},
+	})
+	h.store.addRun("run-a", false, nil, "anthropic")
+	c := h.runClient("run-a")
+
+	// Remote Control's own login: sent as is, nothing added alongside.
+	if code, _ := get(t, c, up.URL+"/v1/messages", map[string]string{"Authorization": "Bearer sk-ant-oat-own"}); code != 200 {
+		t.Fatal(code)
+	}
+	if seen := up.last(); seen.Get("Authorization") != "Bearer sk-ant-oat-own" || seen.Get("x-api-key") != "" {
+		t.Fatalf("client credential altered: %v", seen)
+	}
+	// A real value in the rule's own header is kept too.
+	if code, _ := get(t, c, up.URL+"/v1/messages", map[string]string{"x-api-key": "sk-own"}); code != 200 {
+		t.Fatal(code)
+	}
+	if got := up.last().Get("x-api-key"); got != "sk-own" {
+		t.Fatalf("got %q", got)
+	}
+	// The placeholder, or nothing, still gets the policy's credential.
+	for _, hdr := range []map[string]string{{"x-api-key": secretKeyPlaceholder(testNS, "swe", "ANTHROPIC_API_KEY")}, nil} {
+		if code, _ := get(t, c, up.URL+"/v1/messages", hdr); code != 200 {
+			t.Fatal(code)
+		}
+		if got := up.last().Get("x-api-key"); got != "sk-policy" {
+			t.Fatalf("%v: got %q", hdr, got)
+		}
 	}
 }

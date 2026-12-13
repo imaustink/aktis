@@ -27,6 +27,13 @@ const DefaultOpenAIEndpoint = "https://api.openai.com/v1"
 
 var secretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 
+// ModelCredentialSecretLabel must be "true" on a Secret a ModelConfig's
+// credential.secretKeyRef names. Mirrors the core-controller API constant:
+// the Secret's owner opting in is what stops a ModelConfig's author, who also
+// chooses the endpoint the key is sent to, from naming any Secret the worker
+// can read and having its value posted to a host they control.
+const ModelCredentialSecretLabel = "core.aktis.ai/model-credential"
+
 // K8sModels reads a ModelConfig credential's Secret per call: a get always
 // sees a rotated key, and the key never enters workflow history (the
 // workflow only carries the reference).
@@ -69,6 +76,10 @@ func (k K8sModels) Client(ctx context.Context, m catalog.ModelRef) (LLM, error) 
 		secret, err := k.Kube.Resource(secretGVR).Namespace(m.Namespace).Get(ctx, m.SecretName, metav1.GetOptions{})
 		if err != nil {
 			return nil, fmt.Errorf("model %s: read credential Secret %s/%s: %w", m.Model, m.Namespace, m.SecretName, err)
+		}
+		if secret.GetLabels()[ModelCredentialSecretLabel] != "true" {
+			return nil, misconfigured("model %s: Secret %s/%s is not labelled %s=true, so it is not a model credential",
+				m.Model, m.Namespace, m.SecretName, ModelCredentialSecretLabel)
 		}
 		encoded, _, _ := unstructured.NestedString(secret.Object, "data", m.SecretKey)
 		raw, err := base64.StdEncoding.DecodeString(encoded)

@@ -8,10 +8,10 @@
 // documents mapped on stdout and a warning on stderr for each one it skipped.
 //
 // Only the top-level apiVersion of a document whose kind exists in v1alpha2 is
-// rewritten. LocalTool and MCPTool are gone in v1alpha2, and their CRDs still
-// serve v1alpha1 until they are deleted by hand (docs/crds.md step 7), so Helm
-// can still map them as v1alpha1: rewriting them would turn a working record
-// into `no matches for kind "LocalTool" in version core.aktis.ai/v1alpha2`.
+// rewritten. LocalTool and MCPTool are gone in v1alpha2, so no apiVersion
+// could make Helm map them again: the document is left as it is and named in a
+// warning. A release that still has one has to be uninstalled instead, as the
+// cutover does for community-components (docs/crds.md "Upgrading to v1alpha2").
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -112,7 +112,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { release, mapped, skipped } = mapRelease(JSON.parse(readFileSync(inPath, "utf8")));
   for (const s of skipped) {
     console.error(
-      `  ! left ${s.kind}${s.name ? ` ${s.name}` : ""} on core.aktis.ai/v1alpha1: the kind is gone in v1alpha2 (its CRD still serves v1alpha1 until you delete it)`,
+      `  ! left ${s.kind}${s.name ? ` ${s.name}` : ""} on core.aktis.ai/v1alpha1: the kind is gone in v1alpha2, so Helm can't map it; uninstall this release instead (docs/crds.md "Upgrading to v1alpha2")`,
     );
   }
   writeFileSync(outPath, JSON.stringify(release));

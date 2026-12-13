@@ -30,6 +30,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
@@ -49,11 +52,13 @@ type ToolReconciler struct {
 // +kubebuilder:rbac:groups=core.aktis.ai,resources=tools/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=core.aktis.ai,resources=tools/finalizers,verbs=update
 // +kubebuilder:rbac:groups=core.aktis.ai,resources=identityproviders,verbs=get;list;watch
+// +kubebuilder:rbac:groups=core.aktis.ai,resources=agents,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch
 
 // Reconcile reports a Tool Ready when it can run: a job Tool's workload
-// checks out (see checkWorkload), and an agent-identity Tool's providers
-// have credentials to act with. A local Tool's packaging is checked by CEL
+// checks out (see checkWorkload), a kind agent Tool's Agent exists and is
+// not reporting Ready=False, and an agent-identity Tool's providers have
+// credentials to act with. A local Tool's packaging is checked by CEL
 // at admission. Nothing here creates anything.
 func (r *ToolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var tool aktisv1alpha2.Tool
@@ -68,6 +73,19 @@ func (r *ToolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		condition, warnings, err = checkWorkload(ctx, r.Client, tool.Namespace, tool.Spec.Job)
 		if err != nil {
 			return ctrl.Result{}, err
+		}
+	}
+	if tool.Spec.Kind == aktisv1alpha2.ToolExecutionAgent && tool.Spec.AgentRef != nil {
+		var agent aktisv1alpha2.Agent
+		if err := r.Get(ctx, types.NamespacedName{Namespace: tool.Namespace, Name: tool.Spec.AgentRef.Name}, &agent); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, err
+			}
+			condition = metav1.Condition{Type: toolConditionReady, Status: metav1.ConditionFalse, Reason: "AgentNotFound",
+				Message: fmt.Sprintf("Agent %q not found in namespace %q", tool.Spec.AgentRef.Name, tool.Namespace)}
+		} else if bad, msg := isFalse(agent.Status.Conditions, aktisv1alpha2.ConditionReady); bad {
+			condition = metav1.Condition{Type: toolConditionReady, Status: metav1.ConditionFalse, Reason: "AgentNotReady",
+				Message: truncateMessage(fmt.Sprintf("Agent %q is not Ready: %s", agent.Name, msg))}
 		}
 	}
 	if condition.Status == metav1.ConditionTrue && tool.Spec.Identity != nil && tool.Spec.Identity.DefaultIdentity == aktisv1alpha2.ToolIdentityModeAgent {
@@ -117,6 +135,7 @@ func checkWorkload(ctx context.Context, c client.Client, ns string, w *aktisv1al
 func (r *ToolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&aktisv1alpha2.Tool{}).
+		Watches(&aktisv1alpha2.Agent{}, handler.EnqueueRequestsFromMapFunc(r.toolsForAgent)).
 		Named("tool").
 		Complete(r)
 }
@@ -131,7 +150,7 @@ func checkAgentIdentity(ctx context.Context, c client.Client, namespace string, 
 		var idp aktisv1alpha2.IdentityProvider
 		if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &idp); err != nil {
 			if apierrors.IsNotFound(err) {
-				cond.Reason = "IdentityProviderMissing"
+				cond.Reason = reasonIdentityProviderMissing
 				cond.Message = fmt.Sprintf("defaultIdentity is agent, and IdentityProvider %q does not exist", name)
 				return cond, true
 			}
@@ -170,4 +189,21 @@ func checkIdentityProviders(ctx context.Context, c client.Client, ns string, nam
 		}
 	}
 	return "", nil
+}
+
+// toolsForAgent maps an Agent to the kind agent Tools in its namespace that
+// call it, so a Tool's Ready follows its Agent.
+func (r *ToolReconciler) toolsForAgent(ctx context.Context, o client.Object) []reconcile.Request {
+	var tools aktisv1alpha2.ToolList
+	if err := r.List(ctx, &tools, client.InNamespace(o.GetNamespace())); err != nil {
+		logf.FromContext(ctx).Error(err, "list tools for agent", "agent", o.GetName())
+		return nil
+	}
+	var reqs []reconcile.Request
+	for _, t := range tools.Items {
+		if t.Spec.Kind == aktisv1alpha2.ToolExecutionAgent && t.Spec.AgentRef != nil && t.Spec.AgentRef.Name == o.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: t.Namespace, Name: t.Name}})
+		}
+	}
+	return reqs
 }

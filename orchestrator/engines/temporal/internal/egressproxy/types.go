@@ -66,8 +66,9 @@ type agentRevision struct {
 			Credential *modelCredential `json:"credential"`
 		} `json:"model"`
 		Egress struct {
-			Origins    []string `json:"origins"`
-			PolicyRefs []struct {
+			Origins       []string `json:"origins"`
+			DeniedOrigins []string `json:"deniedOrigins"`
+			PolicyRefs    []struct {
 				Name string `json:"name"`
 			} `json:"policyRefs"`
 		} `json:"egress"`
