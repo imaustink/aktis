@@ -29,6 +29,9 @@ type rule struct {
 // policy is everything one run may reach.
 type policy struct {
 	rules []rule
+	// denied are origins no rule may allow: the bound MCP servers', which
+	// the pod reaches only through the workflow (docs/adr/0065 §5).
+	denied []origin
 }
 
 // defaultModelOrigins are the provider APIs a ModelConfig without an
@@ -41,7 +44,8 @@ var defaultModelOrigins = map[string]string{
 // resolvePolicy builds a run's policy: the origins its revision implies
 // (spec.egress.origins, the model endpoint with its ModelConfig credential,
 // the run's telemetry collector), plus every destination of the revision's
-// EgressPolicies (spec.egress.policyRefs, the Agent's and the runtime's).
+// EgressPolicies (spec.egress.policyRefs, the Agent's and the runtime's),
+// less spec.egress.deniedOrigins, which win over whatever allows them.
 func resolvePolicy(st Store, run *agentRun, rev *agentRevision) (*policy, []string) {
 	var p policy
 	var problems []string
@@ -55,6 +59,14 @@ func resolvePolicy(st Store, run *agentRun, rev *agentRevision) (*policy, []stri
 		p.rules = append(p.rules, rule{origin: parsed, auth: auth, from: from})
 	}
 
+	for _, o := range rev.Spec.Egress.DeniedOrigins {
+		parsed, err := parseOrigin(o)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("denied origin: %v", err))
+			continue
+		}
+		p.denied = append(p.denied, parsed)
+	}
 	for _, o := range rev.Spec.Egress.Origins {
 		add(o, "implied")
 	}
@@ -120,8 +132,13 @@ func modelAuth(provider string, c *modelCredential) egressAuth {
 
 // match finds the rule for scheme://host:port: the most specific matching
 // origin; among equally specific ones, all their credentials, policy auth
-// first.
+// first. A denied origin matches nothing, whatever rule would allow it.
 func (p *policy) match(scheme, host string, port int) *rule {
+	for _, d := range p.denied {
+		if d.matches(scheme, host, port) {
+			return nil
+		}
+	}
 	var hits []rule
 	for _, r := range p.rules {
 		if r.origin.matches(scheme, host, port) {

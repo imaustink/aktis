@@ -165,8 +165,8 @@ helm upgrade agent-controller orchestrator/charts/aktis -n controller-agent \
 - **Agent egress is enforced by default** (`egress.enabled: true`,
   [docs/security.md](../../../docs/security.md#agent-pod-egress-adr-0065-5)).
   When upgrading from a release without it: every AgentRun pod can now reach
-  only the origins its revision implies (model endpoint, MCP servers,
-  telemetry) plus its AgentRuntime's and Agent's EgressPolicies. The
+  only the origins its revision implies (model endpoint, telemetry) plus its
+  AgentRuntime's and Agent's EgressPolicies, never a bound MCP server's. The
   community-components runtimes ship theirs; any other AgentRuntime or Agent
   with no `egressPolicyRefs` will see its first run fail with 403s from the
   proxy (`X-Aktis-Egress: denied`). Before upgrading, add EgressPolicies for

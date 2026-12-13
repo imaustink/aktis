@@ -360,8 +360,11 @@ bounds what that buys an attacker:
   CNI must enforce NetworkPolicy. Without that, the pod still holds no
   credentials but can reach the internet directly.
 - **Allow list.** The proxy allows the origins the run's revision implies
-  (model endpoint, MCP servers, telemetry) plus its runtime's and Agent's
-  EgressPolicies, and nothing else. A denied request gets a 403 with
+  (model endpoint, telemetry) plus its runtime's and Agent's EgressPolicies,
+  and nothing else. Bound MCP servers' origins (the revision's
+  `deniedOrigins`) are refused even when an EgressPolicy or wildcard covers
+  them: MCP tools go only through the workflow, under the binding's tool
+  subset, RBAC and approval. A denied request gets a 403 with
   `X-Aktis-Egress: denied`. It never dials loopback, link-local or metadata
   addresses, nor private addresses for wildcard origins.
 - **Credentials.** For a destination with `auth` the proxy terminates TLS

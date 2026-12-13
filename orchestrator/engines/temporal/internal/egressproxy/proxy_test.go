@@ -312,6 +312,40 @@ func TestDenyAndTunnel(t *testing.T) {
 	}
 }
 
+func TestDeniedOriginRefused(t *testing.T) {
+	up := newUpstream(t)
+	h := newHarness(t, up.pool(), nil)
+	h.store.setSecret("s", "k", "real")
+	// Both an implied origin and an EgressPolicy with auth name the bound
+	// MCP server's origin; deniedOrigins still wins.
+	h.store.addPolicy("p", egressDestination{Origin: up.origin(), Auth: &egressAuth{Header: "Authorization", Scheme: "bearer", SecretKeyRef: &secretKeySelector{Name: "s", Key: "k"}}})
+	run := h.store.addRun("run-a", false, []string{up.origin()}, "p")
+	rev, _ := h.store.Revision(testNS, run.Spec.RevisionRef)
+	rev.Spec.Egress.DeniedOrigins = []string{up.origin()}
+
+	conn, err := net.Dial("tcp", h.proxy.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	auth := base64.StdEncoding.EncodeToString([]byte("run-a:" + RunToken(testKey, testNS, "run-a")))
+	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n", up.Listener.Addr(), up.Listener.Addr(), auth)
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "is not allowed for run run-a") {
+		t.Fatalf("got %d %q", res.StatusCode, body)
+	}
+	up.mu.Lock()
+	reached := len(up.seen)
+	up.mu.Unlock()
+	if reached != 0 {
+		t.Fatal("upstream reached")
+	}
+}
+
 func TestInterceptInjectsCredential(t *testing.T) {
 	up := newUpstream(t)
 	h := newHarness(t, up.pool(), nil)
