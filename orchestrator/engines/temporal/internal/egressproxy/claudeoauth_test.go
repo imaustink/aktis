@@ -609,6 +609,49 @@ func TestClaudeOAuthRejectedRefreshKeepsTheStoredLogin(t *testing.T) {
 	}
 }
 
+// A Secret login whose refresh fails (a dead refresh token) is not refreshed
+// again on every request: the stored login is served, and the next attempt
+// waits claudeAskEvery, 401s included.
+func TestClaudeOAuthFailedRefreshBacksOff(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-someone-elses")
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	var mu sync.Mutex
+	now := time.Now()
+	h.server.creds.claude.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", now.Add(time.Minute)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	placeholder := claudeOAuthPlaceholder(testNS, login)
+	c := h.runClient("run-a")
+	calls := func() int { te.mu.Lock(); defer te.mu.Unlock(); return te.calls }
+
+	for i := 0; i < 4; i++ {
+		get(t, c, "https://api.anthropic.com/v1/x", map[string]string{"Authorization": "Bearer " + placeholder})
+		get(t, c, "https://api.anthropic.com/always-401", map[string]string{"Authorization": "Bearer " + placeholder})
+	}
+	if n := calls(); n != 1 {
+		t.Fatalf("a failing refresh was tried %d times within claudeAskEvery", n)
+	}
+	if up.last().auth != "Bearer sk-ant-oat-OLD" {
+		t.Fatalf("upstream got %q", up.last().auth)
+	}
+	writes := st.updates.Load()
+
+	mu.Lock()
+	now = now.Add(claudeAskEvery)
+	mu.Unlock()
+	get(t, c, "https://api.anthropic.com/v1/x", map[string]string{"Authorization": "Bearer " + placeholder})
+	if n := calls(); n != 2 {
+		t.Fatalf("after claudeAskEvery the refresh was tried %d times in all, want 2", n)
+	}
+	if st.updates.Load() == writes {
+		t.Fatal("the retry did not take the lease")
+	}
+}
+
 func TestClaudeOAuthLinkedLoginIsRenewedByTheGateway(t *testing.T) {
 	up := newClaudeUpstream(t)
 	var calls atomic.Int32

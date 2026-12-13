@@ -83,10 +83,14 @@ const (
 	// Secret rotated by hand (or by another replica) is picked up.
 	claudeRecheck = 5 * time.Minute
 	// claudeAskEvery throttles asking the gateway again for a login it could
-	// not renew.
+	// not renew, and retrying a Secret login whose refresh failed.
 	claudeAskEvery = 30 * time.Second
 	// claudeLeaseDuration bounds how long a refresh may hold a Secret's lease.
 	claudeLeaseDuration = time.Minute
+	// claudeExchangeBudget is how long the refresh-token exchange may take
+	// once the lease is held, on its own clock: whatever the wait for the
+	// lease left of the load's budget, a token Anthropic rotates is read.
+	claudeExchangeBudget = 30 * time.Second
 	// claudeWriteBackBudget is how long writing a rotated login back may take,
 	// on its own clock: by then the old refresh token is spent.
 	claudeWriteBackBudget = 30 * time.Second
@@ -248,6 +252,10 @@ type claudeLogins struct {
 	// every request.
 	rejected map[string]string
 	forcedAt map[string]time.Time
+	// failedAt is when a Secret login's refresh last failed: until
+	// claudeAskEvery has passed, the cached login is served as it is rather
+	// than re-read, re-leased and refreshed again on every request.
+	failedAt map[string]time.Time
 	// used is when each login was last asked for; swept is the last sweep of
 	// idle linked logins.
 	used  map[string]time.Time
@@ -259,7 +267,7 @@ func newClaudeLogins(cfg Config, st Store, hc *http.Client, metrics *Metrics, lo
 		store: st, http: hc, now: time.Now, tokenURL: cfg.ClaudeTokenURL, clientID: cfg.ClaudeClientID,
 		gatewayURL: cfg.ClaudeCredentialURL, holder: cfg.Holder, metrics: metrics, log: log,
 		cache: map[string]*claudeLogin{}, flights: map[string]*claudeFlight{}, force: map[string]bool{}, asked: map[string]time.Time{},
-		rejected: map[string]string{}, forcedAt: map[string]time.Time{}, used: map[string]time.Time{},
+		rejected: map[string]string{}, forcedAt: map[string]time.Time{}, failedAt: map[string]time.Time{}, used: map[string]time.Time{},
 	}
 	if w, ok := st.(SecretWriter); ok {
 		c.writer = w
@@ -295,11 +303,11 @@ func (c *claudeLogins) accessToken(ctx context.Context, creds *credentials, run 
 }
 
 // invalidate makes the next use re-read the login and renew it, after token
-// got a 401.
+// got a 401. The cached login stays, to be served while a failed refresh
+// backs off.
 func (c *claudeLogins) invalidate(key, token string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.cache, key)
 	c.force[key] = true
 	c.rejected[key] = token
 }
@@ -344,6 +352,7 @@ func (c *claudeLogins) sweepLocked(now time.Time) {
 		delete(c.asked, key)
 		delete(c.rejected, key)
 		delete(c.forcedAt, key)
+		delete(c.failedAt, key)
 	}
 }
 
@@ -356,7 +365,11 @@ func (c *claudeLogins) get(ctx context.Context, creds *credentials, run *agentRu
 	c.sweepLocked(now)
 	c.used[key] = now
 	prev := c.cache[key]
-	if prev != nil && !c.force[key] && !prev.due(now) && now.Sub(prev.fetched) < claudeRecheck {
+	fresh := prev != nil && !c.force[key] && !prev.due(now) && now.Sub(prev.fetched) < claudeRecheck
+	// After a failed refresh, even a due or 401-forced login waits
+	// claudeAskEvery before the next attempt.
+	backingOff := now.Sub(c.failedAt[key]) < claudeAskEvery
+	if prev != nil && (fresh || backingOff) {
 		c.mu.Unlock()
 		return prev, nil
 	}
@@ -550,7 +563,12 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 			c.log.Warn("claudeOAuth: cannot lease the login's Secret; serving it unrefreshed", "secret", ns+"/"+ref.Name, "error", err.Error())
 			return l, nil
 		}
-		return c.refreshLeased(ctx, leased, ref, l, source)
+		// Leased: the exchange and the lease's release get their own budget,
+		// so a long wait for the lease can't cut the exchange off after
+		// Anthropic has rotated the token but before its answer is read.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeExchangeBudget)
+		defer cancel()
+		return c.refreshLeased(rctx, key, leased, ref, l, source)
 	}
 }
 
@@ -570,19 +588,29 @@ func leaseOf(s *corev1.Secret) (string, time.Time) {
 // login back. From the moment Anthropic answers, the old refresh token is
 // dead and the new login is its only copy: it is written back before
 // anything else, retried across conflicts, and served even if it can't be.
-func (c *claudeLogins) refreshLeased(ctx context.Context, sec *corev1.Secret, ref secretKeySelector, l *claudeLogin, source string) (*claudeLogin, error) {
+func (c *claudeLogins) refreshLeased(ctx context.Context, key string, sec *corev1.Secret, ref secretKeySelector, l *claudeLogin, source string) (*claudeLogin, error) {
 	newRaw, err := c.refresh(ctx, l)
-	if err != nil {
-		c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "failed")
-		c.log.Warn("claudeOAuth: refresh failed; serving the stored login", "secret", sec.Namespace+"/"+sec.Name, "error", err.Error())
-		c.releaseLease(ctx, sec)
-		return l, nil
+	if err == nil {
+		var fresh *claudeLogin
+		if fresh, err = c.parse(newRaw, source); err == nil {
+			return c.writeBack(ctx, key, sec, ref, newRaw, fresh)
+		}
 	}
-	fresh, err := c.parse(newRaw, source)
-	if err != nil {
-		c.releaseLease(ctx, sec)
-		return l, nil
-	}
+	c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "failed")
+	c.log.Warn("claudeOAuth: refresh failed; serving the stored login, retrying after a pause", "secret", sec.Namespace+"/"+sec.Name, "retryAfter", claudeAskEvery.String(), "error", err.Error())
+	c.mu.Lock()
+	c.failedAt[key] = c.now()
+	c.mu.Unlock()
+	c.releaseLease(ctx, sec)
+	return l, nil
+}
+
+// writeBack stores a rotated login in its Secret, releasing the lease.
+func (c *claudeLogins) writeBack(ctx context.Context, key string, sec *corev1.Secret, ref secretKeySelector, newRaw string, fresh *claudeLogin) (*claudeLogin, error) {
+	c.mu.Lock()
+	delete(c.failedAt, key)
+	c.mu.Unlock()
+	var err error
 	// The old refresh token is spent: write back on a fresh budget, whatever
 	// the lease wait left of ctx.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeWriteBackBudget)
