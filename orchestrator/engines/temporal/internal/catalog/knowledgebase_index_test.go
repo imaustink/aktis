@@ -437,7 +437,7 @@ func TestDeleteKnowledgeBaseRemovesEveryToolItOwns(t *testing.T) {
 	require.False(t, ok)
 }
 
-// An MCPTool (ADR 0045) unions into the Tools collection like any other tool;
+// An MCP tool (ADR 0045) unions into the Tools collection like any other tool;
 // a hidden exposure stays referenceable-by-id but out of retrieval, carried as
 // Record.Hidden — the same visibility a knowledge base's scoped tools get.
 func TestUpsertToolCarriesHiddenFlag(t *testing.T) {

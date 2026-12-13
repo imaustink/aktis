@@ -51,7 +51,7 @@ func (v Viewer) AdmitsPrincipal(allowedPrincipals []string) bool {
 }
 
 // Of is the audience of a resource that declares its own allowedRoles and
-// allowedPrincipals directly (Tool, LocalTool, MCPTool, Agent, Corpus).
+// allowedPrincipals directly (Tool, MCPServer tool, Agent, Corpus).
 func Of(roles, principals []string) Audience {
 	return Audience{Roles: roles, Private: len(principals) > 0, Principals: principals}
 }

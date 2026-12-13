@@ -1113,9 +1113,8 @@ func TestRecipePublishKeysFromServerStateAndSurvivesRespond(t *testing.T) {
 	require.NotContains(t, second.Reply, "continuation")
 }
 
-// TS unions LocalTool CRs into the same tool catalog (docs/adr/0014) and
-// branches runTool on `tool.localExec`, dispatching to the executor sidecar
-// instead of a k8s Job. Go had no LocalTool concept at all.
+// A Tool with kind: local (docs/adr/0014) is in the same tool catalog, and
+// runTool dispatches it to the executor sidecar instead of a k8s Job.
 func TestLocalToolDispatchesViaTheExecutorNotAJob(t *testing.T) {
 	le := newLoopEnv(t)
 	skillTools := recipesSkillTools()
@@ -1139,7 +1138,7 @@ func TestLocalToolDispatchesViaTheExecutorNotAJob(t *testing.T) {
 	require.True(t, le.env.IsWorkflowCompleted())
 	require.NoError(t, le.env.GetWorkflowError())
 
-	require.Empty(t, le.launches, "a LocalTool must never launch a container Job")
+	require.Empty(t, le.launches, "a local Tool must never launch a container Job")
 	require.Len(t, le.runLocalToolInputs, 1)
 	require.Equal(t, "http-get-node", le.runLocalToolInputs[0].Tool.ID)
 	require.Equal(t, "https://example.com", le.runLocalToolInputs[0].Input)

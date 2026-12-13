@@ -21,7 +21,7 @@ func (a agentCreds) AgentCredential(_ context.Context, p string) (*authz.AgentCr
 	return a[p], nil
 }
 
-// docs/adr/0049 step 5: an agent-identity MCPTool presents the provider's
+// docs/adr/0049 step 5: an agent-identity MCP tool presents the provider's
 // agentCredential, never the caller's link, and the call is on the record.
 func TestRunMCPToolInAgentIdentityPresentsTheAgentCredential(t *testing.T) {
 	var buf bytes.Buffer

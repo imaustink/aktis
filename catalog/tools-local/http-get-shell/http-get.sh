@@ -1,5 +1,5 @@
 #!/bin/sh
-# Reference LocalTool (ADR 0014), shell runtime. Reads a URL from stdin, GETs it
+# Reference local Tool (`kind: local`, ADR 0014), shell runtime. Reads a URL from stdin, GETs it
 # (behind a best-effort host guard + curl --proto restriction; the sandbox's
 # unshared network namespace is the real egress control), and writes exactly one
 # stdio-ABI JSON envelope to stdout. Requires curl + jq (present in the shell

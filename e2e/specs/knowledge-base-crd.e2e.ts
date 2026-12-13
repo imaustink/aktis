@@ -129,7 +129,9 @@ describe("the CRDs this branch generates are the ones installed", () => {
       "crd",
       "corpora.core.aktis.ai",
       "-o",
-      "jsonpath={.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties}",
+      // The storage version, not versions[0], so the check survives a CRD
+      // that lists more than one version.
+      "jsonpath={.spec.versions[?(@.storage==true)].schema.openAPIV3Schema.properties.spec.properties}",
     ]);
 
     for (const field of ["connectionRef", "scope", "allowedRoles", "sync", "api"]) {

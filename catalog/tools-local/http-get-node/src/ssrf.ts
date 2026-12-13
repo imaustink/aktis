@@ -2,7 +2,7 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
 /**
- * SSRF guard for a caller-supplied URL (ADR 0014). Even though a LocalTool runs
+ * SSRF guard for a caller-supplied URL (ADR 0014). Even though a local Tool runs
  * inside a sandboxed sidecar, a network-enabled tool that fetches an arbitrary
  * URL is a live SSRF vector — the sandbox's shared pod network namespace can
  * still reach in-cluster services and the node's metadata endpoint. This

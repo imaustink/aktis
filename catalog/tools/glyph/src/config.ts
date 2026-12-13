@@ -6,13 +6,11 @@ import { randomUUID } from "node:crypto";
  * same "trusted config, untrusted input" discipline recipe-publisher applies
  * to its Mealie base URL and the github tool applies to `GH_HOST`.
  *
- * The `RECIPE_*` names below are NOT a copy/paste mistake — they are the
- * fixed messaging-contract env var names the Go core-controller's
- * `buildRunJob` (orchestrator/controllers/core-controller/internal/controller/run_job.go)
- * injects into every ToolRun-launched Job's container regardless of the
- * tool's own name. Every tool in this repo wired up as a production ToolRun
- * reads these same names so the callback result-delivery plumbing works
- * end-to-end (see catalog/tools/github/src/config.ts's note on this).
+ * The `AKTIS_*` messaging env vars below are the contract core-controller's
+ * Job builder injects into every ToolRun Job (`buildRunJob`,
+ * orchestrator/controllers/core-controller/internal/controller/run_job.go;
+ * docs/messaging.md). Read them under exactly these names, or result
+ * delivery silently falls back to stdout.
  */
 export interface AppConfig {
   /** Base URL of the Glyph API, e.g. https://glyph.example.com (no trailing slash). The `/api/v1` prefix is added by the client. */
@@ -83,11 +81,11 @@ export const config: AppConfig = {
   glyphBaseUrl: trimTrailingSlash(process.env.GLYPH_BASE_URL ?? ""),
   glyphToken: process.env.GLYPH_TOKEN ?? "",
   fetchTimeoutMs: num(process.env.GLYPH_FETCH_TIMEOUT_MS, 30_000),
-  transport: transport(process.env.RECIPE_TRANSPORT),
-  jobId: process.env.RECIPE_JOB_ID ?? randomUUID(),
-  eventsPath: process.env.RECIPE_EVENTS_PATH ?? "/tmp/glyph-tool-events.ndjson",
-  callbackUrl: process.env.RECIPE_CALLBACK_URL,
-  callbackSecret: process.env.RECIPE_CALLBACK_SECRET,
-  callbackAllowedHosts: list(process.env.RECIPE_CALLBACK_ALLOWED_HOSTS),
-  callbackMaxRetries: num(process.env.RECIPE_CALLBACK_MAX_RETRIES, 3),
+  transport: transport(process.env.AKTIS_TRANSPORT),
+  jobId: process.env.AKTIS_JOB_ID ?? randomUUID(),
+  eventsPath: process.env.AKTIS_EVENTS_PATH ?? "/tmp/glyph-tool-events.ndjson",
+  callbackUrl: process.env.AKTIS_CALLBACK_URL,
+  callbackSecret: process.env.AKTIS_CALLBACK_SECRET,
+  callbackAllowedHosts: list(process.env.AKTIS_CALLBACK_ALLOWED_HOSTS),
+  callbackMaxRetries: num(process.env.AKTIS_CALLBACK_MAX_RETRIES, 3),
 };

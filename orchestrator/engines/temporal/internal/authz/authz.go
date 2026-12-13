@@ -213,7 +213,7 @@ type Request struct {
 	AllowedIdentities []string `json:"allowedIdentities,omitempty"`
 	IdentityOverride  string   `json:"identityOverride,omitempty"`
 
-	// ToolIdentity is a Tool/MCPTool's defaultIdentity, read only by
+	// ToolIdentity is a Tool/MCPServer's defaultIdentity, read only by
 	// ResolveLinked: "agent" presents each resource provider's
 	// agentCredential instead of the caller's link (docs/adr/0049 step 5).
 	ToolIdentity string `json:"toolIdentity,omitempty"`

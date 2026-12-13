@@ -54,7 +54,7 @@ npm run typecheck --workspace=signoz-query
 npm run test --workspace=signoz-query
 npm run build --workspace=signoz-query
 docker build -f catalog/tools/signoz-query/Dockerfile -t signoz-query:latest .
-SIGNOZ_BASE_URL=http://localhost:8080 SIGNOZ_TRANSPORT=stdout \
+SIGNOZ_BASE_URL=http://localhost:8080 AKTIS_TRANSPORT=stdout \
   node dist/index.js '{"signal":"logs","start":"-15m","end":"now"}'
 ```
 

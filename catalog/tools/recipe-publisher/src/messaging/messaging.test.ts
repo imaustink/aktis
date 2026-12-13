@@ -60,6 +60,6 @@ describe("createSink", () => {
   });
 
   it("throws when callback transport is selected without a URL", () => {
-    expect(() => createSink({ ...base, transport: "callback" })).toThrow(/RECIPE_CALLBACK_URL/);
+    expect(() => createSink({ ...base, transport: "callback" })).toThrow(/AKTIS_CALLBACK_URL/);
   });
 });

@@ -105,7 +105,7 @@ var _ = Describe("Run event env", func() {
 			for _, name := range []string{
 				"AGENT_GOAL", "AGENT_RUN_ID", "AGENT_READ_ONLY", "AGENT_PARAMS", "AGENT_OUTCOME",
 				"AGENT_IDENTITY_MODE", "AGENT_TRACE_CONTENT", "AKTIS_SKILLS_DIR",
-				"RECIPE_TRANSPORT", "RECIPE_CALLBACK_URL", "RECIPE_CALLBACK_SECRET",
+				"AKTIS_TRANSPORT", "RECIPE_TRANSPORT", "RECIPE_CALLBACK_URL", "RECIPE_CALLBACK_SECRET",
 			} {
 				Expect(env).NotTo(HaveKey(name))
 			}

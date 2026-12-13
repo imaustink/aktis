@@ -92,11 +92,10 @@ type runJobParams struct {
 	callbackSecret aktisv1alpha2.SecretKeySelector
 	timeoutSeconds int32
 
-	// agentRunID, set for an AgentRun, switches the callback env to the
-	// agent runtime contract's bootstrap names (docs/adr/0065 §3):
-	// AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET, AKTIS_RUN_ID and
-	// AKTIS_REVISION (from revision). Empty for a ToolRun, which keeps
-	// RECIPE_TRANSPORT / RECIPE_CALLBACK_*.
+	// agentRunID, set for an AgentRun, adds the agent runtime contract's
+	// AKTIS_RUN_ID and AKTIS_REVISION (from revision) to the callback env
+	// (docs/adr/0065 §3). Empty for a ToolRun, which gets AKTIS_TRANSPORT
+	// instead.
 	agentRunID string
 	revision   string
 
@@ -116,13 +115,12 @@ type skillMount struct {
 }
 
 // buildRunJob builds the hardened one-shot Job every run kind launches
-// (ADR 0010). Results go over the HMAC HTTP callback. A tool gets
-// RECIPE_TRANSPORT=callback, RECIPE_CALLBACK_URL and RECIPE_CALLBACK_SECRET
-// (secretKeyRef). A pod agent uses the same URL and secret for its channel to
-// the workflow (docs/adr/0064), under the runtime contract's bootstrap names
-// AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET, AKTIS_RUN_ID and AKTIS_REVISION
-// (docs/adr/0065 §3); everything else it needs arrives in its `config`
-// down-message.
+// (ADR 0010). Results go over the HMAC HTTP callback: every run gets
+// AKTIS_CALLBACK_URL and AKTIS_CALLBACK_SECRET (secretKeyRef). A tool also
+// gets AKTIS_TRANSPORT=callback (docs/messaging.md). A pod agent uses the same
+// URL and secret for its channel to the workflow (docs/adr/0064), plus the
+// runtime contract's AKTIS_RUN_ID and AKTIS_REVISION (docs/adr/0065 §3);
+// everything else it needs arrives in its `config` down-message.
 func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 	if p.callbackURL == "" {
 		return nil, fmt.Errorf("job %s/%s: callback.url is required", p.namespace, p.jobName)
@@ -144,20 +142,18 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 	if p.egress != nil {
 		staticEnv, secretEnv, egressTail = p.egress.apply(staticEnv, secretEnv)
 	}
-	env := append(toCoreEnv(staticEnv, secretEnv, 3+len(egressTail)), egressTail...)
+	env := append(toCoreEnv(staticEnv, secretEnv, 4+len(egressTail)), egressTail...)
+	env = append(env,
+		corev1.EnvVar{Name: "AKTIS_CALLBACK_URL", Value: p.callbackURL},
+		corev1.EnvVar{Name: "AKTIS_CALLBACK_SECRET", ValueFrom: callbackSecret},
+	)
 	if p.agentRunID != "" {
 		env = append(env,
-			corev1.EnvVar{Name: "AKTIS_CALLBACK_URL", Value: p.callbackURL},
-			corev1.EnvVar{Name: "AKTIS_CALLBACK_SECRET", ValueFrom: callbackSecret},
 			corev1.EnvVar{Name: "AKTIS_RUN_ID", Value: p.agentRunID},
 			corev1.EnvVar{Name: "AKTIS_REVISION", Value: p.revision},
 		)
 	} else {
-		env = append(env,
-			corev1.EnvVar{Name: "RECIPE_TRANSPORT", Value: "callback"},
-			corev1.EnvVar{Name: "RECIPE_CALLBACK_URL", Value: p.callbackURL},
-			corev1.EnvVar{Name: "RECIPE_CALLBACK_SECRET", ValueFrom: callbackSecret},
-		)
+		env = append(env, corev1.EnvVar{Name: "AKTIS_TRANSPORT", Value: "callback"})
 	}
 
 	resources, err := toCoreResourceRequirements(p.resources)

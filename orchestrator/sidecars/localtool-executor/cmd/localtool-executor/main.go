@@ -1,4 +1,4 @@
-// Command localtool-executor is the per-language LocalTool executor sidecar
+// Command localtool-executor is the per-language local Tool (kind: local) executor sidecar
 // (ADR 0014). It listens on a pod-local unix socket and runs pinned, sandboxed
 // tools fetched from a language registry. One image per runtime — behavior is
 // selected entirely by env (LOCALTOOL_RUNTIME).

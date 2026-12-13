@@ -311,7 +311,7 @@ profiles:
               dockerfile:
                 path: catalog/runtimes/claude-code/Dockerfile
         # The chart defaults route every turn through the Temporal engine, and
-        # the demo values turn on the LocalTool executor sidecars, so neither
+        # the demo values turn on the local-Tool executor sidecars, so neither
         # set is optional here. Unbuilt, they only worked on a cluster that
         # still held `:latest` copies from some earlier manual build; a
         # fresh cluster sat in ImagePullBackOff until `up.sh` timed out.

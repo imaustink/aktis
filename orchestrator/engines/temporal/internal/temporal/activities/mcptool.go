@@ -14,12 +14,12 @@ import (
 	"github.com/aktisai/orchestrator/engines/temporal/internal/catalog"
 )
 
-// RunMCPToolActivityName dispatches one MCPTool call (ADR 0045) by proxying a
+// RunMCPToolActivityName dispatches one MCP tool call (ADR 0045) by proxying a
 // single tools/call through the mcp-broker. The engine never speaks MCP; the
 // broker holds the session.
 const RunMCPToolActivityName = "RunMCPTool"
 
-// MCPActivities proxies an MCPTool call to the mcp-broker under the CALLER's own
+// MCPActivities proxies an MCP tool call to the mcp-broker under the CALLER's own
 // delegated token.
 //
 // It is shaped like the knowledge-base GET face (ReadCorpus) on purpose: the
@@ -38,7 +38,7 @@ type MCPActivities struct {
 	// distinct from the per-user delegated token it carries onward).
 	BrokerToken string
 	// AgentCredentials resolves an IdentityProvider's agentCredential for an
-	// MCPTool whose defaultIdentity is agent (docs/adr/0049 step 5). Nil
+	// MCP tool whose defaultIdentity is agent (docs/adr/0049 step 5). Nil
 	// fails every such call closed.
 	AgentCredentials authz.AgentCredentialSource
 }
@@ -130,7 +130,7 @@ func (a *MCPActivities) RunMCPTool(ctx context.Context, in RunMCPToolInput) (Run
 	return RunMCPToolOutput{Result: result, Succeeded: true}, nil
 }
 
-// agentToken is the first of an MCPTool's providers with an agentCredential.
+// agentToken is the first of an MCP tool's providers with an agentCredential.
 // The broker presents one token per call, as it does a caller's: the first
 // configured provider is the one, matching DelegatedToken's first-linked rule.
 func (a *MCPActivities) agentToken(ctx context.Context, providers []string) (token, provider, problem string) {

@@ -77,7 +77,7 @@ community-components chart injects all of the S3 vars above from a single
 operator-provided secret (`imageGen.s3.secretName`, default `image-gen-s3`) —
 the chart itself carries no bucket/region/endpoint, so the target lives in one
 place next to where the bucket is provisioned. The messaging-transport vars
-(`RECIPE_*`) are the shared wire protocol used by every tool in this repo.
+(`AKTIS_*`) are the shared wire protocol used by every tool in this repo.
 
 ## Build
 

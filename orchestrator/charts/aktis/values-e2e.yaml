@@ -417,3 +417,25 @@ connection-broker:
     key: orchestratorToken
   syncTokenSecret:
     name: e2e-connection-broker-sync-tokens
+
+# Agent pod egress (docs/adr/0065 §5) ON, as the chart ships it, so every
+# agent run in the suite goes through the per-run NetworkPolicy and the egress
+# proxy, and egress.e2e.ts checks the proxy itself (allowed, refused, and an
+# injected credential) against fake-https-echo. values-minikube-demo.yaml
+# turns it off for the plain demo; this file wins.
+egress:
+  enabled: true
+  replicas: 1
+  # The CA fake-https-echo's certificate chains to (bootstrap-secrets.sh), so
+  # the proxy can verify that upstream when it terminates TLS for it.
+  upstreamCA:
+    configMapName: e2e-egress-upstream-ca
+    key: ca.crt
+  networkPolicy:
+    # Port 53 to any destination (null, not {}: Helm merges a map into the
+    # chart default rather than replacing it). ferry's cluster DNS for pods
+    # on machines is labelled k8s-app=kube-dns-machines, not the chart
+    # default k8s-app=kube-dns (the kube-dns Service selects that label);
+    # another local cluster may differ again. A production cluster should
+    # select its own DNS pods (docs/crds.md "Upgrading to v1alpha2").
+    dnsPodLabels: null

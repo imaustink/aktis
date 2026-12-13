@@ -98,12 +98,11 @@ function transport(raw: string | undefined): AppConfig["transport"] {
   }
 }
 
-// NOTE: the messaging-transport env vars below are named RECIPE_* even though
-// this tool has nothing to do with recipes -- that's the actual wire protocol
-// core-controller's Job builder hardcodes for every Tool
-// (orchestrator/controllers/core-controller/internal/controller/run_job.go), a legacy name
-// carried over from the first tools it supported. Same note as
-// catalog/tools/web-fetch/src/config.ts.
+// The `AKTIS_*` messaging env vars below are the contract core-controller's
+// Job builder injects into every ToolRun Job (`buildRunJob`,
+// orchestrator/controllers/core-controller/internal/controller/run_job.go;
+// docs/messaging.md). Read them under exactly these names, or result
+// delivery silently falls back to stdout.
 export const config: AppConfig = {
   imageModel: process.env.IMAGE_MODEL ?? "gpt-image-1",
   defaultSize: process.env.IMAGE_SIZE ?? "1024x1024",
@@ -126,11 +125,11 @@ export const config: AppConfig = {
   s3AccessKeyId: process.env.IMAGE_S3_ACCESS_KEY_ID,
   s3SecretAccessKey: process.env.IMAGE_S3_SECRET_ACCESS_KEY,
 
-  transport: transport(process.env.RECIPE_TRANSPORT),
-  jobId: process.env.RECIPE_JOB_ID ?? randomUUID(),
-  eventsPath: process.env.RECIPE_EVENTS_PATH ?? "/tmp/image-gen-events.ndjson",
-  callbackUrl: process.env.RECIPE_CALLBACK_URL,
-  callbackSecret: process.env.RECIPE_CALLBACK_SECRET,
-  callbackAllowedHosts: list(process.env.RECIPE_CALLBACK_ALLOWED_HOSTS),
-  callbackMaxRetries: num(process.env.RECIPE_CALLBACK_MAX_RETRIES, 3),
+  transport: transport(process.env.AKTIS_TRANSPORT),
+  jobId: process.env.AKTIS_JOB_ID ?? randomUUID(),
+  eventsPath: process.env.AKTIS_EVENTS_PATH ?? "/tmp/image-gen-events.ndjson",
+  callbackUrl: process.env.AKTIS_CALLBACK_URL,
+  callbackSecret: process.env.AKTIS_CALLBACK_SECRET,
+  callbackAllowedHosts: list(process.env.AKTIS_CALLBACK_ALLOWED_HOSTS),
+  callbackMaxRetries: num(process.env.AKTIS_CALLBACK_MAX_RETRIES, 3),
 };

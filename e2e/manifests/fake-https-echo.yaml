@@ -1,0 +1,87 @@
+# In-cluster HTTPS echo for egress.e2e.ts (docs/adr/0065 §5).
+#
+# Deployed only into the local e2e environment. It stands in for a third-party
+# HTTPS API an agent reaches through the aktis egress proxy, and answers every
+# request with what it received, so a spec can see what the PROXY sent:
+#
+#   {"port": 8443, "path": "/x", "authorization": "Bearer <the real token>"}
+#
+# Three ports, three origins, because an egress origin is scheme://host:port:
+#   8443  listed in the spec's EgressPolicy WITH auth  -> the proxy terminates
+#         TLS (the pod sees the aktis CA) and injects the Secret's token
+#   9443  listed WITHOUT auth                          -> tunnelled; the pod
+#         sees this server's own certificate
+#   10443 not listed                                   -> the proxy refuses it
+#
+# Its certificate is signed by a throwaway CA bootstrap-secrets.sh generates
+# (Secret fake-https-echo-tls); the proxy trusts that CA through
+# egress.upstreamCA (ConfigMap e2e-egress-upstream-ca, values-e2e.yaml).
+#
+# A ConfigMap-mounted script on the stock node image, like fake-sink.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fake-https-echo
+  labels: { app: fake-https-echo, e2e: "true" }
+data:
+  server.js: |
+    const https = require("node:https");
+    const fs = require("node:fs");
+    const tls = { cert: fs.readFileSync("/tls/tls.crt"), key: fs.readFileSync("/tls/tls.key") };
+    for (const port of [8443, 9443, 10443]) {
+      https.createServer(tls, (req, res) => {
+        const body = JSON.stringify({
+          echo: "E2E-HTTPS-ECHO",
+          port,
+          path: req.url,
+          authorization: req.headers.authorization ?? null,
+        });
+        res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) }).end(body);
+      }).listen(port, () => console.log(`fake-https-echo listening on ${port}`));
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-https-echo
+  labels: { app: fake-https-echo, e2e: "true" }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: fake-https-echo }
+  template:
+    metadata:
+      labels: { app: fake-https-echo, e2e: "true" }
+    spec:
+      containers:
+        - name: fake-https-echo
+          image: node:22-alpine
+          command: ["node", "/srv/server.js"]
+          ports:
+            - { name: auth, containerPort: 8443 }
+            - { name: tunnel, containerPort: 9443 }
+            - { name: denied, containerPort: 10443 }
+          volumeMounts:
+            - { name: script, mountPath: /srv }
+            - { name: tls, mountPath: /tls, readOnly: true }
+          readinessProbe:
+            tcpSocket: { port: 8443 }
+            initialDelaySeconds: 1
+            periodSeconds: 2
+      volumes:
+        - name: script
+          configMap: { name: fake-https-echo }
+        - name: tls
+          secret: { secretName: fake-https-echo-tls }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-https-echo
+  labels: { app: fake-https-echo, e2e: "true" }
+spec:
+  selector: { app: fake-https-echo }
+  ports:
+    - { name: auth, port: 8443, targetPort: 8443 }
+    - { name: tunnel, port: 9443, targetPort: 9443 }
+    - { name: denied, port: 10443, targetPort: 10443 }

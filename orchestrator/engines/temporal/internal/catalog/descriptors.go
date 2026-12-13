@@ -83,7 +83,7 @@ type ToolDescriptor struct {
 	// DefaultIdentity is whose credential a call presents on the resource
 	// providers above: "" or "delegated" for the caller's linked one,
 	// "agent" for each provider's IdentityProvider.spec.agentCredential
-	// (docs/adr/0049 step 5). Container Tools and MCPTools only.
+	// (docs/adr/0049 step 5). Container Tools and MCP tools only.
 	DefaultIdentity string `json:"defaultIdentity,omitempty"`
 
 	// LocalExec, when set, means this descriptor came from a Tool of kind

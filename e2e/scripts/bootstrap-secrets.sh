@@ -166,6 +166,31 @@ upsert claude-code-swe-secrets \
   --from-literal=GITHUB_APP_INSTALLATION_ID="0" \
   --from-literal=GITHUB_APP_PRIVATE_KEY="e2e-not-a-real-key"
 
+# The egress spec's HTTPS upstream (e2e/manifests/fake-https-echo.yaml): a
+# throwaway CA and a server certificate it signs. The CA goes in the ConfigMap
+# the egress proxy trusts upstream (egress.upstreamCA in values-e2e.yaml), the
+# keypair in the echo server's Secret. Generated once and kept: the proxy reads
+# its upstream CA at start, so a fresh CA on every run would need a proxy
+# restart to match.
+if ! kubectl -n "$NS" get secret fake-https-echo-tls >/dev/null 2>&1 \
+    || ! kubectl -n "$NS" get configmap e2e-egress-upstream-ca >/dev/null 2>&1; then
+  tls_dir="$(mktemp -d)"
+  trap 'rm -rf "$tls_dir"' EXIT
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=aktis e2e upstream CA" \
+    -keyout "$tls_dir/ca.key" -out "$tls_dir/ca.crt" >/dev/null 2>&1
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=fake-https-echo" \
+    -keyout "$tls_dir/tls.key" -out "$tls_dir/tls.csr" >/dev/null 2>&1
+  printf 'subjectAltName=DNS:fake-https-echo,DNS:fake-https-echo.%s,DNS:fake-https-echo.%s.svc,DNS:fake-https-echo.%s.svc.cluster.local\nextendedKeyUsage=serverAuth\n' \
+    "$NS" "$NS" "$NS" >"$tls_dir/ext.cnf"
+  openssl x509 -req -in "$tls_dir/tls.csr" -CA "$tls_dir/ca.crt" -CAkey "$tls_dir/ca.key" -CAcreateserial \
+    -days 3650 -extfile "$tls_dir/ext.cnf" -out "$tls_dir/tls.crt" >/dev/null 2>&1
+  kubectl -n "$NS" create secret tls fake-https-echo-tls --cert="$tls_dir/tls.crt" --key="$tls_dir/tls.key" \
+    --dry-run=client -o yaml | kubectl -n "$NS" apply -f - >/dev/null
+  kubectl -n "$NS" create configmap e2e-egress-upstream-ca --from-file=ca.crt="$tls_dir/ca.crt" \
+    --dry-run=client -o yaml | kubectl -n "$NS" apply -f - >/dev/null
+fi
+echo "  ✓ fake-https-echo-tls + e2e-egress-upstream-ca"
+
 echo ""
 if kubectl -n "$NS" get secret agent-orchestrator-secrets >/dev/null 2>&1; then
   # PATCH, not replace: this secret holds a real OPENAI_API_KEY that this

@@ -14,7 +14,8 @@
   },
   "dependencies": {
     "@aktis/agent-runtime": "0.1.0",
-    "@aktis/messaging": "0.1.0"
+    "@aktis/messaging": "0.1.0",
+    "@modelcontextprotocol/sdk": "1.32.2"
   },
   "devDependencies": {
     "@types/node": "^20.16.5",

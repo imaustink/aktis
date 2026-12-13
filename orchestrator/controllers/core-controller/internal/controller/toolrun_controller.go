@@ -204,13 +204,11 @@ func (r *ToolRunReconciler) markFailed(ctx context.Context, run *aktisv1alpha2.T
 	return ctrl.Result{}, nil
 }
 
-// buildJob mirrors job-launcher.ts's hardened contract, with two corrections
-// found while porting: (1) tools actually read RECIPE_TRANSPORT /
-// RECIPE_CALLBACK_URL / RECIPE_CALLBACK_SECRET (see tools/*/src/config.ts),
-// not CALLBACK_URL/CALLBACK_SECRET as the JS launcher injected — using the
-// correct names here; (2) adds runAsUser/runAsGroup 10001 + seccompProfile
-// RuntimeDefault + an emptyDir /tmp mount, matching the Helm chart's pod
-// securityContext (which the JS launcher never carried).
+// buildJob builds a ToolRun's hardened Job: the callback env tools read
+// (AKTIS_TRANSPORT, AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET; see
+// catalog/tools/*/src/config.ts), runAsUser/runAsGroup 10001, seccompProfile
+// RuntimeDefault and an emptyDir /tmp mount, matching the Helm chart's pod
+// securityContext.
 func buildJob(run *aktisv1alpha2.ToolRun, tool *aktisv1alpha2.Tool) (*batchv1.Job, error) {
 	w := tool.Spec.Job
 	args := w.Args

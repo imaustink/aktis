@@ -177,12 +177,12 @@ func AgentWorkflow(ctx workflow.Context, in AgentWorkflowInput) error {
 	for iteration := 0; iteration < maxIterations; iteration++ {
 		var plan activities.PlannedAgentAction
 		if err := workflow.ExecuteActivity(actx, activities.PlanAgentActionActivityName, activities.PlanAgentActionInput{
-			Goal:        goal,
-			AgentPrompt: prompt,
-			Tools:       tools,
-			Agents:      delegable,
-			History:     history,
-			Model:       in.Agent.Model,
+			Goal:         goal,
+			SystemPrompt: prompt,
+			Tools:        tools,
+			Agents:       delegable,
+			History:      history,
+			Model:        in.Agent.Model,
 		}).Get(ctx, &plan); err != nil {
 			return fail("planner_error", err.Error())
 		}

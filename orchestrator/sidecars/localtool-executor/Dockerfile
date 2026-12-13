@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# Per-language LocalTool executor sidecar (ADR 0013). ONE image per runtime,
+# Per-language local Tool (kind: local) executor sidecar (ADR 0013). ONE image per runtime,
 # selected at build time via BASE_IMAGE + RUNTIME. The executor logic is a
 # single static Go binary copied into each runtime's base image (which supplies
 # that language's toolchain: npm/pip/go/sh). bubblewrap provides the

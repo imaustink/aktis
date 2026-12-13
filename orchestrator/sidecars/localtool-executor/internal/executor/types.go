@@ -1,4 +1,4 @@
-// Package executor implements a per-language LocalTool executor sidecar
+// Package executor implements a per-language local Tool (kind: local) executor sidecar
 // (ADR 0014). One process per runtime (node|python|go|shell) listens on a
 // pod-local unix socket, fetches a pinned package from its language registry
 // (caching it), and runs it under a per-invocation bubblewrap sandbox

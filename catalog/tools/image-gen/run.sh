@@ -11,8 +11,8 @@
 #        ./run.sh '{"prompt":"add a soft-boiled egg on top","image_url":"https://.../prev.png"}'
 #        ./run.sh 'a bare prompt string also works'
 #
-# NOTE: the messaging env vars below are RECIPE_* -- that's core-controller's
-# actual wire protocol for every tool (see src/config.ts), not recipe-specific.
+# NOTE: the AKTIS_* messaging env vars below are core-controller's wire
+# protocol for every tool (see src/config.ts and docs/messaging.md).
 
 set -euo pipefail
 
@@ -44,11 +44,11 @@ exec docker run --rm \
   --env "IMAGE_S3_FORCE_PATH_STYLE=${IMAGE_S3_FORCE_PATH_STYLE:-}" \
   --env "IMAGE_S3_ACCESS_KEY_ID=${IMAGE_S3_ACCESS_KEY_ID:-}" \
   --env "IMAGE_S3_SECRET_ACCESS_KEY=${IMAGE_S3_SECRET_ACCESS_KEY:-}" \
-  --env "RECIPE_TRANSPORT=${RECIPE_TRANSPORT:-}" \
-  --env "RECIPE_JOB_ID=${RECIPE_JOB_ID:-}" \
-  --env "RECIPE_CALLBACK_URL=${RECIPE_CALLBACK_URL:-}" \
-  --env "RECIPE_CALLBACK_SECRET=${RECIPE_CALLBACK_SECRET:-}" \
-  --env "RECIPE_CALLBACK_ALLOWED_HOSTS=${RECIPE_CALLBACK_ALLOWED_HOSTS:-}" \
+  --env "AKTIS_TRANSPORT=${AKTIS_TRANSPORT:-}" \
+  --env "AKTIS_JOB_ID=${AKTIS_JOB_ID:-}" \
+  --env "AKTIS_CALLBACK_URL=${AKTIS_CALLBACK_URL:-}" \
+  --env "AKTIS_CALLBACK_SECRET=${AKTIS_CALLBACK_SECRET:-}" \
+  --env "AKTIS_CALLBACK_ALLOWED_HOSTS=${AKTIS_CALLBACK_ALLOWED_HOSTS:-}" \
   --cap-drop ALL \
   --security-opt no-new-privileges \
   --read-only \

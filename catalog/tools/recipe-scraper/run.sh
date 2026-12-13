@@ -35,11 +35,11 @@ exec docker run --rm \
   --name recipe-scraper \
   --env OPENAI_API_KEY \
   --env "OPENAI_BASE_URL=${OPENAI_BASE_URL:-}" \
-  --env "RECIPE_TRANSPORT=${RECIPE_TRANSPORT:-}" \
-  --env "RECIPE_JOB_ID=${RECIPE_JOB_ID:-}" \
-  --env "RECIPE_CALLBACK_URL=${RECIPE_CALLBACK_URL:-}" \
-  --env "RECIPE_CALLBACK_SECRET=${RECIPE_CALLBACK_SECRET:-}" \
-  --env "RECIPE_CALLBACK_ALLOWED_HOSTS=${RECIPE_CALLBACK_ALLOWED_HOSTS:-}" \
+  --env "AKTIS_TRANSPORT=${AKTIS_TRANSPORT:-}" \
+  --env "AKTIS_JOB_ID=${AKTIS_JOB_ID:-}" \
+  --env "AKTIS_CALLBACK_URL=${AKTIS_CALLBACK_URL:-}" \
+  --env "AKTIS_CALLBACK_SECRET=${AKTIS_CALLBACK_SECRET:-}" \
+  --env "AKTIS_CALLBACK_ALLOWED_HOSTS=${AKTIS_CALLBACK_ALLOWED_HOSTS:-}" \
   --cap-drop ALL \
   --security-opt no-new-privileges \
   --read-only \

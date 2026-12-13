@@ -171,7 +171,7 @@ rendered recipe says so too: a note naming the snapshot's date, and an
 
 ## Output contract
 
-The default transport (`RECIPE_TRANSPORT=stdout`) writes **only** the final
+The default transport (`AKTIS_TRANSPORT=stdout`) writes **only** the final
 recipe envelope (pretty JSON) to stdout — diagnostics go to stderr. The
 envelope is validated by `EnvelopeSchema`:
 
@@ -250,8 +250,8 @@ All configuration is via environment variables ([src/config.ts](src/config.ts)).
 
 ### Messaging
 
-Transport selection and callback settings (`RECIPE_TRANSPORT`, `RECIPE_JOB_ID`,
-`RECIPE_EVENTS_PATH`, `RECIPE_CALLBACK_*`) are documented in
+Transport selection and callback settings (`AKTIS_TRANSPORT`, `AKTIS_JOB_ID`,
+`AKTIS_EVENTS_PATH`, `AKTIS_CALLBACK_*`) are documented in
 **[docs/messaging.md](../../../docs/messaging.md#configuration)**.
 
 ## Security model

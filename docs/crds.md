@@ -7,7 +7,7 @@ resource in the group **`core.aktis.ai/v1alpha2`**. They are all
 `orchestrator/controllers/core-controller/api/v1alpha2/*_types.go`), so installing that chart
 registers every kind below. `v1alpha2` replaced `v1alpha1` with no conversion
 ([ADR 0065](adr/0065-agent-runtime-cr-hierarchy.md)); to move a cluster
-across, see [Migrating from v1alpha1](#migrating-from-v1alpha1).
+across, see [Upgrading to v1alpha2](#upgrading-to-v1alpha2).
 
 Two kinds of actor reconcile them:
 
@@ -510,7 +510,7 @@ orchestrator so this is cluster config, watched like the catalog kinds
 
 ---
 
-## Migrating from v1alpha1
+## Upgrading to v1alpha2
 
 `v1alpha2` is a clean break: no conversion webhook, no compatibility fields,
 and `v1alpha2` is the only version the CRDs serve and store. An existing
@@ -556,6 +556,27 @@ chart version, in step 5:
    objects, whose fields are unchanged (`kubectl apply -f keep.json`),
    install the rewritten catalog (`community-components`, or your own
    manifests rewritten with the table below), and re-enable triggers.
+   - **Tool images move in the same sync.** Every Tool image must read
+     `AKTIS_TRANSPORT`, `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET` (and the
+     other `AKTIS_*` names in [messaging.md](messaging.md#configuration)): the
+     `RECIPE_*` names are gone, with no fallback, and a Tool that reads the
+     old names falls back to stdout, so its result never reaches the
+     orchestrator and the ToolRun stalls until it times out. That includes
+     the catalog Tool images in your `community-components` values
+     (`githubTool.image`, `webSearch.image`, `sshTool.image`, ...): bump them
+     to this release's builds, along with any custom Tool image.
+   - **Check the egress prerequisites.** Agent pod egress is on by default
+     (`egress.enabled`, [ADR 0065 §5](adr/0065-agent-runtime-cr-hierarchy.md)):
+     your CNI must enforce NetworkPolicy, or pods are not isolated (the proxy
+     still enforces origins for traffic sent to it);
+     `egress.networkPolicy.dnsPodLabels` must match your cluster DNS pods
+     (default `k8s-app: kube-dns`; check with
+     `kubectl -n kube-system get pods --show-labels`), or agent pods cannot
+     resolve anything (`null` allows port 53 to any destination); every
+     origin an agent reaches must come from its revision (model endpoint) or
+     an `EgressPolicy` on its Agent or AgentRuntime; and a private upstream
+     CA goes in `egress.upstreamCA`. Set `egress.enabled: false` to upgrade
+     first and turn egress on later.
 
 | v1alpha1 | v1alpha2 |
 | --- | --- |

@@ -1,4 +1,4 @@
-"""Reference LocalTool (ADR 0014), python runtime.
+"""Reference local Tool (`kind: local`, ADR 0014), python runtime.
 
 Implements the stdio ABI: read a URL from stdin, GET it (behind an SSRF guard
 that rejects private/loopback/link-local/metadata addresses and disallows
