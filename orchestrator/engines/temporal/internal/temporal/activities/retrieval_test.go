@@ -207,3 +207,47 @@ func TestResolveAgentToolsNoTools(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, declared)
 }
+
+// An agent-backed Tool has no dispatch path from a revision yet (a ToolRun of
+// it fails ToolNotJob), so it is never offered.
+func TestResolveAgentToolsDropsAgentBackedTools(t *testing.T) {
+	a := &activities.RetrievalActivities{Collections: vectorstore.Collections{Tools: newFakeStore()}, CatalogNamespace: "aktis"}
+	sub := revTool("ask-reviewer", "eng")
+	sub.Execution = catalog.ToolExecutionAgent
+	tools, err := a.ResolveAgentTools(context.Background(), activities.ResolveAgentToolsInput{
+		AgentID: "x", Tools: []catalog.AgentTool{sub, revTool("search", "eng")},
+		Caller: activities.Caller{Subject: "u", Roles: []string{"eng"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, tools, 1)
+	require.Equal(t, "search", tools[0].ID)
+}
+
+// Dispatch is by name in the engine's namespace, so a revision entry for a
+// Tool or MCPServer in another namespace is dropped, even when the engine's
+// namespace has a same-named object: that one's image, identity and access
+// are not what the revision's approval and access were computed for.
+func TestResolveAgentToolsDropsOtherNamespaceTargets(t *testing.T) {
+	store := newFakeStore(rec("deploy", []string{"eng"}, false, catalog.ToolDescriptor{
+		ID: "deploy", LocalExec: &catalog.LocalExecSpec{Runtime: "node", Package: "deploy", Version: "1.0.0"},
+	}))
+	a := &activities.RetrievalActivities{Collections: vectorstore.Collections{Tools: store}, CatalogNamespace: "aktis"}
+	foreignJob := revTool("deploy", "eng")
+	foreignJob.TargetNamespace = "team-b"
+	foreignLocal := revTool("deploy", "eng")
+	foreignLocal.Execution = "local"
+	foreignLocal.TargetNamespace = "team-b"
+	foreignMCP := catalog.AgentTool{
+		Name: "signoz__query_traces", Kind: catalog.ToolKindMCPServer, Target: "signoz", TargetNamespace: "team-b",
+		RemoteName: "query_traces", AllowedRoles: []string{"eng"},
+	}
+	own := revTool("search", "eng")
+	own.TargetNamespace = "aktis"
+	tools, err := a.ResolveAgentTools(context.Background(), activities.ResolveAgentToolsInput{
+		AgentID: "x", Tools: []catalog.AgentTool{foreignJob, foreignLocal, foreignMCP, own},
+		Caller: activities.Caller{Subject: "u", Roles: []string{"eng"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, tools, 1)
+	require.Equal(t, "search", tools[0].ID)
+}

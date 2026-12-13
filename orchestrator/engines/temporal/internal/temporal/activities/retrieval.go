@@ -91,6 +91,12 @@ type SkillTools struct {
 
 type RetrievalActivities struct {
 	Collections vectorstore.Collections
+	// CatalogNamespace is the namespace the engine runs ToolRuns and reads
+	// Tools in. A revision tool whose target lives elsewhere is dropped by
+	// ResolveAgentTools: dispatch is by name in this namespace, so it would
+	// run a different object than the one its approval and access were
+	// computed for.
+	CatalogNamespace string
 }
 
 // RetrieveSkills returns the top-k role-visible skills for the request.
@@ -257,14 +263,26 @@ type ResolveAgentToolsInput struct {
 // A local Tool's package is not in the revision, so it is read from the
 // catalog by the Tool's name. A local Tool the catalog no longer has is
 // dropped: there is nothing to run.
+//
+// Also dropped, because the engine has no way to run them as compiled:
+//   - an agent-backed Tool (execution: agent). A ToolRun of it fails
+//     ToolNotJob and the call would wait out the tool timeout.
+//   - a Tool or MCPServer in another namespace (see CatalogNamespace).
 func (a *RetrievalActivities) ResolveAgentTools(ctx context.Context, in ResolveAgentToolsInput) ([]catalog.ToolDescriptor, error) {
 	if len(in.Tools) == 0 {
 		return nil, nil
 	}
 	viewer := in.Caller.Viewer()
-	var localRefs []string
+	offered := make([]catalog.AgentTool, 0, len(in.Tools))
 	for _, t := range in.Tools {
-		if t.Execution == "local" && viewer.Admits(t.Audience()) {
+		if !a.dispatchable(t) || !viewer.Admits(t.Audience()) {
+			continue
+		}
+		offered = append(offered, t)
+	}
+	var localRefs []string
+	for _, t := range offered {
+		if t.Execution == "local" {
 			localRefs = append(localRefs, t.Target)
 		}
 	}
@@ -283,11 +301,8 @@ func (a *RetrievalActivities) ResolveAgentTools(ctx context.Context, in ResolveA
 		}
 	}
 
-	out := make([]catalog.ToolDescriptor, 0, len(in.Tools))
-	for _, t := range in.Tools {
-		if !viewer.Admits(t.Audience()) {
-			continue
-		}
+	out := make([]catalog.ToolDescriptor, 0, len(offered))
+	for _, t := range offered {
 		d := t.Descriptor()
 		if t.Execution == "local" {
 			local, ok := locals[t.Target]
@@ -299,6 +314,15 @@ func (a *RetrievalActivities) ResolveAgentTools(ctx context.Context, in ResolveA
 		out = append(out, d)
 	}
 	return out, nil
+}
+
+// dispatchable reports whether the engine can run revision tool t as the
+// revision compiled it.
+func (a *RetrievalActivities) dispatchable(t catalog.AgentTool) bool {
+	if t.Execution == catalog.ToolExecutionAgent {
+		return false
+	}
+	return t.TargetNamespace == "" || t.TargetNamespace == a.CatalogNamespace
 }
 
 func topK(k int) int {

@@ -225,6 +225,9 @@ const (
 	ToolKindMCPServer = "MCPServer"
 )
 
+// ToolExecutionAgent is AgentTool.Execution for an agent-backed Tool.
+const ToolExecutionAgent = "agent"
+
 // AgentTool is one entry of a revision's tool manifest (AgentRevision
 // spec.tools): a tool the agent may call, with its effective approval and
 // access already worked out by core-controller.
@@ -237,7 +240,7 @@ type AgentTool struct {
 	// Target and TargetNamespace name the Tool or MCPServer.
 	Target          string `json:"target"`
 	TargetNamespace string `json:"targetNamespace,omitempty"`
-	// Execution is a Tool's kind: job or local. Empty for MCP.
+	// Execution is a Tool's kind: job, local or agent. Empty for MCP.
 	Execution string `json:"execution,omitempty"`
 	// RemoteName is the MCP tool's name on its server.
 	RemoteName  string          `json:"remoteName,omitempty"`
