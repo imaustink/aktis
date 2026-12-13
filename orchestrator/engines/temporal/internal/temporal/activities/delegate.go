@@ -157,7 +157,7 @@ type PlannedAgentAction struct {
 
 type PlanAgentActionInput struct {
 	Goal         string                    `json:"goal"`
-	SystemPrompt string                    `json:"systemPrompt"`
+	SystemPrompt string                    `json:"agentPrompt"` // wire name kept: payloads already in Temporal history use it
 	Tools        []catalog.ToolDescriptor  `json:"tools"`
 	Agents       []catalog.AgentDescriptor `json:"agents,omitempty"` // delegable (empty at the depth cap)
 	History      []ActionRecord            `json:"history,omitempty"`
