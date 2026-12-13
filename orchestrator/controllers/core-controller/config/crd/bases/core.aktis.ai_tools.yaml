@@ -14,39 +14,6 @@ spec:
     singular: tool
   scope: Namespaced
   versions:
-  - name: v1alpha1
-    schema:
-      openAPIV3Schema:
-        description: Tool is the unserved v1alpha1 placeholder; see the package comment.
-        properties:
-          apiVersion:
-            description: |-
-              APIVersion defines the versioned schema of this representation of an object.
-              Servers should convert recognized schemas to the latest internal value, and
-              may reject unrecognized values.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
-            type: string
-          kind:
-            description: |-
-              Kind is a string value representing the REST resource this object represents.
-              Servers may infer this from the endpoint the client submits requests to.
-              Cannot be updated.
-              In CamelCase.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
-            type: string
-          metadata:
-            type: object
-          spec:
-            type: object
-            x-kubernetes-preserve-unknown-fields: true
-          status:
-            type: object
-            x-kubernetes-preserve-unknown-fields: true
-        required:
-        - metadata
-        type: object
-    served: false
-    storage: false
   - additionalPrinterColumns:
     - jsonPath: .spec.kind
       name: Kind
@@ -78,11 +45,8 @@ spec:
             type: object
           spec:
             description: |-
-              ToolSpec is a callable capability: a container Job or packaged local code
-              (docs/adr/0010, 0014, 0065).
-
-              v1alpha1's agentRef (a Tool wrapping an Agent) is gone: bind the Agent as
-              a sub-agent (AgentTemplate.subAgents, Skill.subAgents) instead.
+              ToolSpec is a callable capability: a container Job, packaged local code,
+              or another Agent (docs/adr/0010, 0014, 0065).
             properties:
               access:
                 description: access gates who may retrieve and call the tool.
@@ -113,6 +77,17 @@ spec:
                     type: string
                 required:
                 - allowedRoles
+                type: object
+              agentRef:
+                description: |-
+                  agentRef, for kind agent, names an Agent in the Tool's namespace. Each
+                  call dispatches an AgentRun from that Agent's serving revision.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
                 type: object
               allowedNamespaces:
                 description: |-
@@ -345,11 +320,13 @@ spec:
                 - serviceAccountName
                 type: object
               kind:
-                description: 'kind is how the tool runs: job (a ToolRun Job) or local
-                  (a sidecar).'
+                description: |-
+                  kind is how the tool runs: job (a ToolRun Job), local (a sidecar) or
+                  agent (an AgentRun of agentRef).
                 enum:
                 - job
                 - local
+                - agent
                 type: string
               local:
                 description: local is the package, for kind local.
@@ -488,10 +465,15 @@ spec:
             - kind
             type: object
             x-kubernetes-validations:
-            - message: kind job needs job (and no local); kind local needs local (and
-                no job)
-              rule: 'self.kind == ''job'' ? (has(self.job) && !has(self.local)) :
-                (has(self.local) && !has(self.job))'
+            - message: kind job needs only job; kind local needs only local; kind
+                agent needs only agentRef
+              rule: 'self.kind == ''job'' ? (has(self.job) && !has(self.local) &&
+                !has(self.agentRef)) : self.kind == ''local'' ? (has(self.local) &&
+                !has(self.job) && !has(self.agentRef)) : (has(self.agentRef) && !has(self.job)
+                && !has(self.local))'
+            - message: 'a kind agent Tool runs as its Agent: timeoutSeconds and identity
+                are not used'
+              rule: self.kind != 'agent' || (!has(self.timeoutSeconds) && !has(self.identity))
           status:
             description: ToolStatus is the observed state of a Tool.
             properties:

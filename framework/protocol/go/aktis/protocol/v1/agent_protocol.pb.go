@@ -585,8 +585,8 @@ type ToolSpec struct {
 	// A JSON Schema for the tool's input, when it has one. Without one the
 	// input is a single string.
 	InputSchema *structpb.Struct `protobuf:"bytes,4,opt,name=input_schema,json=inputSchema,proto3" json:"input_schema,omitempty"`
-	// A call pauses for a human's approval before it runs. Informational: the
-	// orchestrator enforces it.
+	// The tool's resolved approval policy asks for a human's approval.
+	// Informational, and NOT yet enforced on bridged tool_call (ADR 0065 phase 1).
 	RequireApproval *bool `protobuf:"varint,5,opt,name=require_approval,json=requireApproval,proto3,oneof" json:"require_approval,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache

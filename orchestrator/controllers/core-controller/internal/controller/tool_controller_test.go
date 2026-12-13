@@ -59,6 +59,25 @@ var _ = Describe("Tool Controller", func() {
 		Expect(tool.Status.Warnings).To(ContainElement(ContainSubstring("digest")))
 	})
 
+	It("follows a kind agent Tool's Agent", func() {
+		tool := &aktisv1alpha2.Tool{
+			ObjectMeta: metav1.ObjectMeta{Name: "tool-agent", Namespace: "default"},
+			Spec: aktisv1alpha2.ToolSpec{
+				Kind:     aktisv1alpha2.ToolExecutionAgent,
+				Catalog:  aktisv1alpha2.Catalog{Description: "ask an agent"},
+				Access:   testAccess(),
+				AgentRef: &aktisv1alpha2.LocalObjectReference{Name: "tool-agent-target"},
+			},
+		}
+		create(ctx, tool)
+		c := conditionAfter(ctx, r(), tool, "Ready", func() []metav1.Condition { return tool.Status.Conditions })
+		Expect(c.Reason).To(Equal("AgentNotFound"))
+
+		create(ctx, testAgent("tool-agent-target", "rt", aktisv1alpha2.AgentTemplateSpec{}))
+		c = conditionAfter(ctx, r(), tool, "Ready", func() []metav1.Condition { return tool.Status.Conditions })
+		Expect(c.Status).To(Equal(metav1.ConditionTrue), c.Message)
+	})
+
 	It("accepts a local Tool", func() {
 		tool := &aktisv1alpha2.Tool{
 			ObjectMeta: metav1.ObjectMeta{Name: "tool-local", Namespace: "default"},

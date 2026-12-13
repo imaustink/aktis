@@ -14,39 +14,6 @@ spec:
     singular: agent
   scope: Namespaced
   versions:
-  - name: v1alpha1
-    schema:
-      openAPIV3Schema:
-        description: Agent is the unserved v1alpha1 placeholder; see the package comment.
-        properties:
-          apiVersion:
-            description: |-
-              APIVersion defines the versioned schema of this representation of an object.
-              Servers should convert recognized schemas to the latest internal value, and
-              may reject unrecognized values.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
-            type: string
-          kind:
-            description: |-
-              Kind is a string value representing the REST resource this object represents.
-              Servers may infer this from the endpoint the client submits requests to.
-              Cannot be updated.
-              In CamelCase.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
-            type: string
-          metadata:
-            type: object
-          spec:
-            type: object
-            x-kubernetes-preserve-unknown-fields: true
-          status:
-            type: object
-            x-kubernetes-preserve-unknown-fields: true
-        required:
-        - metadata
-        type: object
-    served: false
-    storage: false
   - additionalPrinterColumns:
     - jsonPath: .spec.runtimeRef.name
       name: Runtime
@@ -119,6 +86,33 @@ spec:
                 required:
                 - allowedRoles
                 type: object
+              allowedIdentities:
+                description: |-
+                  allowedIdentities limits which modes an EventTrigger's
+                  target.identity may select. Unset allows all three.
+                items:
+                  description: |-
+                    IdentityMode is the identity an agent run acts as on the systems its
+                    resource providers reach (docs/adr/0049).
+                  enum:
+                  - agent
+                  - delegated
+                  - hybrid
+                  type: string
+                maxItems: 3
+                type: array
+                x-kubernetes-list-type: set
+              defaultIdentity:
+                description: |-
+                  defaultIdentity: agent (its own credential), delegated (the caller's),
+                  or hybrid (caller reads, agent writes). Unset infers hybrid when the
+                  runtime declares "github", agent otherwise. An EventTrigger may
+                  override it within allowedIdentities.
+                enum:
+                - agent
+                - delegated
+                - hybrid
+                type: string
               egressPolicyRefs:
                 description: |-
                   egressPolicyRefs are EgressPolicies (in the Agent's namespace) its pods
@@ -135,49 +129,6 @@ spec:
                   - name
                   type: object
                 type: array
-              identity:
-                description: identity is the identity its runs act as.
-                properties:
-                  allowedIdentities:
-                    description: |-
-                      allowedIdentities limits which modes an EventTrigger's
-                      target.identity may select. Unset allows all three.
-                    items:
-                      description: |-
-                        IdentityMode is the identity an agent run acts as on the systems its
-                        resource providers reach (docs/adr/0049).
-                      enum:
-                      - agent
-                      - delegated
-                      - hybrid
-                      type: string
-                    maxItems: 3
-                    type: array
-                    x-kubernetes-list-type: set
-                  defaultIdentity:
-                    description: |-
-                      defaultIdentity: agent (its own credential), delegated (the caller's),
-                      or hybrid (caller reads, agent writes). Unset infers hybrid when
-                      "github" is declared, agent otherwise. An EventTrigger may override it
-                      within allowedIdentities.
-                    enum:
-                    - agent
-                    - delegated
-                    - hybrid
-                    type: string
-                  identityProviders:
-                    description: |-
-                      identityProviders the agent can use on the caller's behalf (e.g.
-                      "github"); the caller must have linked them, depending on the mode.
-                    items:
-                      type: string
-                    type: array
-                    x-kubernetes-list-type: set
-                type: object
-                x-kubernetes-validations:
-                - message: defaultIdentity must be one of allowedIdentities
-                  rule: '!has(self.defaultIdentity) || !has(self.allowedIdentities)
-                    || self.defaultIdentity in self.allowedIdentities'
               observability:
                 description: observability tunes this agent's traces.
                 properties:
@@ -210,8 +161,8 @@ spec:
                   inline:
                     description: |-
                       AgentTemplateSpec is what an agent does, portable across runtimes
-                      (docs/adr/0065 §1): the catalog block, prompt, model, tools, skills and
-                      sub-agents. An Agent pairs one with an AgentRuntime, inline or by ref.
+                      (docs/adr/0065 §1): description and input, prompt, model, tools, skills
+                      and sub-agents. An Agent pairs one with an AgentRuntime, inline or by ref.
                     properties:
                       approvalDefault:
                         description: |-
@@ -233,13 +184,12 @@ spec:
                       description:
                         description: |-
                           description is fed to the orchestrator's embedder for retrieval and is
-                          the tool description a model sees.
+                          the description a parent model sees when it may delegate here.
                         minLength: 1
                         type: string
                       input:
-                        description: |-
-                          input describes, in plain language, what a caller passes (a goal, an
-                          argv/stdin contract, ...).
+                        description: input describes, in plain language, what a caller
+                          passes.
                         type: string
                       maxIterations:
                         description: maxIterations bounds the agent's own loop.
@@ -264,12 +214,8 @@ spec:
                       orchestratorPrompt:
                         description: |-
                           orchestratorPrompt is guidance for the PARENT planner on when and how
-                          to use this (what to pass, how to read replies). It never reaches the
-                          thing's own loop. Trusted, catalog-authored.
-                        type: string
-                      output:
-                        description: output describes, in plain language, what the
-                          caller gets back.
+                          to use this agent (what to pass, how to read its replies). It never
+                          reaches the agent's own loop. Trusted, catalog-authored.
                         type: string
                       outputSchema:
                         description: outputSchema is a JSON Schema the final reply's
@@ -281,21 +227,16 @@ spec:
                           skills are the Skills the agent gets: their markdown, files, and the
                           tools and sub-agents they bind.
                         items:
-                          description: SkillBinding grants a Skill.
+                          description: |-
+                            SkillBinding grants a Skill in the referrer's namespace. Skill refs are
+                            same-namespace only (docs/adr/0065 §1).
                           properties:
                             skillRef:
-                              description: |-
-                                ObjectReference names an object, by default in the referrer's namespace.
-                                A reference into another namespace needs the target's
-                                spec.allowedNamespaces to admit the referrer's namespace; the controller
-                                reports a refusal as a condition (ResolvedRefs=False, RefNotPermitted).
+                              description: LocalObjectReference names an object in
+                                the referrer's namespace.
                               properties:
                                 name:
                                   minLength: 1
-                                  type: string
-                                namespace:
-                                  description: namespace of the target; empty means
-                                    the referrer's own.
                                   type: string
                               required:
                               - name
@@ -469,6 +410,10 @@ spec:
             - runtimeRef
             - template
             type: object
+            x-kubernetes-validations:
+            - message: defaultIdentity must be one of allowedIdentities
+              rule: '!has(self.defaultIdentity) || !has(self.allowedIdentities) ||
+                self.defaultIdentity in self.allowedIdentities'
           status:
             description: AgentStatus is the observed state of an Agent.
             properties:

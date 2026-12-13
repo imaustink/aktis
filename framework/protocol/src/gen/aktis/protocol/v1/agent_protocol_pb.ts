@@ -406,8 +406,8 @@ export type ToolSpec = Message<"aktis.protocol.v1.ToolSpec"> & {
   inputSchema?: JsonObject | undefined;
 
   /**
-   * A call pauses for a human's approval before it runs. Informational: the
-   * orchestrator enforces it.
+   * The tool's resolved approval policy asks for a human's approval.
+   * Informational, and NOT yet enforced on bridged tool_call (ADR 0065 phase 1).
    *
    * @generated from field: optional bool require_approval = 5;
    */
