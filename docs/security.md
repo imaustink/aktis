@@ -425,7 +425,11 @@ bounds what that buys an attacker:
   answers the CLI's own refresh with placeholders, refuses placeholders in
   URLs, and redacts the real token from response headers and non-streaming
   bodies. A linked login is renewed by integration-gateway only, which the
-  proxy asks with the run's grant; a static one the proxy renews itself
+  proxy asks with the run's grant. The grant lasts as long as its run: past
+  its `expiresAt`, integration-gateway reads the AgentRun that adopted it
+  (an ownerReference, so the grant must be in the run's namespace) and keeps
+  it valid while that run is neither Succeeded nor Failed. A grant no run
+  adopted ends at `expiresAt`. A static one the proxy renews itself
   under a Secret lease and writes back. Remote Control therefore needs
   gateway refresh on (`GATEWAY_CLAUDE_CREDENTIAL_REFRESH`, the default): with
   it off, a linked login expires mid-run, the gateway warns at startup and

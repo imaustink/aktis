@@ -398,11 +398,19 @@ func run() error {
 		// A due `login` credential is refreshed by the subject's one Temporal
 		// workflow, shared by every replica.
 		claudeCredentials = &runs.TemporalClaudeCredentials{Client: temporalClient, TaskQueue: cfg.TemporalTaskQueue, Key: claudeKey}
-		_, clientset, err := cluster.get()
+		restConfig, clientset, err := cluster.get()
 		if err != nil {
 			return fmt.Errorf("claude credential store: %w", err)
 		}
-		if claudeStore, err = claudeauth.NewK8sSecretStore(claudeKey, claudeauth.K8sStoreOptions{Client: clientset.CoreV1(), Namespace: cfg.CredentialNamespace}); err != nil {
+		dynamicClient, err := dynamic.NewForConfig(restConfig)
+		if err != nil {
+			return fmt.Errorf("claude credential store: build dynamic client: %w", err)
+		}
+		if claudeStore, err = claudeauth.NewK8sSecretStore(claudeKey, claudeauth.K8sStoreOptions{
+			Client: clientset.CoreV1(), Namespace: cfg.CredentialNamespace,
+			// A run's grant lasts as long as the AgentRun that adopted it.
+			RunLive: claudeauth.AgentRunLiveness(dynamicClient, cfg.CredentialNamespace, cfg.CRDGroup),
+		}); err != nil {
 			return fmt.Errorf("claude credential store: %w", err)
 		}
 		// Both flows need the same `claude` CLI in this image and the same

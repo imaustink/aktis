@@ -10,7 +10,9 @@ import (
 )
 
 // writeBackGrantSeconds sizes a launch's write-back grant (the value the
-// retired step-tool workflow used for its step Jobs, kept unchanged).
+// retired step-tool workflow used for its step Jobs, kept unchanged). It is
+// only the floor: once the AgentRun adopts the grant, integration-gateway
+// keeps it valid for as long as that run is running.
 const writeBackGrantSeconds = 1800
 
 // credentials is a resolved credential REFERENCE: the Secret the pre-flight
