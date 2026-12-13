@@ -204,6 +204,21 @@ type ModelRef struct {
 	IdentityProvider string `json:"identityProvider,omitempty"`
 }
 
+// UnmarshalJSON also accepts a bare model id, which is how a pre-v1alpha2
+// descriptor (Agent spec.model) recorded it: a conversation replaying such a
+// turn, or a legacy record still in the catalog, must keep decoding. The
+// legacy form names no provider, so the builtin runtime refuses it as
+// misconfigured rather than guessing one.
+func (m *ModelRef) UnmarshalJSON(data []byte) error {
+	var id string
+	if err := json.Unmarshal(data, &id); err == nil {
+		*m = ModelRef{Model: id}
+		return nil
+	}
+	type plain ModelRef
+	return json.Unmarshal(data, (*plain)(m))
+}
+
 // Tool binding kinds (ToolBinding.toolRef.kind, AgentRevision tools[].kind).
 const (
 	ToolKindTool      = "Tool"

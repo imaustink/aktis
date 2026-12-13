@@ -1,6 +1,7 @@
 package catalog_test
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -371,4 +372,22 @@ func TestDeriveSkillAccess(t *testing.T) {
 		}, tools, agents)
 		require.Empty(t, s.EffectiveRoles)
 	})
+}
+
+// A pre-v1alpha2 descriptor recorded its model as a bare id (Agent
+// spec.model). It must still decode, so a conversation replaying such a turn
+// and a legacy catalog record keep working; a v1alpha2 object round-trips.
+func TestAgentDescriptorDecodesALegacyModelString(t *testing.T) {
+	var legacy catalog.AgentDescriptor
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"swe","description":"d","allowedRoles":[],"model":"gpt-4o"}`), &legacy))
+	require.Equal(t, &catalog.ModelRef{Model: "gpt-4o"}, legacy.Model)
+
+	want := &catalog.ModelRef{Provider: "openai", Model: "gpt-5", Namespace: "aktis", SecretName: "openai", SecretKey: "apiKey"}
+	raw, err := json.Marshal(catalog.AgentDescriptor{ID: "swe", Model: want})
+	require.NoError(t, err)
+	var current catalog.AgentDescriptor
+	require.NoError(t, json.Unmarshal(raw, &current))
+	require.Equal(t, want, current.Model)
+
+	require.Error(t, json.Unmarshal([]byte(`{"model":42}`), &current))
 }
