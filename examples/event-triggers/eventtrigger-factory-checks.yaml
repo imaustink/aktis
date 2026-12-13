@@ -16,7 +16,7 @@
 # The phase and cap params are carried through unchanged. `origin` and
 # `headRepository` keep github-pr-review's fork rule: a fork PR's failing
 # checks are never handed to a write-credentialed fix run.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata:
   name: factory-checks

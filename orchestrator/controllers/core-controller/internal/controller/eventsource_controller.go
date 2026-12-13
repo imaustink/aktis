@@ -38,7 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	corev1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 	"github.com/aktisai/orchestrator/controllers/core-controller/internal/eventcel"
 )
 
@@ -101,7 +101,7 @@ type EventSourceReconciler struct {
 // expression compiles. Anything less would be a source that 401s every
 // delivery, or one the gateway refuses at load, while kubectl says Ready.
 func (r *EventSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var source corev1alpha1.EventSource
+	var source aktisv1alpha2.EventSource
 	if err := r.Get(ctx, req.NamespacedName, &source); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
@@ -124,7 +124,7 @@ func (r *EventSourceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 }
 
 // reconcile does Reconcile's work, leaving the status write to it.
-func (r *EventSourceReconciler) reconcile(ctx context.Context, source *corev1alpha1.EventSource) (ctrl.Result, error) {
+func (r *EventSourceReconciler) reconcile(ctx context.Context, source *aktisv1alpha2.EventSource) (ctrl.Result, error) {
 	if source.Spec.Cron != nil {
 		return r.reconcileCron(ctx, source)
 	}
@@ -188,7 +188,7 @@ func (r *EventSourceReconciler) reconcile(ctx context.Context, source *corev1alp
 // The schedule lives in the API server rather than in integration-gateway:
 // the gateway runs several replicas, so an in-process timer would fire once
 // per replica, and would die with the pod (ADR 0048 §3).
-func (r *EventSourceReconciler) reconcileCron(ctx context.Context, source *corev1alpha1.EventSource) (ctrl.Result, error) {
+func (r *EventSourceReconciler) reconcileCron(ctx context.Context, source *aktisv1alpha2.EventSource) (ctrl.Result, error) {
 	if r.TickURL == "" {
 		// A CronJob with nowhere to POST would fail every tick; better none and
 		// a condition that says why.
@@ -234,7 +234,7 @@ func TickCronJobName(source string) string { return "eventsource-" + source }
 // identity. It is bound to no Role -- the gateway only asks the API server
 // who the token belongs to -- so it grants nothing beyond "I am this
 // source's tick".
-func (r *EventSourceReconciler) applyTickServiceAccount(ctx context.Context, source *corev1alpha1.EventSource, name string) error {
+func (r *EventSourceReconciler) applyTickServiceAccount(ctx context.Context, source *aktisv1alpha2.EventSource, name string) error {
 	desired := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -276,7 +276,7 @@ func (r *EventSourceReconciler) applyTickServiceAccount(ctx context.Context, sou
 // applyTickCronJob creates or updates the source's CronJob. The Job only
 // KICKS the gateway, which reads the payload from the CR itself, so the
 // CronJob carries nothing a tick could forge.
-func (r *EventSourceReconciler) applyTickCronJob(ctx context.Context, source *corev1alpha1.EventSource, name string) error {
+func (r *EventSourceReconciler) applyTickCronJob(ctx context.Context, source *aktisv1alpha2.EventSource, name string) error {
 	log := logf.FromContext(ctx)
 	cron := source.Spec.Cron
 
@@ -412,7 +412,7 @@ func tickArgs(source, tickURL string) []string {
 // source owns them. Only owned ones: a same-named object someone else created
 // is not ours to delete. The ServiceAccount goes too, so a source that stops
 // being cron leaves no identity behind that could still tick it.
-func (r *EventSourceReconciler) deleteTickResources(ctx context.Context, source *corev1alpha1.EventSource) error {
+func (r *EventSourceReconciler) deleteTickResources(ctx context.Context, source *aktisv1alpha2.EventSource) error {
 	key := types.NamespacedName{Namespace: source.Namespace, Name: TickCronJobName(source.Name)}
 	for _, obj := range []client.Object{&batchv1.CronJob{}, &corev1.ServiceAccount{}} {
 		err := r.Get(ctx, key, obj)
@@ -443,7 +443,7 @@ const legacyAPIGroup = "core.controller-agent.dev"
 // re-adopt rather than refuse. Kept as their owner, they would be
 // garbage-collected when the migration deletes the old EventSource, stopping
 // the schedule.
-func controlledByLegacySelf(obj metav1.Object, source *corev1alpha1.EventSource) bool {
+func controlledByLegacySelf(obj metav1.Object, source *aktisv1alpha2.EventSource) bool {
 	ref := metav1.GetControllerOf(obj)
 	if ref == nil || ref.Kind != "EventSource" || ref.Name != source.Name {
 		return false
@@ -455,7 +455,7 @@ func controlledByLegacySelf(obj metav1.Object, source *corev1alpha1.EventSource)
 // checkSenderCEL compiles a webhook source's sender expressions, returning a
 // message for the first that does not compile ("" when all do). The gateway
 // would otherwise discover it on the first delivery and drop every event.
-func checkSenderCEL(sender *corev1alpha1.EventSender) string {
+func checkSenderCEL(sender *aktisv1alpha2.EventSender) string {
 	if sender == nil {
 		return ""
 	}
@@ -490,7 +490,7 @@ func (r *EventSourceReconciler) secretReader() client.Reader {
 // requeueing after the given interval (0 for none).
 func (r *EventSourceReconciler) setReady(
 	ctx context.Context,
-	source *corev1alpha1.EventSource,
+	source *aktisv1alpha2.EventSource,
 	status metav1.ConditionStatus,
 	reason, message string,
 	requeueAfter time.Duration,
@@ -511,7 +511,7 @@ func (r *EventSourceReconciler) setReady(
 // SetupWithManager sets up the controller with the Manager.
 func (r *EventSourceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&corev1alpha1.EventSource{}).
+		For(&aktisv1alpha2.EventSource{}).
 		// The CronJob is ours; an edit to it should be corrected, and its
 		// disappearance should bring it back.
 		Owns(&batchv1.CronJob{}).

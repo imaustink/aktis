@@ -30,39 +30,39 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	corev1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 const providerSlack = "slack"
 
 // corpusFor is a minimal valid Corpus over the named Connection.
-func corpusFor(connectionRef, name string) *corev1alpha1.Corpus {
-	return &corev1alpha1.Corpus{
+func corpusFor(connectionRef, name string) *aktisv1alpha2.Corpus {
+	return &aktisv1alpha2.Corpus{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: corev1alpha1.CorpusSpec{
+		Spec: aktisv1alpha2.CorpusSpec{
 			ConnectionRef: connectionRef,
 			Description:   "The GLOBEX client's Confluence space.",
 			DisplayName:   "GLOBEX Confluence",
 			AllowedRoles:  []string{"reader"},
-			Scope:         corev1alpha1.CorpusScope{Space: "GLOBEX"},
+			Scope:         aktisv1alpha2.CorpusScope{Space: "GLOBEX"},
 		},
 	}
 }
 
-func jazzhrConnection(name string) *corev1alpha1.Connection {
-	return &corev1alpha1.Connection{
+func jazzhrConnection(name string) *aktisv1alpha2.Connection {
+	return &aktisv1alpha2.Connection{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: corev1alpha1.ConnectionSpec{
+		Spec: aktisv1alpha2.ConnectionSpec{
 			Provider:    "jazzhr",
 			DisplayName: "Bitovi JazzHR",
 		},
 	}
 }
 
-func jazzhrCorpusFor(connectionRef, name string, scope corev1alpha1.CorpusScope) *corev1alpha1.Corpus {
-	return &corev1alpha1.Corpus{
+func jazzhrCorpusFor(connectionRef, name string, scope aktisv1alpha2.CorpusScope) *aktisv1alpha2.Corpus {
+	return &aktisv1alpha2.Corpus{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: corev1alpha1.CorpusSpec{
+		Spec: aktisv1alpha2.CorpusSpec{
 			ConnectionRef: connectionRef,
 			Description:   "Candidates for a JazzHR job.",
 			DisplayName:   "Senior Platform Engineer",
@@ -83,8 +83,8 @@ var _ = Describe("Corpus Controller", func() {
 		Expect(err).NotTo(HaveOccurred())
 	}
 
-	stored := func(name string) corev1alpha1.Corpus {
-		var out corev1alpha1.Corpus
+	stored := func(name string) aktisv1alpha2.Corpus {
+		var out aktisv1alpha2.Corpus
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: "default"}, &out)).To(Succeed())
 		return out
 	}
@@ -103,7 +103,7 @@ var _ = Describe("Corpus Controller", func() {
 
 		It("rejects a corpus with no scope at all", func() {
 			corpus := corpusFor("anything", "scope-none")
-			corpus.Spec.Scope = corev1alpha1.CorpusScope{}
+			corpus.Spec.Scope = aktisv1alpha2.CorpusScope{}
 			Expect(k8sClient.Create(ctx, corpus)).To(HaveOccurred())
 		})
 
@@ -174,7 +174,7 @@ var _ = Describe("Corpus Controller", func() {
 			defer func() { _ = k8sClient.Delete(ctx, conn) }()
 
 			corpus := corpusFor("mismatch-src", "mismatched")
-			corpus.Spec.Scope = corev1alpha1.CorpusScope{Channel: "C6RQKL5BK"}
+			corpus.Spec.Scope = aktisv1alpha2.CorpusScope{Channel: "C6RQKL5BK"}
 			Expect(k8sClient.Create(ctx, corpus)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, corpus) }()
 
@@ -189,7 +189,7 @@ var _ = Describe("Corpus Controller", func() {
 			Expect(k8sClient.Create(ctx, conn)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, conn) }()
 
-			corpus := jazzhrCorpusFor("jazz-src", "senior-eng", corev1alpha1.CorpusScope{JobID: "abc123"})
+			corpus := jazzhrCorpusFor("jazz-src", "senior-eng", aktisv1alpha2.CorpusScope{JobID: "abc123"})
 			Expect(k8sClient.Create(ctx, corpus)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, corpus) }()
 
@@ -204,11 +204,11 @@ var _ = Describe("Corpus Controller", func() {
 	Context("the wildcard scope (scope.all)", func() {
 		It("permits a wildcard jazzhr corpus even when the Connection caps jobs", func() {
 			conn := jazzhrConnection("jazz-wild")
-			conn.Spec.AllowedScopes = &corev1alpha1.ConnectionAllowedScopes{JobIDs: []string{"abc123"}}
+			conn.Spec.AllowedScopes = &aktisv1alpha2.ConnectionAllowedScopes{JobIDs: []string{"abc123"}}
 			Expect(k8sClient.Create(ctx, conn)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, conn) }()
 
-			corpus := jazzhrCorpusFor("jazz-wild", "all-jobs", corev1alpha1.CorpusScope{All: true})
+			corpus := jazzhrCorpusFor("jazz-wild", "all-jobs", aktisv1alpha2.CorpusScope{All: true})
 			Expect(k8sClient.Create(ctx, corpus)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, corpus) }()
 
@@ -218,11 +218,11 @@ var _ = Describe("Corpus Controller", func() {
 
 		It("still rejects a NAMED job outside the cap", func() {
 			conn := jazzhrConnection("jazz-capped")
-			conn.Spec.AllowedScopes = &corev1alpha1.ConnectionAllowedScopes{JobIDs: []string{"permitted"}}
+			conn.Spec.AllowedScopes = &aktisv1alpha2.ConnectionAllowedScopes{JobIDs: []string{"permitted"}}
 			Expect(k8sClient.Create(ctx, conn)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, conn) }()
 
-			corpus := jazzhrCorpusFor("jazz-capped", "outside", corev1alpha1.CorpusScope{JobID: "forbidden"})
+			corpus := jazzhrCorpusFor("jazz-capped", "outside", aktisv1alpha2.CorpusScope{JobID: "forbidden"})
 			Expect(k8sClient.Create(ctx, corpus)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, corpus) }()
 
@@ -235,14 +235,14 @@ var _ = Describe("Corpus Controller", func() {
 			// gdrive is the one provider whose wildcard requires a cap; the broker
 			// refuses an uncapped one, so admission must too rather than deferring
 			// to a failed sync.
-			conn := &corev1alpha1.Connection{
+			conn := &aktisv1alpha2.Connection{
 				ObjectMeta: metav1.ObjectMeta{Name: "gdrive-wild-uncapped", Namespace: "default"},
-				Spec:       corev1alpha1.ConnectionSpec{Provider: "gdrive", DisplayName: "Fake Drive"},
+				Spec:       aktisv1alpha2.ConnectionSpec{Provider: "gdrive", DisplayName: "Fake Drive"},
 			}
 			Expect(k8sClient.Create(ctx, conn)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, conn) }()
 
-			corpus := jazzhrCorpusFor("gdrive-wild-uncapped", "drive-all", corev1alpha1.CorpusScope{All: true})
+			corpus := jazzhrCorpusFor("gdrive-wild-uncapped", "drive-all", aktisv1alpha2.CorpusScope{All: true})
 			Expect(k8sClient.Create(ctx, corpus)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, corpus) }()
 
@@ -252,17 +252,17 @@ var _ = Describe("Corpus Controller", func() {
 		})
 
 		It("admits a wildcard gdrive corpus when the Connection caps its folders", func() {
-			conn := &corev1alpha1.Connection{
+			conn := &aktisv1alpha2.Connection{
 				ObjectMeta: metav1.ObjectMeta{Name: "gdrive-wild-capped", Namespace: "default"},
-				Spec: corev1alpha1.ConnectionSpec{
+				Spec: aktisv1alpha2.ConnectionSpec{
 					Provider:      "gdrive",
-					AllowedScopes: &corev1alpha1.ConnectionAllowedScopes{FolderIDs: []string{"FROOT"}},
+					AllowedScopes: &aktisv1alpha2.ConnectionAllowedScopes{FolderIDs: []string{"FROOT"}},
 				},
 			}
 			Expect(k8sClient.Create(ctx, conn)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, conn) }()
 
-			corpus := jazzhrCorpusFor("gdrive-wild-capped", "drive-capped", corev1alpha1.CorpusScope{All: true})
+			corpus := jazzhrCorpusFor("gdrive-wild-capped", "drive-capped", aktisv1alpha2.CorpusScope{All: true})
 			Expect(k8sClient.Create(ctx, corpus)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, corpus) }()
 
@@ -275,7 +275,7 @@ var _ = Describe("Corpus Controller", func() {
 	Context("the Connection's allowedScopes cap", func() {
 		It("refuses a subset the Connection does not permit", func() {
 			conn := confluenceConnection("capped")
-			conn.Spec.AllowedScopes = &corev1alpha1.ConnectionAllowedScopes{Spaces: []string{"PERMITTED"}}
+			conn.Spec.AllowedScopes = &aktisv1alpha2.ConnectionAllowedScopes{Spaces: []string{"PERMITTED"}}
 			Expect(k8sClient.Create(ctx, conn)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, conn) }()
 
@@ -291,7 +291,7 @@ var _ = Describe("Corpus Controller", func() {
 
 		It("permits a subset inside the cap", func() {
 			conn := confluenceConnection("capped-ok")
-			conn.Spec.AllowedScopes = &corev1alpha1.ConnectionAllowedScopes{Spaces: []string{"GLOBEX"}}
+			conn.Spec.AllowedScopes = &aktisv1alpha2.ConnectionAllowedScopes{Spaces: []string{"GLOBEX"}}
 			Expect(k8sClient.Create(ctx, conn)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, conn) }()
 
@@ -323,14 +323,14 @@ var _ = Describe("Corpus Controller", func() {
 	Context("sync validation", func() {
 		It("rejects webhook mode without a reconcile interval", func() {
 			corpus := corpusFor("anything", "webhook-no-interval")
-			corpus.Spec.Sync = &corev1alpha1.CorpusSync{Mode: corev1alpha1.CorpusSyncWebhook}
+			corpus.Spec.Sync = &aktisv1alpha2.CorpusSync{Mode: aktisv1alpha2.CorpusSyncWebhook}
 			Expect(k8sClient.Create(ctx, corpus)).To(
 				MatchError(ContainSubstring("reconcileInterval is required")))
 		})
 
 		It("accepts mode none without one, since it indexes nothing", func() {
 			corpus := corpusFor("anything", "sync-none")
-			corpus.Spec.Sync = &corev1alpha1.CorpusSync{Mode: corev1alpha1.CorpusSyncNone}
+			corpus.Spec.Sync = &aktisv1alpha2.CorpusSync{Mode: aktisv1alpha2.CorpusSyncNone}
 			Expect(k8sClient.Create(ctx, corpus)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, corpus)).To(Succeed())
 		})
@@ -359,10 +359,10 @@ var _ = Describe("Corpus sync CronJob (legacy)", func() {
 		return &cj, err
 	}
 
-	syncing := func(connectionRef, name string, interval time.Duration) *corev1alpha1.Corpus {
+	syncing := func(connectionRef, name string, interval time.Duration) *aktisv1alpha2.Corpus {
 		corpus := corpusFor(connectionRef, name)
-		corpus.Spec.Sync = &corev1alpha1.CorpusSync{
-			Mode:              corev1alpha1.CorpusSyncPoll,
+		corpus.Spec.Sync = &aktisv1alpha2.CorpusSync{
+			Mode:              aktisv1alpha2.CorpusSyncPoll,
 			ReconcileInterval: &metav1.Duration{Duration: interval},
 		}
 		return corpus
@@ -416,7 +416,7 @@ var _ = Describe("Corpus sync CronJob (legacy)", func() {
 
 		isController := true
 		stale := legacyCronJob("cron-legacy", metav1.OwnerReference{
-			APIVersion: corev1alpha1.GroupVersion.String(),
+			APIVersion: aktisv1alpha2.GroupVersion.String(),
 			Kind:       "Corpus",
 			Name:       corpus.Name,
 			UID:        corpus.UID,

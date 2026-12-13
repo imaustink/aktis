@@ -1,11 +1,12 @@
 {{- if .Values.webFetch.enabled }}
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: Tool
 metadata:
   name: web-fetch
   labels:
     {{- include "tools.labels" . | nindent 4 }}
 spec:
+  kind: job
   description: >-
     Fetches a URL and returns its main readable content as Markdown. The
     target is validated by an in-process SSRF guard (public hosts only,
@@ -16,10 +17,12 @@ spec:
     The page's title and extracted main-content text as Markdown, or a failed
     event if the page could not be fetched or had no readable content.
   # Read-only page fetch -- safe for both roles.
-  allowedRoles:
-    - reader
-    - writer
-  tier: standard
-  image: {{ .Values.webFetch.image | quote }}
-  serviceAccountName: {{ .Values.webFetch.serviceAccountName | quote }}
+  access:
+    allowedRoles:
+      - reader
+      - writer
+    tier: standard
+  job:
+    image: {{ .Values.webFetch.image | quote }}
+    serviceAccountName: {{ .Values.webFetch.serviceAccountName | quote }}
 {{- end }}

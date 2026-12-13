@@ -30,7 +30,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 var _ = Describe("IdentityProvider Controller", func() {
@@ -40,15 +40,15 @@ var _ = Describe("IdentityProvider Controller", func() {
 		ctx := context.Background()
 
 		typeNamespacedName := types.NamespacedName{Name: resourceName, Namespace: "default"}
-		provider := &toolv1alpha1.IdentityProvider{}
+		provider := &aktisv1alpha2.IdentityProvider{}
 
 		BeforeEach(func() {
 			By("creating the custom resource for the Kind IdentityProvider")
 			err := k8sClient.Get(ctx, typeNamespacedName, provider)
 			if err != nil && errors.IsNotFound(err) {
-				resource := &toolv1alpha1.IdentityProvider{
+				resource := &aktisv1alpha2.IdentityProvider{
 					ObjectMeta: metav1.ObjectMeta{Name: resourceName, Namespace: "default"},
-					Spec: toolv1alpha1.IdentityProviderSpec{
+					Spec: aktisv1alpha2.IdentityProviderSpec{
 						EnvVar: "TEST_PROVIDER_TOKEN",
 						Label:  "Test Provider",
 					},
@@ -58,7 +58,7 @@ var _ = Describe("IdentityProvider Controller", func() {
 		})
 
 		AfterEach(func() {
-			resource := &toolv1alpha1.IdentityProvider{}
+			resource := &aktisv1alpha2.IdentityProvider{}
 			Expect(k8sClient.Get(ctx, typeNamespacedName, resource)).To(Succeed())
 			By("Cleanup the specific resource instance IdentityProvider")
 			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
@@ -76,9 +76,9 @@ var _ = Describe("IdentityProvider Controller", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 
-			var updated toolv1alpha1.IdentityProvider
+			var updated aktisv1alpha2.IdentityProvider
 			Expect(k8sClient.Get(ctx, typeNamespacedName, &updated)).To(Succeed())
-			Expect(updated.Spec.Flow).To(Equal(toolv1alpha1.IdentityProviderFlowOAuth))
+			Expect(updated.Spec.Flow).To(Equal(aktisv1alpha2.IdentityProviderFlowOAuth))
 
 			cond := meta.FindStatusCondition(updated.Status.Conditions, "Ready")
 			Expect(cond).NotTo(BeNil())
@@ -98,25 +98,25 @@ var _ = Describe("IdentityProvider Controller", func() {
 
 		BeforeEach(func() {
 			By("creating two colliding IdentityProviders")
-			first := &toolv1alpha1.IdentityProvider{
+			first := &aktisv1alpha2.IdentityProvider{
 				ObjectMeta: metav1.ObjectMeta{Name: firstName, Namespace: "default"},
-				Spec:       toolv1alpha1.IdentityProviderSpec{EnvVar: "SHARED_TOKEN", Label: "Shared"},
+				Spec:       aktisv1alpha2.IdentityProviderSpec{EnvVar: "SHARED_TOKEN", Label: "Shared"},
 			}
 			Expect(k8sClient.Create(ctx, first)).To(Succeed())
 
-			second := &toolv1alpha1.IdentityProvider{
+			second := &aktisv1alpha2.IdentityProvider{
 				ObjectMeta: metav1.ObjectMeta{Name: secondName, Namespace: "default"},
-				Spec:       toolv1alpha1.IdentityProviderSpec{EnvVar: "SHARED_TOKEN", Label: "Shared"},
+				Spec:       aktisv1alpha2.IdentityProviderSpec{EnvVar: "SHARED_TOKEN", Label: "Shared"},
 			}
 			Expect(k8sClient.Create(ctx, second)).To(Succeed())
 		})
 
 		AfterEach(func() {
-			first := &toolv1alpha1.IdentityProvider{}
+			first := &aktisv1alpha2.IdentityProvider{}
 			Expect(k8sClient.Get(ctx, firstNamespacedName, first)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, first)).To(Succeed())
 
-			second := &toolv1alpha1.IdentityProvider{}
+			second := &aktisv1alpha2.IdentityProvider{}
 			Expect(k8sClient.Get(ctx, secondNamespacedName, second)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, second)).To(Succeed())
 		})
@@ -132,7 +132,7 @@ var _ = Describe("IdentityProvider Controller", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 
-			var updated toolv1alpha1.IdentityProvider
+			var updated aktisv1alpha2.IdentityProvider
 			Expect(k8sClient.Get(ctx, firstNamespacedName, &updated)).To(Succeed())
 			cond := meta.FindStatusCondition(updated.Status.Conditions, "Ready")
 			Expect(cond).NotTo(BeNil())
@@ -151,12 +151,12 @@ var _ = Describe("IdentityProvider Controller", func() {
 				Expect(k8sClient.Create(ctx, secret)).To(Succeed())
 				DeferCleanup(func() { _ = k8sClient.Delete(ctx, secret) })
 			}
-			provider := &toolv1alpha1.IdentityProvider{
+			provider := &aktisv1alpha2.IdentityProvider{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-				Spec: toolv1alpha1.IdentityProviderSpec{
+				Spec: aktisv1alpha2.IdentityProviderSpec{
 					EnvVar: "AC_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")), Label: name,
-					AgentCredential: &toolv1alpha1.IdentityProviderAgentCredential{
-						SecretRef: toolv1alpha1.SecretKeySelector{Name: name + "-secret", Key: "token"},
+					AgentCredential: &aktisv1alpha2.IdentityProviderAgentCredential{
+						SecretRef: aktisv1alpha2.SecretKeySelector{Name: name + "-secret", Key: "token"},
 					},
 				},
 			}
@@ -165,14 +165,14 @@ var _ = Describe("IdentityProvider Controller", func() {
 			r := &IdentityProviderReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: "default"}})
 			Expect(err).NotTo(HaveOccurred())
-			var updated toolv1alpha1.IdentityProvider
+			var updated aktisv1alpha2.IdentityProvider
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: "default"}, &updated)).To(Succeed())
 			return meta.FindStatusCondition(updated.Status.Conditions, "Ready")
 		}
 		secret := func(name string, labelled bool, data map[string][]byte) *corev1.Secret {
 			s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name + "-secret", Namespace: "default"}, Data: data}
 			if labelled {
-				s.Labels = map[string]string{toolv1alpha1.AgentCredentialSecretLabel: "true"}
+				s.Labels = map[string]string{aktisv1alpha2.AgentCredentialSecretLabel: "true"}
 			}
 			return s
 		}
@@ -190,7 +190,7 @@ var _ = Describe("IdentityProvider Controller", func() {
 		It("is not Ready when the Secret has not opted in with the label", func() {
 			cond := readyOf("ac-unlabelled", secret("ac-unlabelled", false, map[string][]byte{"token": []byte("t")}))
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-			Expect(cond.Message).To(ContainSubstring(toolv1alpha1.AgentCredentialSecretLabel))
+			Expect(cond.Message).To(ContainSubstring(aktisv1alpha2.AgentCredentialSecretLabel))
 		})
 		It("is not Ready when the key is absent", func() {
 			cond := readyOf("ac-nokey", secret("ac-nokey", true, map[string][]byte{"other": []byte("t")}))

@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 const identityProviderConditionReady = "Ready"
@@ -66,7 +66,7 @@ type IdentityProviderReconciler struct {
 func (r *IdentityProviderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	var provider toolv1alpha1.IdentityProvider
+	var provider aktisv1alpha2.IdentityProvider
 	if err := r.Get(ctx, req.NamespacedName, &provider); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
@@ -74,7 +74,7 @@ func (r *IdentityProviderReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 
-	var siblings toolv1alpha1.IdentityProviderList
+	var siblings aktisv1alpha2.IdentityProviderList
 	if err := r.List(ctx, &siblings, client.InNamespace(provider.Namespace)); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -128,7 +128,7 @@ func (r *IdentityProviderReconciler) Reconcile(ctx context.Context, req ctrl.Req
 // SetupWithManager sets up the controller with the Manager.
 func (r *IdentityProviderReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&toolv1alpha1.IdentityProvider{}).
+		For(&aktisv1alpha2.IdentityProvider{}).
 		Named("identityprovider").
 		Complete(r)
 }
@@ -137,7 +137,7 @@ func (r *IdentityProviderReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // holds the key, and opted in with AgentCredentialSecretLabel (docs/adr/0049
 // step 5). It returns the problem, or "" when there is none or no
 // agentCredential is set.
-func (r *IdentityProviderReconciler) checkAgentCredential(ctx context.Context, provider *toolv1alpha1.IdentityProvider) string {
+func (r *IdentityProviderReconciler) checkAgentCredential(ctx context.Context, provider *aktisv1alpha2.IdentityProvider) string {
 	ac := provider.Spec.AgentCredential
 	if ac == nil {
 		return ""
@@ -153,9 +153,9 @@ func (r *IdentityProviderReconciler) checkAgentCredential(ctx context.Context, p
 		}
 		return fmt.Sprintf("agentCredential Secret %q could not be read: %v", ac.SecretRef.Name, err)
 	}
-	if secret.Labels[toolv1alpha1.AgentCredentialSecretLabel] != "true" {
+	if secret.Labels[aktisv1alpha2.AgentCredentialSecretLabel] != "true" {
 		return fmt.Sprintf("agentCredential Secret %q is not labelled %s=true, so it has not opted in to being used as an agent credential",
-			ac.SecretRef.Name, toolv1alpha1.AgentCredentialSecretLabel)
+			ac.SecretRef.Name, aktisv1alpha2.AgentCredentialSecretLabel)
 	}
 	if len(secret.Data[ac.SecretRef.Key]) == 0 {
 		return fmt.Sprintf("agentCredential Secret %q has no non-empty key %q", ac.SecretRef.Name, ac.SecretRef.Key)
@@ -163,7 +163,7 @@ func (r *IdentityProviderReconciler) checkAgentCredential(ctx context.Context, p
 	return ""
 }
 
-func agentCredentialNote(provider *toolv1alpha1.IdentityProvider) string {
+func agentCredentialNote(provider *aktisv1alpha2.IdentityProvider) string {
 	if provider.Spec.AgentCredential == nil {
 		return ""
 	}

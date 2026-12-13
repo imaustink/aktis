@@ -24,7 +24,7 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
-    name: v1alpha1
+    name: v1alpha2
     schema:
       openAPIV3Schema:
         description: |-
@@ -283,9 +283,11 @@ spec:
                         properties:
                           key:
                             description: key within the Secret's data.
+                            minLength: 1
                             type: string
                           name:
                             description: name of the Secret.
+                            minLength: 1
                             type: string
                         required:
                         - key

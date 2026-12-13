@@ -19,7 +19,7 @@
 # coordinator (`serialize`), and the gateway reads the board into it when the
 # queue frees up (`inFlight`). An empty board has nothing to coordinate
 # against: factory-triage takes it directly and factory-coordinate doesn't run.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata:
   name: factory-plan

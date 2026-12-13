@@ -25,18 +25,18 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	corev1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 // confluenceConnection is a minimal valid Connection: an authenticated route to
 // one system, holding no scope of its own (ADR 0043).
-func confluenceConnection(name string) *corev1alpha1.Connection {
-	return &corev1alpha1.Connection{
+func confluenceConnection(name string) *aktisv1alpha2.Connection {
+	return &aktisv1alpha2.Connection{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: corev1alpha1.ConnectionSpec{
+		Spec: aktisv1alpha2.ConnectionSpec{
 			Provider:    "confluence",
 			DisplayName: "Bitovi Confluence",
-			Site:        &corev1alpha1.ConnectionSite{BaseURL: "https://example.atlassian.net/wiki"},
+			Site:        &aktisv1alpha2.ConnectionSite{BaseURL: "https://example.atlassian.net/wiki"},
 		},
 	}
 }
@@ -108,7 +108,7 @@ var _ = Describe("Connection Controller", func() {
 
 			reconcileConnection("counted")
 
-			var stored corev1alpha1.Connection
+			var stored aktisv1alpha2.Connection
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "counted", Namespace: "default"}, &stored)).To(Succeed())
 			Expect(stored.Status.Corpora).To(BeNumerically("==", 1))
 		})
@@ -126,7 +126,7 @@ var _ = Describe("Connection Controller", func() {
 
 			// Still present: the finalizer is held, and the reason says which
 			// Corpora are in the way rather than just refusing.
-			var stored corev1alpha1.Connection
+			var stored aktisv1alpha2.Connection
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "blocked", Namespace: "default"}, &stored)).To(Succeed())
 			Expect(stored.Status.Conditions).To(ContainElement(
 				HaveField("Reason", Equal("CorporaExist"))))

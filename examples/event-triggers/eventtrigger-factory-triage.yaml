@@ -9,7 +9,7 @@
 # the gateway found nothing else in flight in the repository (body.inFlight is
 # present and empty): with nothing to coordinate against, the decision is
 # always `proceed`.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata:
   name: factory-triage

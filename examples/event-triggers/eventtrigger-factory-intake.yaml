@@ -10,7 +10,7 @@
 # No reply: the plan run acks. The ai-triage label stays on the issue while it
 # is planned, queued, coordinated and worked (factory-triage removes it), which
 # is how the coordinator recognises in-flight work.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata:
   name: factory-intake

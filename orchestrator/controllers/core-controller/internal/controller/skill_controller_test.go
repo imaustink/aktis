@@ -21,144 +21,58 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/types"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 var _ = Describe("Skill Controller", func() {
-	Context("When reconciling a resource", func() {
-		const resourceName = "test-resource"
+	ctx := context.Background()
 
-		ctx := context.Background()
+	ready := func(s *aktisv1alpha2.Skill) *metav1.Condition {
+		GinkgoHelper()
+		r := &SkillReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), ConfigMapReader: k8sClient}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(s)})
+		Expect(err).NotTo(HaveOccurred())
+		var got aktisv1alpha2.Skill
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(s), &got)).To(Succeed())
+		c := meta.FindStatusCondition(got.Status.Conditions, aktisv1alpha2.ConditionReady)
+		Expect(c).NotTo(BeNil())
+		return c
+	}
 
-		typeNamespacedName := types.NamespacedName{
-			Name:      resourceName,
-			Namespace: "default", // TODO(user):Modify as needed
-		}
-		skill := &toolv1alpha1.Skill{}
-
-		BeforeEach(func() {
-			By("creating the custom resource for the Kind Skill")
-			err := k8sClient.Get(ctx, typeNamespacedName, skill)
-			if err != nil && errors.IsNotFound(err) {
-				resource := &toolv1alpha1.Skill{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      resourceName,
-						Namespace: "default",
-					},
-					Spec: toolv1alpha1.SkillSpec{
-						Description: "test skill",
-						Markdown:    "# Test Skill\n\nDo the thing.",
-						ToolRefs:    []string{"nonexistent-tool"},
-						AgentRefs:   []string{"nonexistent-agent"},
-					},
-				}
-				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
-			}
-		})
-
-		AfterEach(func() {
-			// TODO(user): Cleanup logic after each test, like removing the resource instance.
-			resource := &toolv1alpha1.Skill{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			Expect(err).NotTo(HaveOccurred())
-
-			By("Cleanup the specific resource instance Skill")
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-		})
-		It("should successfully reconcile the resource", func() {
-			By("Reconciling the created resource")
-			controllerReconciler := &SkillReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
-
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			By("reporting a Degraded Ready condition since the referenced Tool and Agent do not exist")
-			var updated toolv1alpha1.Skill
-			Expect(k8sClient.Get(ctx, typeNamespacedName, &updated)).To(Succeed())
-			cond := meta.FindStatusCondition(updated.Status.Conditions, "Ready")
-			Expect(cond).NotTo(BeNil())
-			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-			Expect(cond.Reason).To(Equal("RefsMissing"))
-			Expect(cond.Message).To(ContainSubstring("toolRefs not found"))
-			Expect(cond.Message).To(ContainSubstring("agentRefs not found"))
-		})
+	It("reports the tools, sub-agents and content it cannot find", func() {
+		s := testSkill("skill-missing", "")
+		s.Spec.Source = &aktisv1alpha2.SkillSource{ConfigMap: &aktisv1alpha2.SkillConfigMapSource{
+			Name: "skill-missing-files", Files: []aktisv1alpha2.SkillFile{{Key: "SKILL.md", Path: "SKILL.md"}},
+		}}
+		s.Spec.Tools = []aktisv1alpha2.ToolBinding{{ToolRef: aktisv1alpha2.ToolRef{Kind: aktisv1alpha2.ToolKindMCPServer, Name: "nope"}}}
+		s.Spec.SubAgents = []aktisv1alpha2.SubAgentBinding{{AgentRef: aktisv1alpha2.LocalObjectReference{Name: "nobody"}}}
+		create(ctx, s)
+		c := ready(s)
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal("RefsMissing"))
+		Expect(c.Message).To(ContainSubstring(`MCPServer "nope"`))
+		Expect(c.Message).To(ContainSubstring(`Agent "nobody"`))
+		Expect(c.Message).To(ContainSubstring(`ConfigMap "skill-missing-files"`))
 	})
 
-	Context("When a Skill's agentRefs all resolve", func() {
-		const resourceName = "agent-ref-skill"
-		const agentName = "real-agent"
-
-		ctx := context.Background()
-
-		typeNamespacedName := types.NamespacedName{Name: resourceName, Namespace: "default"}
-		agentTypeNamespacedName := types.NamespacedName{Name: agentName, Namespace: "default"}
-
-		BeforeEach(func() {
-			By("creating the referenced Agent")
-			agent := &toolv1alpha1.Agent{
-				ObjectMeta: metav1.ObjectMeta{Name: agentName, Namespace: "default"},
-				Spec: toolv1alpha1.AgentSpec{
-					Description:        "test agent",
-					Input:              "a natural-language goal",
-					Output:             "a final response payload",
-					AllowedRoles:       []string{"writer"},
-					Image:              "example.com/agent-loop:latest",
-					ServiceAccountName: "agent-loop",
-				},
-			}
-			Expect(k8sClient.Create(ctx, agent)).To(Succeed())
-
-			By("creating a Skill whose agentRefs names that Agent")
-			resource := &toolv1alpha1.Skill{
-				ObjectMeta: metav1.ObjectMeta{Name: resourceName, Namespace: "default"},
-				Spec: toolv1alpha1.SkillSpec{
-					Description: "test skill",
-					Markdown:    "# Test Skill\n\nDelegate to the agent.",
-					AgentRefs:   []string{agentName},
-				},
-			}
-			Expect(k8sClient.Create(ctx, resource)).To(Succeed())
+	It("is Ready once its content and references resolve", func() {
+		create(ctx, testJobTool("skill-tool", "sa"))
+		create(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "skill-md", Namespace: "default"},
+			Data:       map[string]string{"SKILL.md": "# Do it"},
 		})
-
-		AfterEach(func() {
-			skillResource := &toolv1alpha1.Skill{}
-			Expect(k8sClient.Get(ctx, typeNamespacedName, skillResource)).To(Succeed())
-			Expect(k8sClient.Delete(ctx, skillResource)).To(Succeed())
-
-			agentResource := &toolv1alpha1.Agent{}
-			Expect(k8sClient.Get(ctx, agentTypeNamespacedName, agentResource)).To(Succeed())
-			Expect(k8sClient.Delete(ctx, agentResource)).To(Succeed())
-		})
-
-		It("should report Ready", func() {
-			controllerReconciler := &SkillReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
-
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			var updated toolv1alpha1.Skill
-			Expect(k8sClient.Get(ctx, typeNamespacedName, &updated)).To(Succeed())
-			cond := meta.FindStatusCondition(updated.Status.Conditions, "Ready")
-			Expect(cond).NotTo(BeNil())
-			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-			Expect(cond.Reason).To(Equal("RefsResolved"))
-		})
+		s := testSkill("skill-ok", "")
+		s.Spec.MarkdownFrom = &aktisv1alpha2.SkillMarkdownSource{ConfigMapKeyRef: aktisv1alpha2.ConfigMapKeySelector{Name: "skill-md", Key: "SKILL.md"}}
+		s.Spec.Tools = []aktisv1alpha2.ToolBinding{{ToolRef: aktisv1alpha2.ToolRef{Kind: aktisv1alpha2.ToolKindTool, Name: "skill-tool"}}}
+		create(ctx, s)
+		c := ready(s)
+		Expect(c.Status).To(Equal(metav1.ConditionTrue), c.Message)
+		Expect(c.Reason).To(Equal("RefsResolved"))
 	})
 })

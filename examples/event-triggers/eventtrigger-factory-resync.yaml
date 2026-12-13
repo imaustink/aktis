@@ -4,7 +4,7 @@
 # the PR's own branch, acting as the PR's assignee (the human the factory
 # handed it to). Its completion re-enters factory-review; a run that failed or
 # pushed nothing goes to factory-handoff.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata:
   name: factory-resync

@@ -1,0 +1,17 @@
+# Origins agent pods may reach beyond those their revision implies.
+# Enforced in a later phase of ADR 0065; declarative until then.
+apiVersion: core.aktis.ai/v1alpha2
+kind: EgressPolicy
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: github-api
+spec:
+  destinations:
+    - origin: https://api.github.com
+      auth:
+        header: Authorization
+        prefix: "Bearer "
+        identityProvider: github
+    - origin: https://*.githubusercontent.com

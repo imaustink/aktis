@@ -11,13 +11,14 @@
 {{- if and (not .Values.glyphTool.identityLink.enabled) (not .Values.glyphTool.secretKey) }}
 {{- fail "glyphTool requires a Glyph credential: set secretKey (a GLYPH_TOKEN) or identityLink.enabled" }}
 {{- end }}
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: Tool
 metadata:
   name: glyph
   labels:
     {{- include "tools.labels" . | nindent 4 }}
 spec:
+  kind: job
   description: >-
     Creates, reads, updates, and searches notes and tasks in Glyph
     (a notes-and-tasks app) -- authenticated as the CALLING user's own linked
@@ -40,29 +41,32 @@ spec:
     rendered note/task for reads, or a bulleted list of matches for searches.
   # Creates and updates notes/tasks, so this requires the writer role (a
   # skill's audience is the intersection of its tools' roles, ADR 0011).
-  allowedRoles:
-    - writer
-  tier: standard
+  access:
+    allowedRoles:
+      - writer
+    tier: standard
   {{- if .Values.glyphTool.identityLink.enabled }}
-  identityProviders:
-    {{- range .Values.glyphTool.identityLink.providers }}
-    - {{ . }}
+  identity:
+    identityProviders:
+      {{- range .Values.glyphTool.identityLink.providers }}
+      - {{ . }}
+      {{- end }}
+  {{- end }}
+  job:
+    image: {{ .Values.glyphTool.image | quote }}
+    serviceAccountName: {{ .Values.glyphTool.serviceAccountName | quote }}
+    env:
+      # Fixed, trusted target -- the Glyph instance this tool talks to. Never
+      # derived from tool input. The tool appends `/api/v1`.
+      - name: GLYPH_BASE_URL
+        value: {{ .Values.glyphTool.glyphBaseUrl | required "glyphTool.glyphBaseUrl is required when glyphTool.enabled=true" | quote }}
+    {{- if not .Values.glyphTool.identityLink.enabled }}
+    secretEnv:
+      - name: GLYPH_TOKEN
+        secretRef:
+          name: {{ .Values.glyphTool.secretName | quote }}
+          key: {{ .Values.glyphTool.secretKey | quote }}
     {{- end }}
-  {{- end }}
-  image: {{ .Values.glyphTool.image | quote }}
-  serviceAccountName: {{ .Values.glyphTool.serviceAccountName | quote }}
-  env:
-    # Fixed, trusted target -- the Glyph instance this tool talks to. Never
-    # derived from tool input. The tool appends `/api/v1`.
-    - name: GLYPH_BASE_URL
-      value: {{ .Values.glyphTool.glyphBaseUrl | required "glyphTool.glyphBaseUrl is required when glyphTool.enabled=true" | quote }}
-  {{- if not .Values.glyphTool.identityLink.enabled }}
-  secretEnv:
-    - name: GLYPH_TOKEN
-      secretRef:
-        name: {{ .Values.glyphTool.secretName | quote }}
-        key: {{ .Values.glyphTool.secretKey | quote }}
-  {{- end }}
 {{- if .Values.glyphTool.identityLink.enabled }}
 ---
 {{/*
@@ -72,7 +76,7 @@ spec:
   use above -- the static-secret path never references a "glyph" provider by
   name, so there is nothing for agent-orchestrator to look up.
 */}}
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: IdentityProvider
 metadata:
   name: glyph

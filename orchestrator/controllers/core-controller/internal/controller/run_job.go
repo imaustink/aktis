@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -32,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 // imagePullPolicy resolves the run Job's ImagePullPolicy from AGENT_IMAGE_PULL_POLICY
@@ -72,51 +71,43 @@ type runJobParams struct {
 
 	image              string
 	serviceAccountName string
+	command            []string
 	args               []string
-	staticEnv          []toolv1alpha1.EnvVar
-	secretEnv          []toolv1alpha1.SecretEnvVar
-	resources          toolv1alpha1.ResourceRequirements
+	staticEnv          []aktisv1alpha2.EnvVar
+	secretEnv          []aktisv1alpha2.SecretEnvVar
+	resources          aktisv1alpha2.ResourceRequirements
 
 	// initContainers, if non-empty, run before the "run" container starts,
 	// each sharing the same "tmp" emptyDir mount at /tmp (e.g. to seed a
-	// credential file the main container's HOME reads from). Left nil for
-	// every Agent/Tool that doesn't set AgentSpec.InitContainers, in which
-	// case the Job pod's InitContainers field is left unset entirely.
-	initContainers []toolv1alpha1.InitContainer
+	// credential file the main container's HOME reads from). Left nil when
+	// the workload sets none, so the pod spec leaves InitContainers unset.
+	initContainers []aktisv1alpha2.InitContainer
 
 	// skills, if non-empty, are mounted read-only into the "run" container
-	// only, one ConfigMap volume each, at skillsMountDir/<name>
-	// (docs/adr/0051). The agent learns their paths from its `config`.
-	skills []toolv1alpha1.AgentSkill
+	// only, one volume each, at SkillsMountDir/<name> (docs/adr/0065 §3.5).
+	// The agent learns their paths from its `config`.
+	skills []skillMount
 
-	callback       toolv1alpha1.ToolRunCallback
+	callbackURL    string
+	callbackSecret aktisv1alpha2.SecretKeySelector
 	timeoutSeconds int32
 
 	// agentRunID, set for an AgentRun, switches the callback env to the
 	// agent runtime contract's bootstrap names (docs/adr/0065 §3):
-	// AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET and AKTIS_RUN_ID. Empty for a
-	// ToolRun, which keeps RECIPE_TRANSPORT / RECIPE_CALLBACK_*.
+	// AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET, AKTIS_RUN_ID and
+	// AKTIS_REVISION (from revision). Empty for a ToolRun, which keeps
+	// RECIPE_TRANSPORT / RECIPE_CALLBACK_*.
 	agentRunID string
+	revision   string
 }
 
-// errNATSTransportRemoved is returned by buildRunJob for a run whose callback
-// still asks for the NATS transport. NATS was removed (docs/adr/0064); the
-// fields stay in the CRD only so existing objects decode. Failing the run is
-// deliberate: falling back to HTTP silently would hide a caller that still
-// expects NATS delivery.
-var errNATSTransportRemoved = errors.New("the NATS callback transport was removed (docs/adr/0064); use callback.url and callback.secretRef")
-
-// natsTransportRemovedReason is the Ready condition reason for a run rejected
-// with errNATSTransportRemoved.
-const natsTransportRemovedReason = "NATSTransportRemoved"
-
-// invalidRunReason picks the Ready condition reason for a run buildRunJob
-// rejected: a specific one for the removed NATS transport, fallback otherwise.
-func invalidRunReason(err error, fallback string) string {
-	if errors.Is(err, errNATSTransportRemoved) {
-		return natsTransportRemovedReason
-	}
-	return fallback
+// skillMount is one skill directory in an agent pod: either a subset of the
+// revision's skills ConfigMap (items) or an OCI image volume.
+type skillMount struct {
+	name      string
+	configMap string
+	items     []corev1.KeyToPath
+	ociRef    string
 }
 
 // buildRunJob builds the hardened one-shot Job every run kind launches
@@ -124,17 +115,11 @@ func invalidRunReason(err error, fallback string) string {
 // RECIPE_TRANSPORT=callback, RECIPE_CALLBACK_URL and RECIPE_CALLBACK_SECRET
 // (secretKeyRef). A pod agent uses the same URL and secret for its channel to
 // the workflow (docs/adr/0064), under the runtime contract's bootstrap names
-// AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET and AKTIS_RUN_ID (docs/adr/0065
-// §3); everything else it needs arrives in its `config` down-message.
-//
-// An error is returned when the deprecated callback.natsSubject or
-// callback.natsUrl is set (errNATSTransportRemoved), or when callback.url is
-// empty.
+// AKTIS_CALLBACK_URL, AKTIS_CALLBACK_SECRET, AKTIS_RUN_ID and AKTIS_REVISION
+// (docs/adr/0065 §3); everything else it needs arrives in its `config`
+// down-message.
 func buildRunJob(p runJobParams) (*batchv1.Job, error) {
-	if p.callback.NatsSubject != "" || p.callback.NatsUrl != "" { //nolint:staticcheck // deprecated fields, read only to reject them
-		return nil, fmt.Errorf("job %s/%s: %w", p.namespace, p.jobName, errNATSTransportRemoved)
-	}
-	if p.callback.URL == "" {
+	if p.callbackURL == "" {
 		return nil, fmt.Errorf("job %s/%s: callback.url is required", p.namespace, p.jobName)
 	}
 
@@ -145,21 +130,22 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 
 	callbackSecret := &corev1.EnvVarSource{
 		SecretKeyRef: &corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: p.callback.SecretRef.Name},
-			Key:                  p.callback.SecretRef.Key,
+			LocalObjectReference: corev1.LocalObjectReference{Name: p.callbackSecret.Name},
+			Key:                  p.callbackSecret.Key,
 		},
 	}
 	env := toCoreEnv(p.staticEnv, p.secretEnv, 3)
 	if p.agentRunID != "" {
 		env = append(env,
-			corev1.EnvVar{Name: "AKTIS_CALLBACK_URL", Value: p.callback.URL},
+			corev1.EnvVar{Name: "AKTIS_CALLBACK_URL", Value: p.callbackURL},
 			corev1.EnvVar{Name: "AKTIS_CALLBACK_SECRET", ValueFrom: callbackSecret},
 			corev1.EnvVar{Name: "AKTIS_RUN_ID", Value: p.agentRunID},
+			corev1.EnvVar{Name: "AKTIS_REVISION", Value: p.revision},
 		)
 	} else {
 		env = append(env,
 			corev1.EnvVar{Name: "RECIPE_TRANSPORT", Value: "callback"},
-			corev1.EnvVar{Name: "RECIPE_CALLBACK_URL", Value: p.callback.URL},
+			corev1.EnvVar{Name: "RECIPE_CALLBACK_URL", Value: p.callbackURL},
 			corev1.EnvVar{Name: "RECIPE_CALLBACK_SECRET", ValueFrom: callbackSecret},
 		)
 	}
@@ -188,15 +174,12 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 	if len(p.initContainers) > 0 {
 		initContainers = make([]corev1.Container, 0, len(p.initContainers))
 		for _, ic := range p.initContainers {
-			// An init container's own SecretEnv (from the Agent template's
-			// static AgentSpec.InitContainers) is layered ON TOP OF the same
-			// per-run merged secretEnv (p.secretEnv, already
-			// mergeSecretEnv(agent.Spec.SecretEnv, run.Spec.SecretEnv)) the
-			// main "run" container gets -- otherwise a per-invocation
-			// credential a caller injects via AgentRun.Spec.SecretEnv (e.g. a
-			// delegated CLAUDE_LOGIN_CREDENTIALS_JSON) would silently never
-			// reach a credential-seeding init container, which is the whole
-			// point of having one.
+			// An init container's own SecretEnv is layered ON TOP OF the
+			// same per-run merged secretEnv (p.secretEnv: the workload's
+			// merged with the run's) the main "run" container gets --
+			// otherwise a per-invocation credential a caller injects via
+			// AgentRun.Spec.SecretEnv would never reach a credential-seeding
+			// init container, which is the point of having one.
 			initContainers = append(initContainers, corev1.Container{
 				Name:    ic.Name,
 				Image:   ic.Image,
@@ -252,6 +235,7 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 							// Overridable via AGENT_IMAGE_PULL_POLICY (see imagePullPolicy
 							// above) for deployments that do push to a real registry.
 							ImagePullPolicy: imagePullPolicy(),
+							Command:         p.command,
 							Args:            p.args,
 							Env:             env,
 							Resources:       resources,
@@ -271,25 +255,17 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 	return job, nil
 }
 
-// skillsMountDir is where AgentSpec.Skills are mounted, one directory per
-// skill. Deliberately NOT under /tmp: a mount nested inside the tmp emptyDir
-// (say at /tmp/home/.claude/skills/x) makes the container runtime create the
-// missing parent directories as root, after which the non-root agent can no
-// longer write its own ~/.claude. Agents copy or link from here instead.
-const skillsMountDir = "/etc/aktis/skills"
-
 // skillFileMode keeps skill files readable and any bundled scripts
 // executable; the mount itself is read-only.
 const skillFileMode int32 = 0o555
 
-// skillVolumes turns AgentSpec.Skills into one read-only ConfigMap volume per
-// skill plus its mount at skillsMountDir/<name>. The ConfigMap is not
-// optional: a missing one keeps the pod from starting (FailedMount) rather
-// than letting the agent run silently without a skill it was configured
-// with. Names and paths are checked here, not only by the API server, so a
-// bad one fails the run with a clear reason instead of a Job create that is
-// retried forever.
-func skillVolumes(skills []toolv1alpha1.AgentSkill) ([]corev1.Volume, []corev1.VolumeMount, error) {
+// skillVolumes turns skill mounts into one read-only volume per skill plus
+// its mount at SkillsMountDir/<name>. Deliberately not under /tmp: a mount
+// nested inside the tmp emptyDir makes the container runtime create the
+// missing parents as root, after which the non-root agent can't write its
+// own home. Agents copy or link from here. A missing ConfigMap keeps the pod
+// from starting (FailedMount) rather than running without a skill.
+func skillVolumes(skills []skillMount) ([]corev1.Volume, []corev1.VolumeMount, error) {
 	if len(skills) == 0 {
 		return nil, nil, nil
 	}
@@ -297,44 +273,44 @@ func skillVolumes(skills []toolv1alpha1.AgentSkill) ([]corev1.Volume, []corev1.V
 	mounts := make([]corev1.VolumeMount, 0, len(skills))
 	seen := make(map[string]bool, len(skills))
 	for i, skill := range skills {
-		if !validSkillName(skill.Name) {
-			return nil, nil, fmt.Errorf("skill %d: invalid name %q", i, skill.Name)
+		if !validSkillName(skill.name) {
+			return nil, nil, fmt.Errorf("skill %d: invalid name %q", i, skill.name)
 		}
-		if seen[skill.Name] {
-			return nil, nil, fmt.Errorf("skill %q is listed more than once", skill.Name)
+		if seen[skill.name] {
+			return nil, nil, fmt.Errorf("skill %q is listed more than once", skill.name)
 		}
-		seen[skill.Name] = true
-		if skill.ConfigMapName == "" {
-			return nil, nil, fmt.Errorf("skill %q: configMapName is required", skill.Name)
-		}
-		var items []corev1.KeyToPath
-		for _, f := range skill.Files {
-			if f.Key == "" || !validSkillFilePath(f.Path) {
-				return nil, nil, fmt.Errorf("skill %q: invalid file mapping %q -> %q (path must be relative, without empty or \"..\" segments)", skill.Name, f.Key, f.Path)
-			}
-			items = append(items, corev1.KeyToPath{Key: f.Key, Path: f.Path})
-		}
+		seen[skill.name] = true
 		// Indexed, not named after the skill: "skill-" + a 63-char skill
 		// name would overflow the volume name's DNS-label limit.
-		volName := fmt.Sprintf("skill-%d", i)
-		volumes = append(volumes, corev1.Volume{
-			Name: volName,
-			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: skill.ConfigMapName},
-				Items:                items,
+		vol := corev1.Volume{Name: fmt.Sprintf("skill-%d", i)}
+		switch {
+		case skill.ociRef != "":
+			vol.Image = &corev1.ImageVolumeSource{Reference: skill.ociRef, PullPolicy: corev1.PullIfNotPresent}
+		case skill.configMap != "":
+			for _, it := range skill.items {
+				if it.Key == "" || !validSkillFilePath(it.Path) {
+					return nil, nil, fmt.Errorf("skill %q: invalid file mapping %q -> %q", skill.name, it.Key, it.Path)
+				}
+			}
+			vol.ConfigMap = &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: skill.configMap},
+				Items:                skill.items,
 				DefaultMode:          ptr.To(skillFileMode),
-			}},
-		})
+			}
+		default:
+			return nil, nil, fmt.Errorf("skill %q has no files to mount", skill.name)
+		}
+		volumes = append(volumes, vol)
 		mounts = append(mounts, corev1.VolumeMount{
-			Name:      volName,
-			MountPath: skillsMountDir + "/" + skill.Name,
+			Name:      vol.Name,
+			MountPath: aktisv1alpha2.SkillsMountDir + "/" + skill.name,
 			ReadOnly:  true,
 		})
 	}
 	return volumes, mounts, nil
 }
 
-// validSkillName mirrors the CRD's DNS-label pattern for AgentSkill.name.
+// validSkillName is a DNS label: a skill's directory name.
 func validSkillName(name string) bool {
 	if name == "" || len(name) > 63 || name[0] == '-' || name[len(name)-1] == '-' {
 		return false
@@ -365,7 +341,7 @@ func validSkillFilePath(p string) bool {
 // env-building behavior. extraCap is additional capacity to reserve for
 // env vars the caller appends afterward (e.g. the main container's
 // transport/callback vars) -- purely a sizing hint, doesn't affect output.
-func toCoreEnv(staticEnv []toolv1alpha1.EnvVar, secretEnv []toolv1alpha1.SecretEnvVar, extraCap int) []corev1.EnvVar {
+func toCoreEnv(staticEnv []aktisv1alpha2.EnvVar, secretEnv []aktisv1alpha2.SecretEnvVar, extraCap int) []corev1.EnvVar {
 	env := make([]corev1.EnvVar, 0, len(staticEnv)+len(secretEnv)+extraCap)
 	for _, e := range staticEnv {
 		env = append(env, corev1.EnvVar{Name: e.Name, Value: e.Value})
@@ -388,11 +364,11 @@ func toCoreEnv(staticEnv []toolv1alpha1.EnvVar, secretEnv []toolv1alpha1.SecretE
 // (docs/event-triggers.md §6): only readOnly. An AgentRun's (readOnly,
 // params, outcome, identity mode, content capture) reach its agent in the
 // run's `config` instead (docs/adr/0065 §3).
-func toolEventEnv(spec toolv1alpha1.ToolRunSpec) []toolv1alpha1.EnvVar {
+func toolEventEnv(spec aktisv1alpha2.ToolRunSpec) []aktisv1alpha2.EnvVar {
 	if !spec.ReadOnly {
 		return nil
 	}
-	return []toolv1alpha1.EnvVar{{Name: "TOOL_READ_ONLY", Value: "true"}}
+	return []aktisv1alpha2.EnvVar{{Name: "TOOL_READ_ONLY", Value: "true"}}
 }
 
 // sessionIDAnnotations extracts just the SessionIDAnnotation from a ToolRun/
@@ -408,7 +384,7 @@ func sessionIDAnnotations(crAnnotations map[string]string) map[string]string {
 	return map[string]string{SessionIDAnnotation: sessionID}
 }
 
-// mergeSecretEnv merges per-run secretEnv overrides over an Agent template's
+// mergeSecretEnv merges per-run secretEnv overrides over a workload's
 // static secretEnv, keyed by Name: an override entry wins over a base entry
 // with the same Name, and entries unique to either side are both included.
 // Base ordering is preserved for unchanged/unmatched base entries, with
@@ -417,17 +393,17 @@ func sessionIDAnnotations(crAnnotations map[string]string) map[string]string {
 // inject a per-invocation credential (e.g. a short-lived per-user GitHub
 // token) that overrides or adds to the Agent's baked-in static credentials
 // for that one run only, without mutating the Agent CR.
-func mergeSecretEnv(base, overrides []toolv1alpha1.SecretEnvVar) []toolv1alpha1.SecretEnvVar {
+func mergeSecretEnv(base, overrides []aktisv1alpha2.SecretEnvVar) []aktisv1alpha2.SecretEnvVar {
 	if len(overrides) == 0 {
 		return base
 	}
 
-	overrideByName := make(map[string]toolv1alpha1.SecretEnvVar, len(overrides))
+	overrideByName := make(map[string]aktisv1alpha2.SecretEnvVar, len(overrides))
 	for _, o := range overrides {
 		overrideByName[o.Name] = o
 	}
 
-	merged := make([]toolv1alpha1.SecretEnvVar, 0, len(base)+len(overrides))
+	merged := make([]aktisv1alpha2.SecretEnvVar, 0, len(base)+len(overrides))
 	seen := make(map[string]bool, len(overrides))
 	for _, b := range base {
 		if o, ok := overrideByName[b.Name]; ok {
@@ -445,18 +421,18 @@ func mergeSecretEnv(base, overrides []toolv1alpha1.SecretEnvVar) []toolv1alpha1.
 	return merged
 }
 
-// jobPhase maps an observed Job's status to the shared run-phase enum, plus
-// a human-readable message. Used by both ToolRun and AgentRun status sync.
-func jobPhase(job *batchv1.Job, currentMessage string) (toolv1alpha1.ToolRunPhase, string) {
+// jobPhase maps an observed Job's status to the ToolRun phase enum, plus a
+// human-readable message. AgentRun converts it to its own phase type.
+func jobPhase(job *batchv1.Job, currentMessage string) (aktisv1alpha2.ToolRunPhase, string) {
 	switch {
 	case job.Status.Succeeded > 0:
-		return toolv1alpha1.ToolRunPhaseSucceeded, "Job completed successfully"
+		return aktisv1alpha2.ToolRunPhaseSucceeded, "Job completed successfully"
 	case job.Status.Failed > 0:
-		return toolv1alpha1.ToolRunPhaseFailed, genericJobFailedMessage
+		return aktisv1alpha2.ToolRunPhaseFailed, genericJobFailedMessage
 	case job.Status.Active == 0 && job.Status.StartTime == nil:
-		return toolv1alpha1.ToolRunPhasePending, currentMessage
+		return aktisv1alpha2.ToolRunPhasePending, currentMessage
 	default:
-		return toolv1alpha1.ToolRunPhaseRunning, currentMessage
+		return aktisv1alpha2.ToolRunPhaseRunning, currentMessage
 	}
 }
 
@@ -470,7 +446,7 @@ const podListRetryWindow = time.Minute
 // concrete cause when describeJobFailure can find one, else the generic
 // message. It is derived once, on the transition to Failed: both run
 // reconcilers return early for a terminal run, so whatever is recorded then is
-// final. (The previousPhase guard is a backstop for that, not the mechanism.)
+// final. (The previouslyFailed guard is a backstop for that, not the mechanism.)
 //
 // Because there is only that one chance, a pod List error returns an error --
 // requeueing the reconcile with backoff instead of recording Failed -- rather
@@ -483,8 +459,8 @@ const podListRetryWindow = time.Minute
 // podReader should be uncached (mgr.GetAPIReader()): listing pods through the
 // manager's cached client would start a cluster-wide pod informer just to read
 // one pod on the rare failure path. Nil skips the pod lookup.
-func failedRunMessage(ctx context.Context, podReader client.Reader, job *batchv1.Job, previousPhase toolv1alpha1.ToolRunPhase, previousMessage string) (string, error) {
-	if previousPhase == toolv1alpha1.ToolRunPhaseFailed {
+func failedRunMessage(ctx context.Context, podReader client.Reader, job *batchv1.Job, previouslyFailed bool, previousMessage string) (string, error) {
+	if previouslyFailed {
 		return previousMessage, nil
 	}
 	var pods []corev1.Pod
@@ -592,7 +568,7 @@ func describeJobFailure(job *batchv1.Job, pods []corev1.Pod) string {
 	return strings.Join(parts, "; ")
 }
 
-func toCoreResourceRequirements(spec toolv1alpha1.ResourceRequirements) (corev1.ResourceRequirements, error) {
+func toCoreResourceRequirements(spec aktisv1alpha2.ResourceRequirements) (corev1.ResourceRequirements, error) {
 	requests, err := parseResourceList(spec.Requests)
 	if err != nil {
 		return corev1.ResourceRequirements{}, err
@@ -627,22 +603,22 @@ func parseResourceList(m map[string]string) (corev1.ResourceList, error) {
 // The resource attributes name the run and the launching turn's trace, so a
 // CLI that ignores TRACEPARENT (opencode) still exports spans that can be
 // joined to the turn: its trace is separate, but carries aktis.trace_id.
-func agentTelemetryEnv(runName string, spec toolv1alpha1.AgentRunSpec) []toolv1alpha1.EnvVar {
+func agentTelemetryEnv(runName string, spec aktisv1alpha2.AgentRunSpec) []aktisv1alpha2.EnvVar {
 	if spec.Telemetry == nil || spec.Telemetry.OTLPEndpoint == "" {
 		return nil
 	}
-	attrs := "aktis.agent=" + spec.AgentRef + ",aktis.agent_run=" + runName
+	attrs := "aktis.agent=" + spec.AgentRef + ",aktis.agent_run=" + runName + ",aktis.revision=" + spec.RevisionRef
 	if spec.Launch != nil && spec.Launch.TraceID != "" {
 		attrs += ",aktis.trace_id=" + spec.Launch.TraceID
 	}
-	env := []toolv1alpha1.EnvVar{
+	env := []aktisv1alpha2.EnvVar{
 		{Name: "OTEL_EXPORTER_OTLP_ENDPOINT", Value: spec.Telemetry.OTLPEndpoint},
 		{Name: "OTEL_EXPORTER_OTLP_PROTOCOL", Value: "http/protobuf"},
 		{Name: "OTEL_SERVICE_NAME", Value: spec.AgentRef},
 		{Name: "OTEL_RESOURCE_ATTRIBUTES", Value: attrs},
 	}
 	if spec.Launch != nil && spec.Launch.Traceparent != "" {
-		env = append(env, toolv1alpha1.EnvVar{Name: "TRACEPARENT", Value: spec.Launch.Traceparent})
+		env = append(env, aktisv1alpha2.EnvVar{Name: "TRACEPARENT", Value: spec.Launch.Traceparent})
 	}
 	return env
 }

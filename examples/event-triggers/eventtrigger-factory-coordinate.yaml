@@ -28,7 +28,7 @@
 #
 # addLabels ai-triage re-marks an issue coming back from a wait as in flight;
 # removeLabel ai-waiting clears the parked marker when it ends.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata:
   name: factory-coordinate

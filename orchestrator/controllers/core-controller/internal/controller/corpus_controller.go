@@ -35,7 +35,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	corev1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 const corpusConditionReady = "Ready"
@@ -98,7 +98,7 @@ type CorpusReconciler struct {
 func (r *CorpusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	var corpus corev1alpha1.Corpus
+	var corpus aktisv1alpha2.Corpus
 	if err := r.Get(ctx, req.NamespacedName, &corpus); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
@@ -114,7 +114,7 @@ func (r *CorpusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	corpus.Status.Collection = collection
 	corpus.Status.ObservedGeneration = corpus.Generation
 
-	var connection corev1alpha1.Connection
+	var connection aktisv1alpha2.Connection
 	err := r.Get(ctx, types.NamespacedName{Namespace: corpus.Namespace, Name: corpus.Spec.ConnectionRef}, &connection)
 	if apierrors.IsNotFound(err) {
 		// Not an error to retry into: the Connection may simply not exist yet,
@@ -163,7 +163,7 @@ func (r *CorpusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 // no longer validly references.
 func (r *CorpusReconciler) degrade(
 	ctx context.Context,
-	corpus *corev1alpha1.Corpus,
+	corpus *aktisv1alpha2.Corpus,
 	reason, message string,
 ) (ctrl.Result, error) {
 	corpus.Status.Provider = ""
@@ -180,7 +180,7 @@ func (r *CorpusReconciler) degrade(
 
 // checkScope enforces what CEL no longer can: that the scope matches the
 // provider, and that it is inside whatever the Connection permits.
-func checkScope(corpus *corev1alpha1.Corpus, connection *corev1alpha1.Connection) (reason, message string) {
+func checkScope(corpus *aktisv1alpha2.Corpus, connection *aktisv1alpha2.Connection) (reason, message string) {
 	scope := corpus.Spec.Scope
 
 	// A wildcard Corpus reaches every unit the Connection permits, so there is no
@@ -271,7 +271,7 @@ func LegacySyncCronJobName(corpus string) string { return "corpus-sync-" + corpu
 //
 // Only a CronJob a Corpus of this name controls is deleted: the name alone
 // could be anyone's.
-func (r *CorpusReconciler) removeLegacySyncCronJob(ctx context.Context, corpus *corev1alpha1.Corpus) error {
+func (r *CorpusReconciler) removeLegacySyncCronJob(ctx context.Context, corpus *aktisv1alpha2.Corpus) error {
 	var existing batchv1.CronJob
 	err := r.Get(ctx, types.NamespacedName{Namespace: corpus.Namespace, Name: LegacySyncCronJobName(corpus.Name)}, &existing)
 	if apierrors.IsNotFound(err) {
@@ -291,7 +291,7 @@ func (r *CorpusReconciler) removeLegacySyncCronJob(ctx context.Context, corpus *
 // controlledByCorpus is whether a Corpus of this name controls the object. By
 // name, not UID: the CronJob may still name an old-group Corpus from the aktis
 // API-group move (ADR 0047), which recreated every Corpus.
-func controlledByCorpus(obj metav1.Object, corpus *corev1alpha1.Corpus) bool {
+func controlledByCorpus(obj metav1.Object, corpus *aktisv1alpha2.Corpus) bool {
 	for _, ref := range obj.GetOwnerReferences() {
 		if ref.Kind == "Corpus" && ref.Name == corpus.Name && ref.Controller != nil && *ref.Controller {
 			return true
@@ -303,13 +303,13 @@ func controlledByCorpus(obj metav1.Object, corpus *corev1alpha1.Corpus) bool {
 // SetupWithManager sets up the controller with the Manager.
 func (r *CorpusReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&corev1alpha1.Corpus{}).
+		For(&aktisv1alpha2.Corpus{}).
 		// A Corpus inherits from its Connection, so a Connection edit — a
 		// provider change, a tightened allowlist — has to re-resolve every
 		// Corpus over it. Without this they would keep publishing what the
 		// Connection used to say.
 		Watches(
-			&corev1alpha1.Connection{},
+			&aktisv1alpha2.Connection{},
 			handler.EnqueueRequestsFromMapFunc(r.corporaForConnection),
 			builder.WithPredicates(),
 		).
@@ -318,7 +318,7 @@ func (r *CorpusReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func (r *CorpusReconciler) corporaForConnection(ctx context.Context, obj client.Object) []reconcile.Request {
-	var corpora corev1alpha1.CorpusList
+	var corpora aktisv1alpha2.CorpusList
 	if err := r.List(ctx, &corpora, client.InNamespace(obj.GetNamespace())); err != nil {
 		return nil
 	}

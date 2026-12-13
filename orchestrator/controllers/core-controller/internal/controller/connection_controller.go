@@ -33,7 +33,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	corev1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 const connectionConditionReady = "Ready"
@@ -68,7 +68,7 @@ type ConnectionReconciler struct {
 func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	var connection corev1alpha1.Connection
+	var connection aktisv1alpha2.Connection
 	if err := r.Get(ctx, req.NamespacedName, &connection); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
@@ -128,9 +128,9 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 // status message does not churn between reconciles.
 func (r *ConnectionReconciler) dependentCorpora(
 	ctx context.Context,
-	connection *corev1alpha1.Connection,
+	connection *aktisv1alpha2.Connection,
 ) ([]string, error) {
-	var corpora corev1alpha1.CorpusList
+	var corpora aktisv1alpha2.CorpusList
 	if err := r.List(ctx, &corpora, client.InNamespace(connection.Namespace)); err != nil {
 		return nil, err
 	}
@@ -148,19 +148,19 @@ func (r *ConnectionReconciler) dependentCorpora(
 // SetupWithManager sets up the controller with the Manager.
 func (r *ConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&corev1alpha1.Connection{}).
+		For(&aktisv1alpha2.Connection{}).
 		// Owns() is wrong here: a Corpus is not owned by its Connection (it
 		// outlives one being replaced, and deleting the Connection must not
 		// garbage-collect it). The count and the deletion block both change
 		// when a Corpus appears or goes, so watch them plainly.
-		Watches(&corev1alpha1.Corpus{}, handler.EnqueueRequestsFromMapFunc(connectionForCorpus)).
+		Watches(&aktisv1alpha2.Corpus{}, handler.EnqueueRequestsFromMapFunc(connectionForCorpus)).
 		Named("connection").
 		Complete(r)
 }
 
 // connectionForCorpus maps a Corpus back to the Connection it draws from.
 func connectionForCorpus(_ context.Context, obj client.Object) []reconcile.Request {
-	corpus, ok := obj.(*corev1alpha1.Corpus)
+	corpus, ok := obj.(*aktisv1alpha2.Corpus)
 	if !ok || corpus.Spec.ConnectionRef == "" {
 		return nil
 	}

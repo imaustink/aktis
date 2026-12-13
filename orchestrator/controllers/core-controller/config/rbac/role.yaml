@@ -7,6 +7,15 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - configmaps
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - pods
   verbs:
   - list
@@ -50,18 +59,15 @@ rules:
 - apiGroups:
   - core.aktis.ai
   resources:
+  - agentrevisions
   - agentruns
-  - agents
   - connections
   - corpora
   - eventsources
   - eventtriggers
   - identityproviders
   - knowledgebases
-  - localtools
-  - skills
   - toolruns
-  - tools
   verbs:
   - create
   - delete
@@ -73,7 +79,9 @@ rules:
 - apiGroups:
   - core.aktis.ai
   resources:
+  - agentrevisions/finalizers
   - agentruns/finalizers
+  - agentruntimes/finalizers
   - agents/finalizers
   - connections/finalizers
   - corpora/finalizers
@@ -81,7 +89,8 @@ rules:
   - eventtriggers/finalizers
   - identityproviders/finalizers
   - knowledgebases/finalizers
-  - localtools/finalizers
+  - mcpservers/finalizers
+  - modelconfigs/finalizers
   - skills/finalizers
   - toolruns/finalizers
   - tools/finalizers
@@ -90,7 +99,9 @@ rules:
 - apiGroups:
   - core.aktis.ai
   resources:
+  - agentrevisions/status
   - agentruns/status
+  - agentruntimes/status
   - agents/status
   - connections/status
   - corpora/status
@@ -98,7 +109,8 @@ rules:
   - eventtriggers/status
   - identityproviders/status
   - knowledgebases/status
-  - localtools/status
+  - mcpservers/status
+  - modelconfigs/status
   - skills/status
   - toolruns/status
   - tools/status
@@ -106,3 +118,27 @@ rules:
   - get
   - patch
   - update
+- apiGroups:
+  - core.aktis.ai
+  resources:
+  - agentruntimes
+  - agents
+  - mcpservers
+  - modelconfigs
+  - skills
+  - tools
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - core.aktis.ai
+  resources:
+  - agenttemplates
+  - egresspolicies
+  verbs:
+  - get
+  - list
+  - watch

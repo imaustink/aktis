@@ -1,0 +1,21 @@
+# A Tool runs as a Job (kind job) or as packaged code in an executor sidecar
+# (kind local).
+apiVersion: core.aktis.ai/v1alpha2
+kind: Tool
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: web-fetch
+spec:
+  kind: job
+  description: Fetches a URL and returns its text.
+  input: A URL.
+  output: The page text.
+  access:
+    allowedRoles: [engineering, support]
+  approval: never
+  timeoutSeconds: 120
+  job:
+    image: ghcr.io/aktisai/web-fetch@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    serviceAccountName: web-fetch

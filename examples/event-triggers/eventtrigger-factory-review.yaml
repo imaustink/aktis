@@ -21,7 +21,7 @@
 # on the PR (github-pr-triage, factory-fix) falls back to its own number; issue
 # triage never does -- match.cel requires its outcome PR, since its own number
 # is the issue.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata:
   name: factory-review

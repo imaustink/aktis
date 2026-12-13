@@ -1,0 +1,117 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: egresspolicies.core.aktis.ai
+spec:
+  group: core.aktis.ai
+  names:
+    kind: EgressPolicy
+    listKind: EgressPolicyList
+    plural: egresspolicies
+    singular: egresspolicy
+  scope: Namespaced
+  versions:
+  - name: v1alpha2
+    schema:
+      openAPIV3Schema:
+        description: EgressPolicy is a set of origins agent pods may reach (ADR 0065
+          §5).
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              EgressPolicySpec lists origins agent pods may reach beyond those their
+              revision implies (model endpoint, MCP servers, skill sources). Referenced
+              by Agents and AgentRuntimes. Enforcement (the egress proxy and per-run
+              NetworkPolicy) is phase 4 of ADR 0065; until then this is declarative.
+            properties:
+              destinations:
+                items:
+                  description: EgressDestination is one origin agent pods may reach.
+                  properties:
+                    auth:
+                      description: auth makes the proxy terminate TLS for this origin
+                        and set a header.
+                      properties:
+                        header:
+                          description: header to set, e.g. "Authorization".
+                          pattern: ^[A-Za-z0-9-]+$
+                          type: string
+                        identityProvider:
+                          description: |-
+                            identityProvider names an IdentityProvider whose credential for the
+                            run's actor is used (ADR 0022, 0030).
+                          minLength: 1
+                          type: string
+                        prefix:
+                          description: prefix goes before the credential, e.g. "Bearer
+                            ".
+                          type: string
+                        secretKeyRef:
+                          description: secretKeyRef is a Secret key in the policy's
+                            namespace.
+                          properties:
+                            key:
+                              description: key within the Secret's data.
+                              minLength: 1
+                              type: string
+                            name:
+                              description: name of the Secret.
+                              minLength: 1
+                              type: string
+                          required:
+                          - key
+                          - name
+                          type: object
+                      required:
+                      - header
+                      type: object
+                      x-kubernetes-validations:
+                      - message: exactly one of secretKeyRef or identityProvider must
+                          be set
+                        rule: has(self.secretKeyRef) != has(self.identityProvider)
+                    origin:
+                      description: |-
+                        origin is `scheme://host[:port]`, scheme http or https, lowercase. The
+                        host may start with one `*.` wildcard label (any one or more labels).
+                        No path.
+                      maxLength: 270
+                      pattern: ^https?://(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*(:[0-9]{1,5})?$
+                      type: string
+                  required:
+                  - origin
+                  type: object
+                maxItems: 256
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - origin
+                x-kubernetes-list-type: map
+            required:
+            - destinations
+            type: object
+        required:
+        - metadata
+        - spec
+        type: object
+    served: true
+    storage: true

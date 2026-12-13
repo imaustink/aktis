@@ -33,7 +33,7 @@
 # The session key includes stackOn, so re-labelling the issue (a new plan and
 # a new phase-1 PR) starts each phase fresh instead of resuming the previous
 # stack's session.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata:
   name: factory-phase

@@ -1,11 +1,12 @@
 {{- if .Values.recipeScraper.enabled }}
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: Tool
 metadata:
   name: recipe-scraper
   labels:
     {{- include "tools.labels" . | nindent 4 }}
 spec:
+  kind: job
   description: >-
     Scrapes and normalizes a recipe from a URL. Supports web pages,
     YouTube/video URLs (via transcription), and image URLs (via OCR).
@@ -21,15 +22,17 @@ spec:
   # Read-only extraction -- safe for both roles. Keeping writer here also keeps
   # the recipe-refining-skill's derived audience (scraper ∩ publisher, ADR 0011)
   # non-empty now that recipe-publisher is writer-only.
-  allowedRoles:
-    - reader
-    - writer
-  tier: standard
-  image: {{ .Values.recipeScraper.image | quote }}
-  serviceAccountName: {{ .Values.recipeScraper.serviceAccountName | quote }}
-  secretEnv:
-    - name: OPENAI_API_KEY
-      secretRef:
-        name: {{ .Values.recipeScraper.openai.secretName | quote }}
-        key: {{ .Values.recipeScraper.openai.secretKey | quote }}
+  access:
+    allowedRoles:
+      - reader
+      - writer
+    tier: standard
+  job:
+    image: {{ .Values.recipeScraper.image | quote }}
+    serviceAccountName: {{ .Values.recipeScraper.serviceAccountName | quote }}
+    secretEnv:
+      - name: OPENAI_API_KEY
+        secretRef:
+          name: {{ .Values.recipeScraper.openai.secretName | quote }}
+          key: {{ .Values.recipeScraper.openai.secretKey | quote }}
 {{- end }}

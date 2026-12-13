@@ -1,0 +1,14 @@
+# Normally created by the engine. Only kind job Tools have ToolRuns.
+apiVersion: core.aktis.ai/v1alpha2
+kind: ToolRun
+metadata:
+  labels:
+    app.kubernetes.io/name: core-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: web-fetch-run
+spec:
+  toolRef: web-fetch
+  args: ["https://example.com"]
+  callback:
+    url: http://agent-orchestrator-callback.aktis.svc:8080/callback/wf/run
+    secretRef: { name: agent-orchestrator-secrets, key: AGENT_CALLBACK_SECRET }

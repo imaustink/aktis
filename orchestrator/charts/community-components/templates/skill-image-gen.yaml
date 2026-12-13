@@ -1,5 +1,5 @@
 {{- if .Values.skills.imageGen.enabled }}
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: Skill
 metadata:
   name: image-gen-skill
@@ -20,10 +20,10 @@ spec:
     Markdown embedding the generated or edited image's URL, ready to be refined
     further next turn.
   # No allowedRoles here (ADR 0011): a Skill carries no RBAC of its own. Who can
-  # retrieve this skill is derived from its toolRefs' Tool.spec.allowedRoles
+  # retrieve this skill is derived from its tools' Tool.spec.access.allowedRoles
   # (here: image-gen alone).
-  toolRefs:
-    - image-gen
+  tools:
+    - toolRef: { kind: Tool, name: image-gen }
   markdown: |
     # Image Generation & Refinement
 

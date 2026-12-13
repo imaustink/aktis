@@ -1,6 +1,6 @@
 {{- if .Values.skills.selfImprovement.enabled }}
 {{- $sweAgent := .Values.skills.selfImprovement.agentRef | default "opencode-swe-agent" }}
-apiVersion: {{ .Values.crdApiVersion }}
+apiVersion: {{ include "communityComponents.apiVersion" . }}
 kind: Skill
 metadata:
   name: self-improvement-skill
@@ -20,13 +20,13 @@ spec:
     A summary of the drafted Skill/Tool CR plus a link to the opened pull
     request.
   # No allowedRoles here (ADR 0011, extended to agents by ADR 0021): derived
-  # from agentRefs' Agent.spec.allowedRoles (the SWE agent's [writer], since
+  # from subAgents' Agent.spec.access.allowedRoles (the SWE agent's [writer], since
   # this always ends in a PR against a real repository). Which SWE Agent CR
   # backs this skill is value-driven (default opencode-swe-agent); it must
   # have enabled=true in the same values file. Delegates straight to the Agent
   # CR (ADR 0021) -- no Tool wrapper needed.
-  agentRefs:
-    - {{ $sweAgent }}
+  subAgents:
+    - agentRef: { name: {{ $sweAgent }} }
   markdown: |
     # Self Improvement
 
@@ -58,25 +58,25 @@ spec:
        syrup" demonstrates "create a recipe for any dish or drink from a
        plain-text description", not "create peach cocktail syrup"). Actually
        open and read the `spec.description`/`spec.input`/`spec.output` AND
-       `spec.toolRefs`/`spec.agentRefs` of every existing Skill file under
+       `spec.tools`/`spec.subAgents` of every existing Skill file under
        `orchestrator/apps/agent-orchestrator/config/samples/` — do not judge by filename
        alone, and do not skip this step. A Skill whose name sounds narrower
        than the ad-hoc request (e.g. named after only one entry point) may
        already cover the general class through a broader workflow described
        in its markdown; a Skill already covers the ad-hoc request's class if
        the SAME tool/agent the ad-hoc task used already appears in that
-       Skill's `toolRefs`/`agentRefs`, even under a different step of its
+       Skill's `tools`/`subAgents`, even under a different step of its
        workflow. If such a
        Skill exists, widen ITS markdown/description/input/output to also
        accept the ad-hoc request's phrasing/entry point instead of drafting a
        new, narrower Skill — this is the common case; only draft a new Skill
-       when no existing one's toolRefs come close. When you do draft a new
+       when no existing one's tools come close. When you do draft a new
        one, pick a short, kebab-case name for the GENERAL capability (e.g.
        `recipe-creation-skill`, not `peach-cocktail-syrup-skill`) — a name and
        scope tied to the literal ad-hoc request will never match the next,
        differently-worded request.
     2. The full YAML for a new `Skill` custom resource, `apiVersion:
-       core.aktis.ai/v1alpha1`, `kind: Skill`, to be created at
+       core.aktis.ai/v1alpha2`, `kind: Skill`, to be created at
        `orchestrator/apps/agent-orchestrator/config/samples/<name>.yaml`:
        - `spec.description` / `spec.input` / `spec.output`: written for the
          GENERAL capability identified in step 1 (not restated in terms of
@@ -84,16 +84,17 @@ spec:
          samples in that directory (read a couple of them for the house
          style — plain, RAG-retrieval-oriented description; input/output
          describe the contract, not an example).
-       - `spec.toolRefs` / `spec.agentRefs`: both plain YAML lists of strings
-         (`SkillSpec.ToolRefs`/`SkillSpec.AgentRefs` are `[]string` — NOT
-         lists of objects, so entries are `- some-name`, never
-         `- name: some-name`). If the ad-hoc task called a `Tool` CR, name it
-         under `toolRefs`; if it called an `Agent` CR directly (e.g.
-         `opencode-swe-agent`), name it under `agentRefs` instead (ADR 0021 —
-         a Skill can delegate straight to an Agent, no wrapper Tool needed).
-         Each string must exactly match the `metadata.name` of an existing
-         `Tool`/`LocalTool`/`Agent` CR — grep for `kind: Tool` / `kind:
-         LocalTool` / `kind: Agent` across `orchestrator/apps/agent-orchestrator/config/samples/`
+       - `spec.tools` / `spec.subAgents`: typed references, never bare
+         strings. A `Tool` CR goes under `tools` as
+         `- toolRef: { kind: Tool, name: some-tool }` (an MCP server's tools
+         as `- toolRef: { kind: MCPServer, name: some-server }` with an
+         optional `tools: [remote_name]` subset); an `Agent` CR the ad-hoc
+         task called directly (e.g. `opencode-swe-agent`) goes under
+         `subAgents` as `- agentRef: { name: opencode-swe-agent }` instead
+         (ADR 0021 — a Skill can delegate straight to an Agent, no wrapper
+         Tool needed). Each name must exactly match the `metadata.name` of
+         an existing `Tool`/`MCPServer`/`Agent` CR — grep for `kind: Tool` /
+         `kind: MCPServer` / `kind: Agent` across `orchestrator/apps/agent-orchestrator/config/samples/`
          and `orchestrator/controllers/core-controller/config/samples/` and copy the name
          from that CR's own `metadata.name` field verbatim; never guess or
          invent a name (e.g. by appending `-tool` to the capability name) —

@@ -17,13 +17,13 @@ limitations under the License.
 package controller
 
 import (
-	"errors"
+	"strings"
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 
-	toolv1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 // TestSessionIDAnnotations is a plain (non-envtest) unit test of the helper
@@ -59,7 +59,7 @@ func TestBuildRunJobAnnotations(t *testing.T) {
 		namespace:   "default",
 		annotations: map[string]string{SessionIDAnnotation: "chat-42"},
 		image:       "example/tool:latest",
-		callback:    testHTTPCallback,
+		callbackURL: testCallbackURL, callbackSecret: testCallbackSecret,
 	})
 	if err != nil {
 		t.Fatalf("buildRunJob: %v", err)
@@ -72,17 +72,19 @@ func TestBuildRunJobAnnotations(t *testing.T) {
 	}
 }
 
-// TestBuildRunJobSkills covers AgentSpec.Skills (docs/adr/0051): one
-// read-only ConfigMap volume per skill, mounted into the run container only,
-// and none of it when no skills are configured. No AKTIS_SKILLS_DIR: the
-// agent learns the paths from its `config` (docs/adr/0065 §3).
+// TestBuildRunJobSkills covers skill mounts (docs/adr/0065 §3.5): one
+// read-only volume per skill (a subset of the revision's skills ConfigMap,
+// or an OCI image volume), mounted into the run container only, and none of
+// it when no skills are configured. No AKTIS_SKILLS_DIR: the agent learns
+// the paths from its `config`.
 func TestBuildRunJobSkills(t *testing.T) {
 	base := runJobParams{
-		jobName:   "agentrun-abc",
-		namespace: "default",
-		image:     "example/agent:latest",
-		callback:  testHTTPCallback,
-		initContainers: []toolv1alpha1.InitContainer{
+		jobName:        "agentrun-abc",
+		namespace:      "default",
+		image:          "example/agent:latest",
+		callbackURL:    testCallbackURL,
+		callbackSecret: testCallbackSecret,
+		initContainers: []aktisv1alpha2.InitContainer{
 			{Name: "seed", Image: "example/agent:latest"},
 		},
 	}
@@ -109,14 +111,14 @@ func TestBuildRunJobSkills(t *testing.T) {
 		}
 	})
 
-	t.Run("mounts each skill read-only with its file mappings", func(t *testing.T) {
+	t.Run("mounts each skill read-only", func(t *testing.T) {
 		p := base
-		p.skills = []toolv1alpha1.AgentSkill{
-			{Name: "tdd", ConfigMapName: "skill-tdd", Files: []toolv1alpha1.SkillFile{
-				{Key: "SKILL.md", Path: "SKILL.md"},
-				{Key: "agents__openai.yaml", Path: "agents/openai.yaml"},
+		p.skills = []skillMount{
+			{name: "tdd", configMap: "rev-skills", items: []corev1.KeyToPath{
+				{Key: "s0-f0", Path: "SKILL.md"},
+				{Key: "s0-f1", Path: "agents/openai.yaml"},
 			}},
-			{Name: "implement", ConfigMapName: "skill-implement"},
+			{name: "implement", ociRef: "ghcr.io/x/implement@sha256:" + strings.Repeat("a", 64)},
 		}
 		job, err := buildRunJob(p)
 		if err != nil {
@@ -127,10 +129,10 @@ func TestBuildRunJobSkills(t *testing.T) {
 			t.Fatalf("got %d volumes, want tmp + 2 skills", len(pod.Volumes))
 		}
 		tdd := pod.Volumes[1].ConfigMap
-		if tdd == nil || tdd.Name != "skill-tdd" || len(tdd.Items) != 2 || tdd.Items[1].Path != "agents/openai.yaml" {
+		if tdd == nil || tdd.Name != "rev-skills" || len(tdd.Items) != 2 || tdd.Items[1].Path != "agents/openai.yaml" {
 			t.Errorf("tdd volume = %+v", pod.Volumes[1])
 		}
-		if impl := pod.Volumes[2].ConfigMap; impl == nil || impl.Name != "skill-implement" || impl.Items != nil {
+		if img := pod.Volumes[2].Image; img == nil || img.Reference != p.skills[1].ociRef {
 			t.Errorf("implement volume = %+v", pod.Volumes[2])
 		}
 		mounts := pod.Containers[0].VolumeMounts
@@ -151,14 +153,14 @@ func TestBuildRunJobSkills(t *testing.T) {
 		}
 	})
 
-	for name, skills := range map[string][]toolv1alpha1.AgentSkill{
-		"duplicate name":     {{Name: "tdd", ConfigMapName: "a"}, {Name: "tdd", ConfigMapName: "b"}},
-		"path-like name":     {{Name: "../x", ConfigMapName: "a"}},
-		"missing configmap":  {{Name: "tdd"}},
-		"absolute file path": {{Name: "tdd", ConfigMapName: "a", Files: []toolv1alpha1.SkillFile{{Key: "k", Path: "/etc/passwd"}}}},
-		"parent dir segment": {{Name: "tdd", ConfigMapName: "a", Files: []toolv1alpha1.SkillFile{{Key: "k", Path: "refs/../../x"}}}},
-		"empty path segment": {{Name: "tdd", ConfigMapName: "a", Files: []toolv1alpha1.SkillFile{{Key: "k", Path: "refs//x"}}}},
-		"empty file key":     {{Name: "tdd", ConfigMapName: "a", Files: []toolv1alpha1.SkillFile{{Path: "x"}}}},
+	for name, skills := range map[string][]skillMount{
+		"duplicate name":     {{name: "tdd", configMap: "a"}, {name: "tdd", configMap: "b"}},
+		"path-like name":     {{name: "../x", configMap: "a"}},
+		"nothing to mount":   {{name: "tdd"}},
+		"absolute file path": {{name: "tdd", configMap: "a", items: []corev1.KeyToPath{{Key: "k", Path: "/etc/passwd"}}}},
+		"parent dir segment": {{name: "tdd", configMap: "a", items: []corev1.KeyToPath{{Key: "k", Path: "refs/../../x"}}}},
+		"empty path segment": {{name: "tdd", configMap: "a", items: []corev1.KeyToPath{{Key: "k", Path: "refs//x"}}}},
+		"empty file key":     {{name: "tdd", configMap: "a", items: []corev1.KeyToPath{{Path: "x"}}}},
 	} {
 		t.Run("rejects "+name, func(t *testing.T) {
 			p := base
@@ -173,12 +175,12 @@ func TestBuildRunJobSkills(t *testing.T) {
 // TestMergeSecretEnv is a plain (non-envtest) unit test of the pure
 // AgentRun-over-Agent secretEnv merge helper — no cluster needed.
 func TestMergeSecretEnv(t *testing.T) {
-	secretRef := func(name, key string) toolv1alpha1.SecretKeySelector {
-		return toolv1alpha1.SecretKeySelector{Name: name, Key: key}
+	secretRef := func(name, key string) aktisv1alpha2.SecretKeySelector {
+		return aktisv1alpha2.SecretKeySelector{Name: name, Key: key}
 	}
 
 	t.Run("only agent-level secretEnv passes through unchanged", func(t *testing.T) {
-		base := []toolv1alpha1.SecretEnvVar{
+		base := []aktisv1alpha2.SecretEnvVar{
 			{Name: "OPENAI_API_KEY", SecretRef: secretRef("agent-secrets", "openai")},
 			{Name: "GITHUB_TOKEN", SecretRef: secretRef("agent-secrets", "github")},
 		}
@@ -196,10 +198,10 @@ func TestMergeSecretEnv(t *testing.T) {
 	})
 
 	t.Run("agentrun-level entry with matching name wins", func(t *testing.T) {
-		base := []toolv1alpha1.SecretEnvVar{
+		base := []aktisv1alpha2.SecretEnvVar{
 			{Name: "GITHUB_TOKEN", SecretRef: secretRef("agent-secrets", "github")},
 		}
-		overrides := []toolv1alpha1.SecretEnvVar{
+		overrides := []aktisv1alpha2.SecretEnvVar{
 			{Name: "GITHUB_TOKEN", SecretRef: secretRef("user-tokens", "alice-github")},
 		}
 
@@ -214,18 +216,18 @@ func TestMergeSecretEnv(t *testing.T) {
 	})
 
 	t.Run("entries unique to each side are both present", func(t *testing.T) {
-		base := []toolv1alpha1.SecretEnvVar{
+		base := []aktisv1alpha2.SecretEnvVar{
 			{Name: "OPENAI_API_KEY", SecretRef: secretRef("agent-secrets", "openai")},
 			{Name: "GITHUB_TOKEN", SecretRef: secretRef("agent-secrets", "github")},
 		}
-		overrides := []toolv1alpha1.SecretEnvVar{
+		overrides := []aktisv1alpha2.SecretEnvVar{
 			{Name: "GITHUB_TOKEN", SecretRef: secretRef("user-tokens", "alice-github")},
 			{Name: "NPM_TOKEN", SecretRef: secretRef("user-tokens", "alice-npm")},
 		}
 
 		got := mergeSecretEnv(base, overrides)
 
-		byName := make(map[string]toolv1alpha1.SecretEnvVar, len(got))
+		byName := make(map[string]aktisv1alpha2.SecretEnvVar, len(got))
 		for _, e := range got {
 			byName[e.Name] = e
 		}
@@ -245,11 +247,10 @@ func TestMergeSecretEnv(t *testing.T) {
 	})
 }
 
-// testHTTPCallback is a valid HTTP callback for buildRunJob unit tests.
-var testHTTPCallback = toolv1alpha1.ToolRunCallback{
-	URL:       "http://callback.test:8080/callback/wf/run",
-	SecretRef: toolv1alpha1.SecretKeySelector{Name: "callback-secret", Key: "secret"},
-}
+// A valid HTTP callback for buildRunJob unit tests.
+const testCallbackURL = "http://callback.test:8080/callback/wf/run"
+
+var testCallbackSecret = aktisv1alpha2.SecretKeySelector{Name: "callback-secret", Key: "secret"}
 
 // TestBuildRunJobCallbackEnv: the HTTP callback reaches a tool's container as
 // RECIPE_TRANSPORT, RECIPE_CALLBACK_URL and a secretKeyRef
@@ -274,17 +275,17 @@ func TestBuildRunJobCallbackEnv(t *testing.T) {
 	}
 
 	t.Run("tool", func(t *testing.T) {
-		env := envOf(runJobParams{jobName: "toolrun-abc", namespace: "default", image: "example/tool:latest", callback: testHTTPCallback})
+		env := envOf(runJobParams{jobName: "toolrun-abc", namespace: "default", image: "example/tool:latest", callbackURL: testCallbackURL, callbackSecret: testCallbackSecret})
 		if got := env["RECIPE_TRANSPORT"].Value; got != "callback" {
 			t.Errorf("RECIPE_TRANSPORT = %q, want callback", got)
 		}
-		if got := env["RECIPE_CALLBACK_URL"].Value; got != testHTTPCallback.URL {
-			t.Errorf("RECIPE_CALLBACK_URL = %q, want %q", got, testHTTPCallback.URL)
+		if got := env["RECIPE_CALLBACK_URL"].Value; got != testCallbackURL {
+			t.Errorf("RECIPE_CALLBACK_URL = %q, want %q", got, testCallbackURL)
 		}
 		if !secretOK(env["RECIPE_CALLBACK_SECRET"]) {
 			t.Errorf("RECIPE_CALLBACK_SECRET = %+v, want secretKeyRef callback-secret/secret", env["RECIPE_CALLBACK_SECRET"])
 		}
-		for _, name := range []string{"AKTIS_CALLBACK_URL", "AKTIS_CALLBACK_SECRET", "AKTIS_RUN_ID"} {
+		for _, name := range []string{"AKTIS_CALLBACK_URL", "AKTIS_CALLBACK_SECRET", "AKTIS_RUN_ID", "AKTIS_REVISION"} {
 			if _, ok := env[name]; ok {
 				t.Errorf("%s set on a tool", name)
 			}
@@ -293,15 +294,18 @@ func TestBuildRunJobCallbackEnv(t *testing.T) {
 
 	t.Run("agent", func(t *testing.T) {
 		env := envOf(runJobParams{jobName: "agentrun-abc", namespace: "default", image: "example/agent:latest",
-			callback: testHTTPCallback, agentRunID: "agentrun-abc"})
-		if got := env["AKTIS_CALLBACK_URL"].Value; got != testHTTPCallback.URL {
-			t.Errorf("AKTIS_CALLBACK_URL = %q, want %q", got, testHTTPCallback.URL)
+			callbackURL: testCallbackURL, callbackSecret: testCallbackSecret, agentRunID: "agentrun-abc", revision: "agent-0123456789"})
+		if got := env["AKTIS_CALLBACK_URL"].Value; got != testCallbackURL {
+			t.Errorf("AKTIS_CALLBACK_URL = %q, want %q", got, testCallbackURL)
 		}
 		if !secretOK(env["AKTIS_CALLBACK_SECRET"]) {
 			t.Errorf("AKTIS_CALLBACK_SECRET = %+v, want secretKeyRef callback-secret/secret", env["AKTIS_CALLBACK_SECRET"])
 		}
 		if got := env["AKTIS_RUN_ID"].Value; got != "agentrun-abc" {
 			t.Errorf("AKTIS_RUN_ID = %q, want agentrun-abc", got)
+		}
+		if got := env["AKTIS_REVISION"].Value; got != "agent-0123456789" {
+			t.Errorf("AKTIS_REVISION = %q, want agent-0123456789", got)
 		}
 		for _, name := range []string{"RECIPE_TRANSPORT", "RECIPE_CALLBACK_URL", "RECIPE_CALLBACK_SECRET"} {
 			if _, ok := env[name]; ok {
@@ -311,40 +315,9 @@ func TestBuildRunJobCallbackEnv(t *testing.T) {
 	})
 }
 
-// TestBuildRunJobRejectsNATS: a run that still sets the deprecated NATS
-// callback fields is rejected with errNATSTransportRemoved rather than
-// silently falling back to HTTP (docs/adr/0064).
-func TestBuildRunJobRejectsNATS(t *testing.T) {
-	cases := map[string]toolv1alpha1.ToolRunCallback{
-		"natsSubject only":      {NatsSubject: "callbacks.abc"},                                                                   //nolint:staticcheck // deprecated on purpose
-		"natsUrl only":          {NatsUrl: "nats://nats:4222"},                                                                    //nolint:staticcheck // deprecated on purpose
-		"nats alongside an url": {URL: testHTTPCallback.URL, SecretRef: testHTTPCallback.SecretRef, NatsSubject: "callbacks.abc"}, //nolint:staticcheck // deprecated on purpose
-		"both nats fields":      {NatsSubject: "callbacks.abc", NatsUrl: "nats://nats:4222"},                                      //nolint:staticcheck // deprecated on purpose
-	}
-	for name, cb := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, err := buildRunJob(runJobParams{jobName: "toolrun-abc", namespace: "default", image: "example/tool:latest", callback: cb})
-			if !errors.Is(err, errNATSTransportRemoved) {
-				t.Fatalf("err = %v, want errNATSTransportRemoved", err)
-			}
-			if got := invalidRunReason(err, "InvalidToolRun"); got != natsTransportRemovedReason {
-				t.Errorf("invalidRunReason = %q, want %q", got, natsTransportRemovedReason)
-			}
-		})
-	}
-}
-
-// TestBuildRunJobRequiresURL: with NATS gone, an empty callback.url is an
-// invalid run under the generic reason.
+// TestBuildRunJobRequiresURL: an empty callback url is an invalid run.
 func TestBuildRunJobRequiresURL(t *testing.T) {
-	_, err := buildRunJob(runJobParams{jobName: "toolrun-abc", namespace: "default", image: "example/tool:latest"})
-	if err == nil {
+	if _, err := buildRunJob(runJobParams{jobName: "toolrun-abc", namespace: "default", image: "example/tool:latest"}); err == nil {
 		t.Fatal("buildRunJob accepted a callback with no url")
-	}
-	if errors.Is(err, errNATSTransportRemoved) {
-		t.Errorf("err = %v, should not be errNATSTransportRemoved", err)
-	}
-	if got := invalidRunReason(err, "InvalidToolRun"); got != "InvalidToolRun" {
-		t.Errorf("invalidRunReason = %q, want InvalidToolRun", got)
 	}
 }

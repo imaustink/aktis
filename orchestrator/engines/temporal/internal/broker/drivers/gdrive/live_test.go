@@ -44,8 +44,8 @@ func TestLiveGDrive(t *testing.T) {
 	// A raw access token as the service credential: the driver accepts one
 	// as well as an SA key.
 	binding := livetest.Bind(t, "gdrive", gdrive.Factory,
-		env.Sample(t, "core_v1alpha1_corpus_gdrive.yaml", map[string]any{"spec.scope.folderID": folder}),
-		env.Sample(t, "core_v1alpha1_connection_gdrive.yaml", nil),
+		env.Sample(t, "core_v1alpha2_corpus_gdrive.yaml", map[string]any{"spec.scope.folderID": folder}),
+		env.Sample(t, "core_v1alpha2_connection_gdrive.yaml", nil),
 		token)
 	d, scope := binding.Driver, binding.Scope
 	service := driver.Credentials{Service: binding.ServiceToken}

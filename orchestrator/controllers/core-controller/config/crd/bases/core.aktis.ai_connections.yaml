@@ -21,7 +21,7 @@ spec:
     - jsonPath: .status.corpora
       name: Corpora
       type: integer
-    name: v1alpha1
+    name: v1alpha2
     schema:
       openAPIV3Schema:
         description: Connection is an authenticated route to one external system (ADR
@@ -136,28 +136,25 @@ spec:
                   identityProviders.
                 items:
                   description: |-
-                    SecretEnvVar names a Job container environment variable whose value comes
-                    from a Secret key in the SAME namespace as the Tool/ToolRun, resolved via
-                    corev1.EnvVarSource.SecretKeyRef at Job-build time. Only the reference
-                    (secret name + key) lives in the Tool spec — never the secret value
-                    itself, same discipline as ToolRunCallback.SecretRef for the callback
-                    HMAC secret. Needed because ordinary tool containers (e.g. recipe-scraper's
-                    OPENAI_API_KEY, recipe-publisher's GITHUB_TOKEN) require real secrets that
-                    `env` (non-secret, catalog metadata) cannot carry.
+                    SecretEnvVar is a container environment variable whose value comes from a
+                    Secret key in the same namespace, resolved via secretKeyRef when the Job
+                    is built.
                   properties:
                     name:
-                      description: name of the environment variable to set in the
-                        tool's Job container.
+                      minLength: 1
                       type: string
                     secretRef:
-                      description: secretRef selects the Secret key providing the
-                        value.
+                      description: |-
+                        SecretKeySelector references one key of a Secret in the referrer's
+                        namespace. Only the reference lives in a spec, never the value.
                       properties:
                         key:
                           description: key within the Secret's data.
+                          minLength: 1
                           type: string
                         name:
                           description: name of the Secret.
+                          minLength: 1
                           type: string
                       required:
                       - key

@@ -16,7 +16,7 @@
 # per chain, however it started -- or per phase of phased work, counted from
 # the fixBase / reviewBase params, docs/adr/0061 §4) loops. No verdict,
 # "ready", a failed review or the cap all hand off to a human.
-apiVersion: core.aktis.ai/v1alpha1
+apiVersion: core.aktis.ai/v1alpha2
 kind: EventTrigger
 metadata:
   name: factory-fix

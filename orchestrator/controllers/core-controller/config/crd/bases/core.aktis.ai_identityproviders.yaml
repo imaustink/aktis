@@ -21,7 +21,7 @@ spec:
     - jsonPath: .spec.flow
       name: Flow
       type: string
-    name: v1alpha1
+    name: v1alpha2
     schema:
       openAPIV3Schema:
         description: IdentityProvider is the Schema for the identityproviders API
@@ -49,7 +49,7 @@ spec:
               agentCredential:
                 description: |-
                   agentCredential is the operator's own credential for this provider,
-                  used by a Tool, MCPServer or MCPTool whose defaultIdentity is "agent"
+                  used by a Tool or MCPServer whose defaultIdentity is "agent"
                   (docs/adr/0049 step 5). Unset means nothing can act as the agent on
                   this provider: an agent-identity tool that declares it is not Ready.
                 properties:
@@ -66,9 +66,11 @@ spec:
                     properties:
                       key:
                         description: key within the Secret's data.
+                        minLength: 1
                         type: string
                       name:
                         description: name of the Secret.
+                        minLength: 1
                         type: string
                     required:
                     - key

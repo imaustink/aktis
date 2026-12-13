@@ -56,64 +56,25 @@ drift between declaration and reality invisible.
 
 ## Custom resource kinds
 
-### `Tool` — a single-shot tool container
+The API is `core.aktis.ai/v1alpha2`; the full reference is
+[docs/crds.md](../../../docs/crds.md). What this controller does with each:
 
-Declares everything the controller needs to launch a tool as a one-shot Job.
-The orchestrator discovers `Tool` CRs at startup, embeds their
-`description`/`input`/`output` text into Qdrant for RAG retrieval, and
-filters candidates by `allowedRoles` against the caller's identity.
-
-```yaml
-apiVersion: core.aktis.ai/v1alpha1
-kind: Tool
-metadata:
-  name: recipe-scraper
-  namespace: controller-agent
-spec:
-  description: Extracts a structured recipe from a URL and returns Markdown.
-  input: A publicly accessible recipe URL.
-  output: Recipe formatted as Markdown (title, ingredients, directions, equipment, tips).
-  allowedRoles: [reader, writer]
-  image: recipe-scraper:latest
-  serviceAccountName: recipe-scraper
-  secretEnv:
-    - name: OPENAI_API_KEY
-      secretRef:
-        name: agent-orchestrator-secrets
-        key: OPENAI_API_KEY
-```
-
-### `ToolRun` — one invocation of a Tool
-
-Created by the orchestrator per tool call. The controller watches it, builds
-a hardened Job spec (secret injection, `imagePullPolicy: IfNotPresent`,
-resource limits, `activeDeadlineSeconds`), and mirrors the Job's phase into
-`ToolRun.status.phase`.
-
-### `Skill` — a named agent capability
-
-A `Skill` pairs a system-prompt `markdown` blob (trusted, operator-authored
-instructions for the action planner) with a list of `toolRefs` the skill is
-permitted to invoke. It carries no `allowedRoles` of its own — its effective
-audience is derived as the intersection of its tools' `allowedRoles` (ADR
-0011), so RBAC lives exclusively on the dangerous things.
-
-### `Agent` — a full agent loop as a Job
-
-An `Agent` is structurally identical to a `Tool` but its container runs a
-full agent loop (e.g. the `agent-orchestrator` image in scoped sub-agent
-mode) instead of a single-shot tool. Launched via `AgentRun` CRs using the
-same execution architecture.
-
-### `AgentRun` — one invocation of an Agent
-
-Like `ToolRun` but the payload is a natural-language `goal` rather than
-positional args. The goal and the run's settings (`readOnly`, `params`,
-`outcome`, `identityMode`, `contentCapture`) are a record on the CR: the
-agent receives them from its workflow, in the `config` and first `prompt`
-that follow its `ready` (runtime contract v2,
-[ADR 0065](../../../docs/adr/0065-agent-runtime-cr-hierarchy.md) §3). The
-controller does not put them in the pod.
+- **Agent** (with **AgentRuntime**, **AgentTemplate**, **ModelConfig**,
+  **Tool**, **MCPServer**, **Skill**, **EgressPolicy**): compiles each Agent
+  generation into an immutable **AgentRevision** (prompt, model, tool
+  manifest, skills, sub-agents, egress origins), plus a `<revision>-skills`
+  ConfigMap holding file-based skills for pod runtimes. Sets the Agent's
+  `Accepted`, `ResolvedRefs`, `Compatible` and `Ready` conditions; a failed
+  edit leaves the last good revision serving
+  ([ADR 0065](../../../docs/adr/0065-agent-runtime-cr-hierarchy.md) §2).
+- **AgentRuntime**, **ModelConfig**, **Tool**, **Skill**: `Ready` from their
+  own references (ServiceAccount, IdentityProviders, ConfigMaps).
+  **MCPServer**: `Accepted` only; discovery and `Ready` belong to the
+  mcp-broker.
+- **AgentRun**: a hardened Job from its `revisionRef`'s runtime workload, and
+  the skill volumes. **ToolRun**: a Job from a `kind: job` Tool.
+- **Connection**, **Corpus**, **KnowledgeBase**, **EventSource**,
+  **EventTrigger**, **IdentityProvider**: validation and status, as before.
 
 ## Result reporting
 
@@ -125,10 +86,11 @@ receiver on port 8080. The controller wires the callback in by env:
 | Job | Env |
 | --- | --- |
 | `ToolRun` | `RECIPE_TRANSPORT=callback`, `RECIPE_CALLBACK_URL`, `RECIPE_CALLBACK_SECRET` (secretKeyRef), `TOOL_READ_ONLY` when read-only, plus the Tool's `env`/`secretEnv` |
-| `AgentRun` | `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET` (secretKeyRef), `AKTIS_RUN_ID`, the telemetry variables (`OTEL_*`, `TRACEPARENT`) when the engine set an endpoint, plus the Agent's `env`/`secretEnv` and the run's `secretEnv`. Nothing else: the agent's channel to its workflow (ADR 0064) carries the rest. |
+| `AgentRun` | `AKTIS_CALLBACK_URL`, `AKTIS_CALLBACK_SECRET` (secretKeyRef), `AKTIS_RUN_ID`, `AKTIS_REVISION`, the telemetry variables (`OTEL_*`, `TRACEPARENT`) when the engine set an endpoint, plus the runtime workload's `env`/`secretEnv` and the run's `secretEnv`. Nothing else: the agent's channel to its workflow (ADR 0064) carries the rest. |
 
-An Agent's file `skills` are still mounted at `/etc/aktis/skills/<name>`;
-their paths reach the agent in its `config`, not as an env var.
+A revision's skills are mounted read-only at `/etc/aktis/skills/<name>`
+(from the revision's skills ConfigMap, or an OCI image volume); their paths
+reach the agent in its `config`, not as an env var.
 The `ToolRun`/`AgentRun` status phase (derived from the owned Job) is the
 authoritative lifecycle signal; callback payloads carry the actual result
 content.
@@ -225,20 +187,16 @@ make lint-fix
 
 ```
 orchestrator/controllers/core-controller/
-  api/v1alpha1/
-    tool_types.go          Tool + ToolRun CRD schemas
-    skill_types.go         Skill CRD schema
-    agent_types.go         Agent + AgentRun CRD schemas
-    agentrun_types.go
-    toolrun_types.go
-    zz_generated.deepcopy.go  (auto-generated — do not edit)
+  api/v1alpha2/             CRD schemas (*_types.go); shared_types.go holds the shared blocks
+  api/v1alpha1/             unserved placeholders kept for storedVersions (docs/crds.md)
   internal/controller/
-    tool_controller.go     Reconciles Tool CRs
-    toolrun_controller.go  Reconciles ToolRun CRs → creates Jobs
-    skill_controller.go    Reconciles Skill CRs
-    agent_controller.go    Reconciles Agent CRs
-    agentrun_controller.go Reconciles AgentRun CRs → creates Jobs
-    run_job.go             Shared hardened Job-spec builder
+    agent_compile.go        Agent -> AgentRevision compiler
+    agent_controller.go     Agent reconciler: revisions, conditions, history
+    agentruntime_controller.go  AgentRuntime, ModelConfig, MCPServer status
+    agentrun_controller.go  AgentRun -> Job from its revision
+    toolrun_controller.go   ToolRun -> Job
+    run_job.go              Shared hardened Job-spec builder
+  internal/migrate/         migrate-aktis hook: relabel, finalizers, storage version
   config/crd/bases/        Generated CRDs (do not edit directly)
   config/samples/          Example CRs
   Dockerfile

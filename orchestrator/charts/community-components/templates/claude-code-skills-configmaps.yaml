@@ -1,7 +1,7 @@
 {{- /*
   One ConfigMap per vendored Claude Code skill in claudeCodeSweAgent.skills
-  (docs/adr/0051), mounted into the agent's run pod by the core-controller via
-  the Agent's spec.skills (agent-claude-code-swe.yaml).
+  (docs/adr/0051): the content of the Skill of the same name
+  (skill-claude-code.yaml), which claude-code-swe-agent binds.
 */ -}}
 {{- if .Values.claudeCodeSweAgent.enabled }}
 {{- range $name := .Values.claudeCodeSweAgent.skills }}

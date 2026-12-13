@@ -15,36 +15,17 @@ resources:
   controller: true
   domain: aktis.ai
   group: core
-  kind: Tool
-  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1
-  version: v1alpha1
-- api:
-    crdVersion: v1
-    namespaced: true
-  controller: true
-  domain: aktis.ai
-  group: core
-  kind: Skill
-  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1
-  version: v1alpha1
-- api:
-    crdVersion: v1
-    namespaced: true
-  controller: true
-  domain: aktis.ai
-  group: core
-  kind: ToolRun
-  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1
-  version: v1alpha1
-- api:
-    crdVersion: v1
-    namespaced: true
-  controller: true
-  domain: aktis.ai
-  group: core
   kind: Agent
-  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1
-  version: v1alpha1
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: aktis.ai
+  group: core
+  kind: AgentRevision
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
 - api:
     crdVersion: v1
     namespaced: true
@@ -52,17 +33,25 @@ resources:
   domain: aktis.ai
   group: core
   kind: AgentRun
-  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1
-  version: v1alpha1
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
   domain: aktis.ai
   group: core
-  kind: LocalTool
-  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1
-  version: v1alpha1
+  kind: AgentRuntime
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: aktis.ai
+  group: core
+  kind: AgentTemplate
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
 - api:
     crdVersion: v1
     namespaced: true
@@ -70,33 +59,25 @@ resources:
   domain: aktis.ai
   group: core
   kind: Connection
-  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1
-  version: v1alpha1
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
   domain: aktis.ai
   group: core
-  kind: KnowledgeBase
-  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1
-  version: v1alpha1
+  kind: Corpus
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
 - api:
     crdVersion: v1
     namespaced: true
   domain: aktis.ai
   group: core
-  kind: MCPServer
-  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1
-  version: v1alpha1
-- api:
-    crdVersion: v1
-    namespaced: true
-  domain: aktis.ai
-  group: core
-  kind: MCPTool
-  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1
-  version: v1alpha1
+  kind: EgressPolicy
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
 - api:
     crdVersion: v1
     namespaced: true
@@ -104,8 +85,8 @@ resources:
   domain: aktis.ai
   group: core
   kind: EventSource
-  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1
-  version: v1alpha1
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
 - api:
     crdVersion: v1
     namespaced: true
@@ -113,6 +94,69 @@ resources:
   domain: aktis.ai
   group: core
   kind: EventTrigger
-  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1
-  version: v1alpha1
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: aktis.ai
+  group: core
+  kind: IdentityProvider
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: aktis.ai
+  group: core
+  kind: KnowledgeBase
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: aktis.ai
+  group: core
+  kind: MCPServer
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: aktis.ai
+  group: core
+  kind: ModelConfig
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: aktis.ai
+  group: core
+  kind: Skill
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: aktis.ai
+  group: core
+  kind: Tool
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: aktis.ai
+  group: core
+  kind: ToolRun
+  path: github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2
+  version: v1alpha2
 version: "3"

@@ -32,7 +32,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	corev1alpha1 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha1"
+	aktisv1alpha2 "github.com/aktisai/orchestrator/controllers/core-controller/api/v1alpha2"
 )
 
 const knowledgeBaseConditionReady = "Ready"
@@ -75,7 +75,7 @@ type KnowledgeBaseReconciler struct {
 func (r *KnowledgeBaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	var kb corev1alpha1.KnowledgeBase
+	var kb aktisv1alpha2.KnowledgeBase
 	if err := r.Get(ctx, req.NamespacedName, &kb); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
@@ -86,12 +86,12 @@ func (r *KnowledgeBaseReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	var (
 		missing   []string
 		stale     []string
-		perCorpus []corev1alpha1.KnowledgeBaseCorpusStatus
+		perCorpus []aktisv1alpha2.KnowledgeBaseCorpusStatus
 		documents int64
 	)
 
 	for _, ref := range kb.Spec.CorpusRefs {
-		var conn corev1alpha1.Corpus
+		var conn aktisv1alpha2.Corpus
 		key := types.NamespacedName{Namespace: kb.Namespace, Name: ref}
 		if err := r.Get(ctx, key, &conn); err != nil {
 			if !apierrors.IsNotFound(err) {
@@ -102,7 +102,7 @@ func (r *KnowledgeBaseReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 
 		documents += conn.Status.Resources
-		perCorpus = append(perCorpus, corev1alpha1.KnowledgeBaseCorpusStatus{
+		perCorpus = append(perCorpus, aktisv1alpha2.KnowledgeBaseCorpusStatus{
 			Name:         conn.Name,
 			Documents:    conn.Status.Resources,
 			LastSyncTime: conn.Status.LastSyncTime,
@@ -155,9 +155,9 @@ func (r *KnowledgeBaseReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 // reconcile backstop exists to catch.
 //
 // A Corpus that syncs but has never reconciled is stale by definition.
-func corpusIsStale(conn *corev1alpha1.Corpus, now time.Time) bool {
+func corpusIsStale(conn *aktisv1alpha2.Corpus, now time.Time) bool {
 	sync := conn.Spec.Sync
-	if sync == nil || sync.Mode == corev1alpha1.CorpusSyncNone {
+	if sync == nil || sync.Mode == aktisv1alpha2.CorpusSyncNone {
 		return false // indexes nothing, so it cannot be out of date
 	}
 	if sync.ReconcileInterval == nil {
@@ -178,9 +178,9 @@ func corpusIsStale(conn *corev1alpha1.Corpus, now time.Time) bool {
 // KnowledgeBase itself changed — which is almost never.
 func (r *KnowledgeBaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&corev1alpha1.KnowledgeBase{}).
+		For(&aktisv1alpha2.KnowledgeBase{}).
 		Watches(
-			&corev1alpha1.Corpus{},
+			&aktisv1alpha2.Corpus{},
 			handler.EnqueueRequestsFromMapFunc(r.knowledgeBasesForCorpus),
 		).
 		Named("knowledgebase").
@@ -191,7 +191,7 @@ func (r *KnowledgeBaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // that composes it — many-to-many by design, since one shared Corpus (an
 // announcements channel, say) is context for several clients.
 func (r *KnowledgeBaseReconciler) knowledgeBasesForCorpus(ctx context.Context, obj client.Object) []reconcile.Request {
-	var list corev1alpha1.KnowledgeBaseList
+	var list aktisv1alpha2.KnowledgeBaseList
 	if err := r.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
 		logf.FromContext(ctx).Error(err, "Could not list KnowledgeBases for changed Corpus",
 			"connection", obj.GetName())
