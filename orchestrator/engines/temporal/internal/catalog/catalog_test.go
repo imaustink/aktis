@@ -192,6 +192,27 @@ func TestDecodeSkill(t *testing.T) {
 	require.Equal(t, []string{"eng"}, derived.EffectiveRoles)
 }
 
+// requireApproval on a whole-server binding still forces "always" on the
+// named tools once the server is expanded; the rest keep the binding's.
+func TestDecodeSkillWholeServerRequireApproval(t *testing.T) {
+	skill, err := catalog.DecodeSkill(skillCR(map[string]any{
+		"description": "d",
+		"tools": []any{
+			map[string]any{"toolRef": map[string]any{"kind": "MCPServer", "name": "signoz"}, "requireApproval": []any{"query_traces"}},
+		},
+	}), nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"signoz"}, skill.ToolServers)
+	tools := map[string]catalog.ToolDescriptor{
+		"signoz__query_traces": {ID: "signoz__query_traces", AllowedRoles: []string{"eng"}, MCPExec: &catalog.MCPExecSpec{ServerRef: "signoz"}},
+		"signoz__list_alerts":  {ID: "signoz__list_alerts", AllowedRoles: []string{"eng"}, MCPExec: &catalog.MCPExecSpec{ServerRef: "signoz"}},
+	}
+	derived := catalog.DeriveSkillAccess(skill, tools, nil)
+	require.ElementsMatch(t, []string{"signoz__query_traces", "signoz__list_alerts"}, derived.ToolIDs)
+	require.Equal(t, "always", derived.ToolApprovals["signoz__query_traces"])
+	require.Empty(t, derived.ToolApprovals["signoz__list_alerts"])
+}
+
 func TestDecodeSkillMarkdownFromAConfigMap(t *testing.T) {
 	obj := skillCR(map[string]any{
 		"description":  "d",
