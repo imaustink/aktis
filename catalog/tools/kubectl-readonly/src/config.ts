@@ -54,13 +54,13 @@ function transport(raw: string | undefined): AppConfig["transport"] {
 }
 
 export const config: AppConfig = {
-  transport: transport(process.env.KUBECTL_TRANSPORT),
-  jobId: process.env.KUBECTL_JOB_ID ?? randomUUID(),
-  eventsPath: process.env.KUBECTL_EVENTS_PATH ?? "/tmp/kubectl-readonly-events.ndjson",
-  callbackUrl: process.env.KUBECTL_CALLBACK_URL,
-  callbackSecret: process.env.KUBECTL_CALLBACK_SECRET,
-  callbackAllowedHosts: list(process.env.KUBECTL_CALLBACK_ALLOWED_HOSTS),
-  callbackMaxRetries: num(process.env.KUBECTL_CALLBACK_MAX_RETRIES, 3),
+  transport: transport(process.env.AKTIS_TRANSPORT),
+  jobId: process.env.AKTIS_JOB_ID ?? randomUUID(),
+  eventsPath: process.env.AKTIS_EVENTS_PATH ?? "/tmp/kubectl-readonly-events.ndjson",
+  callbackUrl: process.env.AKTIS_CALLBACK_URL,
+  callbackSecret: process.env.AKTIS_CALLBACK_SECRET,
+  callbackAllowedHosts: list(process.env.AKTIS_CALLBACK_ALLOWED_HOSTS),
+  callbackMaxRetries: num(process.env.AKTIS_CALLBACK_MAX_RETRIES, 3),
   serviceAccountTokenPath:
     process.env.KUBECTL_SA_TOKEN_PATH ?? "/var/run/secrets/kubernetes.io/serviceaccount/token",
   serviceAccountCaPath:

@@ -32,7 +32,7 @@ export function createSink(cfg: AppConfig): Sink<string> {
       return new FileSink<string>(cfg.eventsPath);
     case "callback":
       if (!cfg.callbackUrl) {
-        throw new Error("KUBECTL_TRANSPORT=callback requires KUBECTL_CALLBACK_URL");
+        throw new Error("AKTIS_TRANSPORT=callback requires AKTIS_CALLBACK_URL");
       }
       return new CallbackSink<string>({
         url: cfg.callbackUrl,
