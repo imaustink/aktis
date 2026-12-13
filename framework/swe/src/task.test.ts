@@ -103,6 +103,28 @@ describe("result helpers", () => {
     expect(validateResult({ type: "nonsense" }, 1)).toMatch(/schema/);
   });
 
+  it("validates 2020-12 and 2019-09 schemas with their own draft", () => {
+    const s2020 = {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      $defs: { name: { type: "string" } },
+      type: "array",
+      prefixItems: [{ $ref: "#/$defs/name" }, { type: "integer" }],
+      items: false,
+    };
+    expect(validateResult(s2020, ["a", 1])).toBeNull();
+    expect(validateResult(s2020, [1, 1])).toMatch(/string/);
+    expect(validateResult(s2020, ["a", 1, "extra"])).toMatch(/must NOT have more than 2 items/);
+    const s2019 = {
+      $schema: "https://json-schema.org/draft/2019-09/schema",
+      $defs: { n: { type: "number" } },
+      type: "object",
+      properties: { x: { $ref: "#/$defs/n" } },
+      unevaluatedProperties: false,
+    };
+    expect(validateResult(s2019, { x: 1 })).toBeNull();
+    expect(validateResult(s2019, { x: 1, y: 2 })).toMatch(/unevaluated/);
+  });
+
   it("leaves the goal alone without a schema", () => {
     expect(buildTaskPrompt("do it")).toBe("do it");
   });
