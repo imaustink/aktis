@@ -52,15 +52,12 @@ rules:
   - apiGroups: ["core.aktis.ai"]
     resources: ["identityproviders"]
     verbs: ["get"]
-  # The v1alpha2 run chain (docs/adr/0065 §2): a run launches from its Agent's
-  # serving AgentRevision (the compiled, immutable config the `config`
-  # down-message is built from); the builtin loop takes its model from the
-  # revision's ModelConfig, whose credential Secret it reads with the `get`
-  # above. Tools and MCPServers are read per call to check the revision's
-  # binding against the live policy. Read-only.
-  - apiGroups: ["core.aktis.ai"]
-    resources: ["agents", "agentrevisions", "agenttemplates", "agentruntimes", "modelconfigs", "tools", "skills", "mcpservers"]
-    verbs: ["get", "list", "watch"]
+  # The builtin loop takes its model from the revision's ModelConfig (as the
+  # catalog descriptor carries it); its credential Secret is read with the
+  # secrets `get` above, only when that Secret is labelled
+  # core.aktis.ai/model-credential=true. The worker reads no other
+  # core.aktis.ai kind: tool calls are checked against the revision snapshot
+  # in the descriptor.
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
