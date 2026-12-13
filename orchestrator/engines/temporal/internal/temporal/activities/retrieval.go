@@ -97,6 +97,10 @@ type RetrievalActivities struct {
 	// run a different object than the one its approval and access were
 	// computed for.
 	CatalogNamespace string
+	// MCPNamespace is the namespace the mcp-broker resolves MCPServers in
+	// (by name). A revision MCPServer entry whose target lives elsewhere is
+	// dropped for the same reason. Empty means CatalogNamespace.
+	MCPNamespace string
 }
 
 // RetrieveSkills returns the top-k role-visible skills for the request.
@@ -267,7 +271,7 @@ type ResolveAgentToolsInput struct {
 // Also dropped, because the engine has no way to run them as compiled:
 //   - an agent-backed Tool (execution: agent). A ToolRun of it fails
 //     ToolNotJob and the call would wait out the tool timeout.
-//   - a Tool or MCPServer in another namespace (see CatalogNamespace).
+//   - a Tool outside CatalogNamespace or an MCPServer outside MCPNamespace.
 func (a *RetrievalActivities) ResolveAgentTools(ctx context.Context, in ResolveAgentToolsInput) ([]catalog.ToolDescriptor, error) {
 	if len(in.Tools) == 0 {
 		return nil, nil
@@ -322,7 +326,20 @@ func (a *RetrievalActivities) dispatchable(t catalog.AgentTool) bool {
 	if t.Execution == catalog.ToolExecutionAgent {
 		return false
 	}
-	return t.TargetNamespace == "" || t.TargetNamespace == a.CatalogNamespace
+	if t.TargetNamespace == "" {
+		return true
+	}
+	if t.Kind == catalog.ToolKindMCPServer {
+		return t.TargetNamespace == a.mcpNamespace()
+	}
+	return t.TargetNamespace == a.CatalogNamespace
+}
+
+func (a *RetrievalActivities) mcpNamespace() string {
+	if a.MCPNamespace != "" {
+		return a.MCPNamespace
+	}
+	return a.CatalogNamespace
 }
 
 func topK(k int) int {

@@ -227,7 +227,12 @@ func main() {
 		w.RegisterActivityWithOptions((&activities.CallerToolPruneActivities{Client: qdrantClient}).PruneCallerTools,
 			activity.RegisterOptions{Name: activities.PruneCallerToolsActivityName})
 
-		retrieval := &activities.RetrievalActivities{Collections: collections, CatalogNamespace: getenv("CATALOG_NAMESPACE", "controller-agent")}
+		catalogNamespace := getenv("CATALOG_NAMESPACE", "controller-agent")
+		retrieval := &activities.RetrievalActivities{
+			Collections:      collections,
+			CatalogNamespace: catalogNamespace,
+			MCPNamespace:     getenv("MCP_NAMESPACE", catalogNamespace),
+		}
 		w.RegisterActivityWithOptions(retrieval.RetrieveSkills, activity.RegisterOptions{Name: activities.RetrieveSkillsActivityName})
 		w.RegisterActivityWithOptions(retrieval.RetrieveAgents, activity.RegisterOptions{Name: activities.RetrieveAgentsActivityName})
 		w.RegisterActivityWithOptions(retrieval.RetrieveTools, activity.RegisterOptions{Name: activities.RetrieveToolsActivityName})

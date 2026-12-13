@@ -251,3 +251,58 @@ func TestResolveAgentToolsDropsOtherNamespaceTargets(t *testing.T) {
 	require.Len(t, tools, 1)
 	require.Equal(t, "search", tools[0].ID)
 }
+
+// The mcp-broker resolves MCPServers by name in its own namespace, which a
+// split-namespace install sets apart from the catalog one: an MCP entry is
+// compared with MCPNamespace, a Tool entry with CatalogNamespace.
+func TestResolveAgentToolsComparesMCPEntriesWithTheMCPNamespace(t *testing.T) {
+	a := &activities.RetrievalActivities{
+		Collections:      vectorstore.Collections{Tools: newFakeStore()},
+		CatalogNamespace: "aktis",
+		MCPNamespace:     "mcp",
+	}
+	mcpTool := func(server, ns string) catalog.AgentTool {
+		return catalog.AgentTool{
+			Name: server + "__query_traces", Kind: catalog.ToolKindMCPServer, Target: server, TargetNamespace: ns,
+			RemoteName: "query_traces", AllowedRoles: []string{"eng"},
+		}
+	}
+	jobIn := func(ns string) catalog.AgentTool {
+		j := revTool("deploy-"+ns, "eng")
+		j.TargetNamespace = ns
+		return j
+	}
+	tools, err := a.ResolveAgentTools(context.Background(), activities.ResolveAgentToolsInput{
+		AgentID: "x",
+		Tools: []catalog.AgentTool{
+			mcpTool("signoz", "mcp"),    // offered: the broker's namespace
+			mcpTool("grafana", "aktis"), // dropped: not where the broker looks
+			mcpTool("other", "team-b"),  // dropped
+			jobIn("aktis"),              // offered: the catalog namespace
+			jobIn("mcp"),                // dropped: ToolRuns run in the catalog namespace
+		},
+		Caller: activities.Caller{Subject: "u", Roles: []string{"eng"}},
+	})
+	require.NoError(t, err)
+	ids := make([]string, 0, len(tools))
+	for _, d := range tools {
+		ids = append(ids, d.ID)
+	}
+	require.ElementsMatch(t, []string{"signoz__query_traces", "deploy-aktis"}, ids)
+}
+
+// Unset, MCPNamespace defaults to the catalog namespace (a single-namespace
+// install).
+func TestResolveAgentToolsMCPNamespaceDefaultsToTheCatalog(t *testing.T) {
+	a := &activities.RetrievalActivities{Collections: vectorstore.Collections{Tools: newFakeStore()}, CatalogNamespace: "aktis"}
+	tools, err := a.ResolveAgentTools(context.Background(), activities.ResolveAgentToolsInput{
+		AgentID: "x",
+		Tools: []catalog.AgentTool{{
+			Name: "signoz__query_traces", Kind: catalog.ToolKindMCPServer, Target: "signoz", TargetNamespace: "aktis",
+			RemoteName: "query_traces", AllowedRoles: []string{"eng"},
+		}},
+		Caller: activities.Caller{Subject: "u", Roles: []string{"eng"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, tools, 1)
+}
