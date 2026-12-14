@@ -424,8 +424,21 @@ bounds what that buys an attacker:
   the Anthropic origins Remote Control uses (WebSocket upgrades included),
   answers the CLI's own refresh with placeholders, refuses placeholders in
   URLs, and redacts the real token from response headers and non-streaming
-  bodies. A linked login is renewed by integration-gateway only, which the
-  proxy asks with the run's grant. The grant lasts as long as its run: past
+  bodies. It never injects the login into a request that would mint a
+  credential the pod could keep: any path naming an API key (Claude Code's
+  `/api/oauth/claude_cli/create_api_key`, say), and OAuth grant endpoints
+  (`/v1/oauth/*`, `/oauth/*`, `/api/oauth/token`, `/api/oauth/authorize`)
+  get a 403. That list is a denylist, matched on the decoded, cleaned path;
+  an allowlist of the routes Remote Control and inference use waits on a
+  live run's route list. A static login in the run's namespace is kept out
+  of the pod under any `secretEnv` name: an entry naming its Secret key gets
+  the placeholder file. A linked login is renewed by integration-gateway
+  only, which the proxy asks with the run's grant. After a 401 the proxy
+  sends the refused access token (`rejectedAccessToken`), and the gateway
+  refreshes the login before it is due, but only while that token is still
+  the stored one, so a caller that doesn't hold the current token forces
+  nothing, and runs refused with one token cause one refresh between them.
+  A 401 on the token a forced refresh produced forces nothing more. The grant lasts as long as its run: past
   its `expiresAt`, integration-gateway reads the AgentRun that adopted it
   (an ownerReference, so the grant must be in the run's namespace) and keeps
   it valid while that run is neither Succeeded nor Failed. A grant no run

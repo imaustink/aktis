@@ -43,6 +43,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -462,7 +463,19 @@ func (c *claudeLogins) loadLinked(ctx context.Context, creds *credentials, key s
 		cp.fetched = c.now()
 		l = &cp
 	}
-	if !force && !l.due(c.now()) {
+	// A 401 asks the gateway to refresh the login before it is due, naming
+	// the refused token: only when that is the token served now (a newer
+	// copy may already have replaced it), and not when a forced ask is what
+	// produced it (that route wants something other than a fresh token).
+	rejected := ""
+	if force {
+		c.mu.Lock()
+		if r := c.rejected[key]; r == l.accessToken && c.forcedFresh[key] != r {
+			rejected = r
+		}
+		c.mu.Unlock()
+	}
+	if rejected == "" && !l.due(c.now()) {
 		return l, nil
 	}
 	c.mu.Lock()
@@ -475,23 +488,38 @@ func (c *claudeLogins) loadLinked(ctx context.Context, creds *credentials, key s
 	if throttled {
 		return l, nil
 	}
-	fresh, err := c.askGateway(ctx, run)
+	fresh, err := c.askGateway(ctx, run, rejected)
 	if err != nil {
 		c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "gateway", "outcome", "failed")
 		c.log.Warn("claudeOAuth: could not renew a linked login; serving the one the run has", "run", run.Metadata.Name, "provider", provider, "error", err.Error())
 		return l, nil
 	}
-	if f, err := c.parse(fresh, "gateway"); err == nil && !f.expiresAt.Before(l.expiresAt) {
-		c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "gateway", "outcome", "renewed")
-		return f, nil
+	f, err := c.parse(fresh, "gateway")
+	if err != nil || f.expiresAt.Before(l.expiresAt) {
+		return l, nil
 	}
-	return l, nil
+	if rejected != "" && f.accessToken == rejected {
+		// The gateway could not replace the refused token (refresh off, or
+		// it failed): not a renewal. claudeAskEvery spaces the next ask.
+		c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "gateway", "outcome", "unchanged")
+		c.log.Warn("claudeOAuth: the gateway answered a refused linked login with the same token", "run", run.Metadata.Name, "provider", provider)
+		return l, nil
+	}
+	if rejected != "" {
+		c.mu.Lock()
+		c.forcedFresh[key] = f.accessToken
+		c.mu.Unlock()
+	}
+	c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "gateway", "outcome", "renewed")
+	return f, nil
 }
 
 // askGateway fetches the run's linked login from the integration gateway
 // with the run's grant (POST, `Authorization: Bearer <grant>`), which answers
-// `{"credentialsJson": ...}`, refreshed first when due.
-func (c *claudeLogins) askGateway(ctx context.Context, run *agentRun) (string, error) {
+// `{"credentialsJson": ...}`, refreshed first when due, or, when rejected
+// (an access token Anthropic refused) is still the stored one, refreshed
+// anyway.
+func (c *claudeLogins) askGateway(ctx context.Context, run *agentRun, rejected string) (string, error) {
 	var grantURL, grant string
 	for _, e := range run.Spec.SecretEnv {
 		if e.Name != claudeGrantURLEnv && e.Name != claudeGrantTokenEnv {
@@ -513,7 +541,11 @@ func (c *claudeLogins) askGateway(ctx context.Context, run *agentRun) (string, e
 	if grantURL == "" || grant == "" {
 		return "", errors.New("the run has no credential grant")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, grantURL, strings.NewReader("{}"))
+	ask := []byte("{}")
+	if rejected != "" {
+		ask, _ = json.Marshal(map[string]string{"rejectedAccessToken": rejected})
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, grantURL, bytes.NewReader(ask))
 	if err != nil {
 		return "", err
 	}
@@ -895,6 +927,25 @@ func tokenRequestFields(contentType string, body []byte) (string, string) {
 // when r presents its placeholder.
 func claudeInjects(cand *authCandidate, r *http.Request) bool {
 	return presented(r.Header.Values(cand.auth.Header), cand.auth.Scheme) == cand.placeholder
+}
+
+// claudeMintsCredential reports whether r is a request the login is never
+// injected into, whatever origin it goes to: one that turns the OAuth access
+// token into a credential that outlives the run and comes back in a body the
+// proxy can't recognise (an API key, say, from
+// /api/oauth/claude_cli/create_api_key), or an OAuth grant other than the
+// refresh the proxy answers itself (claudeIntercept). The path is matched
+// decoded and cleaned, the way the upstream will route it. Everything else
+// Remote Control and inference call passes: a full allowlist waits on a
+// live run's route list (docs/security.md).
+func claudeMintsCredential(r *http.Request) bool {
+	p := strings.ToLower(path.Clean("/" + r.URL.Path))
+	if strings.HasPrefix(p, "/v1/oauth/") || strings.HasPrefix(p, "/oauth/") ||
+		strings.HasPrefix(p, "/api/oauth/token") || strings.HasPrefix(p, "/api/oauth/authorize") {
+		return true
+	}
+	flat := strings.NewReplacer("_", "", "-", "").Replace(p)
+	return strings.Contains(flat, "apikey")
 }
 
 // claudeResponse redacts the injected token from what goes back to the pod,

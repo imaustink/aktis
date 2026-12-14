@@ -966,3 +966,115 @@ func (r *slowReader) Read(p []byte) (int, error) {
 	r.s = r.s[n:]
 	return n, nil
 }
+
+// The login is never injected into a request that would turn it into a
+// credential the pod keeps (an API key) or into another OAuth grant.
+func TestClaudeOAuthRefusesCredentialMintingPaths(t *testing.T) {
+	up := newClaudeUpstream(t)
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, nil, "", "")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-REAL", "sk-ant-ort-REAL", time.Now().Add(8*time.Hour)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com", "https://claude.ai")
+	st.addRun("run-a", false, nil, "claude")
+	hdr := map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}
+	c := h.runClient("run-a")
+
+	for _, u := range []string{
+		"https://api.anthropic.com/api/oauth/claude_cli/create_api_key",
+		"https://api.anthropic.com/API/OAuth/claude_cli/Create-Api-Key",
+		"https://api.anthropic.com//api/oauth/claude_cli/./create_api_key",
+		"https://api.anthropic.com/api/oauth/claude_cli/create%5Fapi%5Fkey",
+		"https://claude.ai/api/organizations/org-1/api_keys",
+		"https://api.anthropic.com/v1/oauth/authorize",
+		"https://api.anthropic.com/api/oauth/token",
+		"https://claude.ai/oauth/token",
+	} {
+		n := up.count()
+		code, body := get(t, c, u, hdr)
+		if code != http.StatusForbidden || up.count() != n || strings.Contains(body, "REAL") {
+			t.Fatalf("%s: %d %q, upstream saw %d new requests", u, code, body, up.count()-n)
+		}
+	}
+	// What Remote Control and inference call still gets the login.
+	for _, u := range []string{"https://api.anthropic.com/v1/messages", "https://api.anthropic.com/api/oauth/profile", "https://claude.ai/v1/sessions/s-1/events"} {
+		if code, _ := get(t, c, u, hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-REAL" {
+			t.Fatalf("%s: %d with %q", u, code, up.last().auth)
+		}
+	}
+	// A request without the placeholder is not the proxy's to refuse.
+	if code, _ := get(t, c, "https://api.anthropic.com/api/oauth/claude_cli/create_api_key", map[string]string{"Authorization": "Bearer eyJsession"}); code != 200 || up.last().auth != "Bearer eyJsession" {
+		t.Fatalf("a request without the placeholder: %d %+v", code, up.last())
+	}
+}
+
+// A 401 on a linked login that isn't due asks the gateway to refresh it,
+// naming the refused token, rather than caching the same token again until
+// it nears expiry. A 401 on the token that produced asks for nothing more.
+func TestClaudeOAuthLinked401ForcesTheGateway(t *testing.T) {
+	up := newClaudeUpstream(t)
+	var mu sync.Mutex
+	current, forced, asks := "sk-ant-oat-OLD", 0, 0
+	gw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Rejected string `json:"rejectedAccessToken"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		asks++
+		if body.Rejected != "" && body.Rejected == current {
+			forced++
+			current = fmt.Sprintf("sk-ant-oat-NEW-%d", forced)
+		}
+		tok := current
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]string{"credentialsJson": claudeFile(tok, "", time.Now().Add(8*time.Hour+time.Duration(forced)*time.Minute))})
+	}))
+	defer gw.Close()
+	st := newFakeStore()
+	h := newClaudeHarness(t, st, up, gw.Client(), "", "")
+	var cmu sync.Mutex
+	now := time.Now()
+	h.server.creds.claude.now = func() time.Time { cmu.Lock(); defer cmu.Unlock(); return now }
+	advance := func(d time.Duration) { cmu.Lock(); now = now.Add(d); cmu.Unlock() }
+	st.mu.Lock()
+	st.idps[testNS+"/claude-remote"] = &identityProvider{}
+	st.idps[testNS+"/claude-remote"].Spec.EnvVar = "CLAUDE_LOGIN_CREDENTIALS_JSON"
+	st.mu.Unlock()
+	login := egressClaudeOAuth{IdentityProvider: "claude-remote"}
+	claudePolicy(st, "claude", login, "https://api.anthropic.com")
+	st.setSecret("run-creds", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-OLD", time.Now().Add(8*time.Hour)))
+	st.setSecret("run-creds", "url", gw.URL+"/claude-auth/api/credential")
+	st.setSecret("run-creds", "grant", "grant-1")
+	run := st.addRun("run-a", false, nil, "claude")
+	run.Spec.SecretEnv = []secretEnvVar{
+		{Name: "CLAUDE_LOGIN_CREDENTIALS_JSON", SecretRef: secretKeySelector{Name: "run-creds", Key: "login"}},
+		{Name: claudeGrantURLEnv, SecretRef: secretKeySelector{Name: "run-creds", Key: "url"}},
+		{Name: claudeGrantTokenEnv, SecretRef: secretKeySelector{Name: "run-creds", Key: "grant"}},
+	}
+	hdr := map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}
+	c := h.runClient("run-a")
+
+	if code, _ := get(t, c, "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-OLD" {
+		t.Fatalf("got %d with %q", code, up.last().auth)
+	}
+	get(t, c, "https://api.anthropic.com/always-401", hdr)
+	if code, _ := get(t, c, "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-NEW-1" {
+		t.Fatalf("after a 401: %d with %q", code, up.last().auth)
+	}
+	// The route keeps answering 401 to the token the forced ask produced:
+	// nothing more is forced, however long it goes on.
+	for i := 0; i < 4; i++ {
+		advance(claudeAskEvery)
+		get(t, c, "https://api.anthropic.com/always-401", hdr)
+		get(t, c, "https://api.anthropic.com/v1/x", hdr)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if forced != 1 {
+		t.Fatalf("%d forced refreshes, want 1 (%d asks)", forced, asks)
+	}
+	if up.last().auth != "Bearer sk-ant-oat-NEW-1" {
+		t.Fatalf("upstream got %q", up.last().auth)
+	}
+}

@@ -383,6 +383,19 @@ type stubRefresher struct {
 
 func (s stubRefresher) EnsureFresh(context.Context, string) (string, error) { return s.blob, s.err }
 
+// forcingRefresher records what each read asked for.
+type forcingRefresher struct{ rejected []string }
+
+func (f *forcingRefresher) EnsureFresh(context.Context, string) (string, error) {
+	f.rejected = append(f.rejected, "")
+	return `{"accessToken":"at"}`, nil
+}
+
+func (f *forcingRefresher) ForceFresh(_ context.Context, _, rejected string) (string, error) {
+	f.rejected = append(f.rejected, rejected)
+	return `{"accessToken":"at"}`, nil
+}
+
 func TestAPILoginReadsGoThroughTheRefresherAndFallBack(t *testing.T) {
 	h := newAPIHarness(true)
 	h.put("u", Record{Kind: KindLogin, CredentialsJSON: `{"old":1}`})
@@ -539,6 +552,17 @@ func TestAPICredentialGrant(t *testing.T) {
 		rec = credential(h, tok, `{}`)
 		assert.NotContains(t, rec.Body.String(), "sk-ant-ort")
 		assert.Equal(t, `{"credentialsJson":"{\"accessToken\":\"new\",\"expiresAt\":4102444800001}"}`, rec.Body.String())
+	})
+
+	t.Run("passes a refused access token on to the refresher", func(t *testing.T) {
+		h := newAPIHarness(true)
+		h.put("user-wb-10", Record{Kind: KindLogin, CredentialsJSON: `{"claudeAiOauth":{"accessToken":"at-old","refreshToken":"rt","expiresAt":4102444800000}}`})
+		tok := mint(t, h, "user-wb-10")
+		fr := &forcingRefresher{}
+		h.api.o.Refresher = fr
+		credential(h, tok, `{}`)
+		credential(h, tok, `{"rejectedAccessToken":"at-old"}`)
+		assert.Equal(t, []string{"", "at-old"}, fr.rejected)
 	})
 
 	t.Run("an expired login it could not renew is a 503, never a stale 200", func(t *testing.T) {

@@ -50,6 +50,12 @@ type FreshBlobSource interface {
 	EnsureFresh(ctx context.Context, subject string) (string, error)
 }
 
+// forcedBlobSource is a FreshBlobSource that can also refresh a login whose
+// access token was refused before it is due (*Refresher).
+type forcedBlobSource interface {
+	ForceFresh(ctx context.Context, subject, rejected string) (string, error)
+}
+
 // APIOptions configures API.
 type APIOptions struct {
 	// SetupToken serves the default mode. Required.
@@ -133,10 +139,23 @@ func (a *API) flowsFor(mode Kind) Flows {
 // the stored value if the refresher yields nothing, so a refresher fault can
 // never turn an existing link into a 404.
 func (a *API) freshLoginBlob(ctx context.Context, subject, stored string) string {
+	return a.freshLoginBlobFor(ctx, subject, stored, "")
+}
+
+// freshLoginBlobFor is freshLoginBlob for a caller whose access token
+// rejected was refused upstream: when the stored login still holds it, it is
+// refreshed even though it isn't due.
+func (a *API) freshLoginBlobFor(ctx context.Context, subject, stored, rejected string) string {
 	if a.o.Refresher == nil {
 		return stored
 	}
-	blob, err := a.o.Refresher.EnsureFresh(ctx, subject)
+	var blob string
+	var err error
+	if f, ok := a.o.Refresher.(forcedBlobSource); ok && rejected != "" {
+		blob, err = f.ForceFresh(ctx, subject, rejected)
+	} else {
+		blob, err = a.o.Refresher.EnsureFresh(ctx, subject)
+	}
 	if err != nil || blob == "" {
 		return stored
 	}
@@ -336,7 +355,7 @@ func (a *API) Handle(w http.ResponseWriter, r *http.Request) bool {
 			a.handleLegacyRefresh(w, r)
 			return true
 		}
-		a.handleCredential(w, r)
+		a.handleCredential(w, r, raw)
 		return true
 	}
 	// Likewise grant-authenticated, and only while AcceptLegacyRefresh is on.
@@ -480,10 +499,16 @@ func (a *API) handleLegacyRefresh(w http.ResponseWriter, r *http.Request) {
 // answer therefore carries no refreshToken: the proxy needs only the access
 // token, its expiry and scopes, and whoever holds a grant can't spend it.
 //
+// The body may name `rejectedAccessToken`, the access token Anthropic just
+// refused (the proxy sends it after a 401). When the stored login still
+// holds that token it is refreshed even though it isn't due; otherwise
+// (another run's ask already replaced it, or the caller doesn't know the
+// stored token) it changes nothing.
+//
 // The subject comes from the grant, NEVER from the request: a grant reads
 // exactly one subject's login, and only until it expires (the run's timeout
 // plus a margin).
-func (a *API) handleCredential(w http.ResponseWriter, r *http.Request) {
+func (a *API) handleCredential(w http.ResponseWriter, r *http.Request, body []byte) {
 	presented, _ := idlink.BearerToken(r)
 	presented = strings.TrimSpace(presented)
 	subject := ""
@@ -508,7 +533,8 @@ func (a *API) handleCredential(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	fresh := a.freshLoginBlob(ctx, subject, record.CredentialsJSON)
+	rejected, _ := idlink.StringField(idlink.ParseJSONObject(body), "rejectedAccessToken")
+	fresh := a.freshLoginBlobFor(ctx, subject, record.CredentialsJSON, rejected)
 	// The gateway is the only thing that renews a linked login (the proxy
 	// and the pod never do), so one it could not renew is a failure, said
 	// out loud here and counted by the proxy, not a stale 200.

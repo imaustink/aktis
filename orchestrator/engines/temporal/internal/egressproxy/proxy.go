@@ -372,6 +372,13 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 		// (Remote Control's session tokens) passes as sent.
 		cand = nil
 	}
+	if cand != nil && cand.auth.ClaudeOAuth != nil && claudeMintsCredential(r) {
+		// The login must not buy the pod a credential it would keep.
+		s.metrics.inc("aktis_egress_claude_refused_total", "reason", "mints-credential")
+		s.log.Warn("claudeOAuth: refused a request that would mint a credential with the login", "run", id.name(), "host", target.Hostname(), "method", r.Method, "path", r.URL.Path)
+		http.Error(w, "aktis egress proxy: the claude.ai login is not injected into requests that mint credentials", http.StatusForbidden)
+		return
+	}
 	// A Pocket ID passkey is no header credential: it is handled below on
 	// every request to its origin, whichever candidate the request selects.
 	pocket := rl.pocketIDCandidate()

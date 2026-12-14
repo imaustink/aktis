@@ -43,6 +43,7 @@ package claudeauth
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -254,6 +255,7 @@ func jsNumber(raw json.RawMessage) float64 {
 }
 
 type oauthFields struct {
+	accessToken  string
 	refreshToken string
 	expiresAt    float64
 	hasExpiry    bool
@@ -281,7 +283,24 @@ func fieldsOf(inner *orderedObject) oauthFields {
 			f.refreshToken = s
 		}
 	}
+	if raw, ok := inner.get("accessToken"); ok {
+		var s string
+		if json.Unmarshal(raw, &s) == nil && len(raw) > 0 && raw[0] == '"' {
+			f.accessToken = s
+		}
+	}
 	return f
+}
+
+// HoldsAccessToken reports whether the blob's access token is token, in
+// constant time. "" never matches.
+func HoldsAccessToken(blob, token string) bool {
+	parsed, ok := readOauth(blob)
+	if !ok || token == "" {
+		return false
+	}
+	have := fieldsOf(parsed.inner).accessToken
+	return have != "" && subtle.ConstantTimeCompare([]byte(have), []byte(token)) == 1
 }
 
 func isoMillis(ms float64) string {

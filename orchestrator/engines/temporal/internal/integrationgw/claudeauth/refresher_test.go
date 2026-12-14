@@ -526,3 +526,38 @@ func TestEnsureFreshIsInertWhenDisabledAndForAMissingSubject(t *testing.T) {
 	assert.Empty(t, got)
 	assert.Zero(t, s.calls.Load())
 }
+
+// A refused access token forces a refresh only while it is the stored one;
+// a caller that doesn't know it (or knows an older one) forces nothing.
+func TestForceFreshRefreshesOnlyTheStoredRefusedToken(t *testing.T) {
+	store := newFakeStore(expiringIn(8 * time.Hour))
+	fresh := blobWith(map[string]any{"accessToken": "at-new"})
+	s := &fakeSerializer{fn: func() (string, error) {
+		store.put("github:alice", fresh)
+		return "", nil
+	}}
+	f := NewRefresher(RefresherOptions{Store: store, Serializer: s, Margin: margin, Logf: quiet})
+
+	for _, rejected := range []string{"", "at-guess", "at-ol"} {
+		got, err := f.ForceFresh(context.Background(), "github:alice", rejected)
+		require.NoError(t, err)
+		assert.Contains(t, got, `"at-old"`, rejected)
+	}
+	assert.Zero(t, s.calls.Load())
+
+	got, err := f.ForceFresh(context.Background(), "github:alice", "at-old")
+	require.NoError(t, err)
+	assert.Equal(t, fresh, got)
+	require.Equal(t, []time.Duration{forceMargin}, s.margins)
+
+	// Another caller refused with the same, now replaced, token gets the new
+	// one without a second refresh.
+	got, _ = f.ForceFresh(context.Background(), "github:alice", "at-old")
+	assert.Equal(t, fresh, got)
+	assert.EqualValues(t, 1, s.calls.Load())
+
+	// Refresh off: nothing is forced.
+	off := NewRefresher(RefresherOptions{Store: store, Serializer: s, Disabled: true, Logf: quiet})
+	_, _ = off.ForceFresh(context.Background(), "github:alice", "at-new")
+	assert.EqualValues(t, 1, s.calls.Load())
+}

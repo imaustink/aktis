@@ -391,13 +391,21 @@ Where the implementation refines or departs from the bullets above:
     placeholder never leaves the cluster. A placeholder in a URL query is
     refused (400). Token-shaped values in request bodies are not swapped.
   - The proxy redacts the real token from response headers and from
-    non-streaming response bodies on these destinations, and drops its cached
-    copy on a 401.
+    non-streaming response bodies on these destinations, and renews the login
+    on a 401 (below). It never injects the login into a request that would
+    mint a credential the pod keeps: a path naming an API key
+    (`/api/oauth/claude_cli/create_api_key`) or an OAuth grant endpoint
+    (`/v1/oauth/*`, `/oauth/*`, `/api/oauth/token`, `/api/oauth/authorize`)
+    is a 403. This is a denylist until a live run gives the route list an
+    allowlist needs.
   - Renewal. A linked login is renewed only by integration-gateway (its
     `claudeCredentialRefresh` workflow, one per subject): near expiry (10
     min) the proxy calls `POST /claude-auth/api/credential` with the run's
     grant (which reads only that subject's login, until the run's timeout
-    plus 15 min) and uses the fresh copy. A login the gateway cannot renew
+    plus 15 min) and uses the fresh copy. After a 401 it asks early, sending
+    the refused token as `rejectedAccessToken`; the gateway forces a refresh
+    only while that token is still the stored one. A 401 on the token a
+    forced refresh produced forces nothing more. A login the gateway cannot renew
     (refresh failed, or `GATEWAY_CLAUDE_CREDENTIAL_REFRESH=false`) and that
     has expired is a 503, not a stale copy. The pod no longer writes logins
     back; the old `/claude-auth/api/refresh` route stays only for runs
