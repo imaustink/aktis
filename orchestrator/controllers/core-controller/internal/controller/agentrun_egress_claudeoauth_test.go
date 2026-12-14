@@ -148,6 +148,26 @@ var _ = Describe("AgentRun Controller with a claudeOAuth egress auth", func() {
 		Expect(secrets[0].Name).To(Equal("KEEP"))
 	})
 
+	It("gives a secretEnv entry naming a static login's Secret key under another name the placeholder file", func() {
+		create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "static-login", Namespace: "default"}, Data: map[string][]byte{"login": []byte(realBlob)}})
+		c := aktisv1alpha2.EgressClaudeOAuth{SecretKeyRef: &aktisv1alpha2.SecretKeySelector{Name: "static-login", Key: "login"}}
+		run := &aktisv1alpha2.AgentRun{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "default"}}
+		rec := &AgentRunReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Egress: cfg}
+		pod := &egressPod{byEnv: map[string]string{}, bySecret: map[string]string{}}
+		Expect(rec.claudeOAuthPlaceholder(ctx, run, &aktisv1alpha2.AgentRevision{}, "default", c, func(string) (string, error) { return "", nil }, pod)).To(Succeed())
+		static, secrets, _ := pod.apply(nil, []aktisv1alpha2.SecretEnvVar{
+			{Name: "SOME_OTHER_NAME", SecretRef: aktisv1alpha2.SecretKeySelector{Name: "static-login", Key: "login"}},
+		})
+		Expect(secrets).To(BeEmpty())
+		env := map[string]string{}
+		for _, e := range static {
+			env[e.Name] = e.Value
+			Expect(e.Value).NotTo(ContainSubstring("REAL"))
+		}
+		Expect(env).To(HaveKey("SOME_OTHER_NAME"))
+		Expect(env["SOME_OTHER_NAME"]).To(ContainSubstring(aktisv1alpha2.ClaudeOAuthPlaceholder("default", c)))
+	})
+
 	It("builds a placeholder file without the real one, and from a flat one", func() {
 		c := aktisv1alpha2.EgressClaudeOAuth{SecretKeyRef: &aktisv1alpha2.SecretKeySelector{Name: "s", Key: "k"}}
 		var parsed map[string]map[string]any

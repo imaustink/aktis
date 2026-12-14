@@ -77,6 +77,12 @@ func (r *AgentRunReconciler) claudeOAuthPlaceholder(ctx context.Context, run *ak
 		}
 	}
 	file := ClaudePlaceholderCredentials(real, aktisv1alpha2.ClaudeOAuthPlaceholder(ns, c), aktisv1alpha2.ClaudeOAuthRefreshPlaceholder(ns, c))
+	if c.SecretKeyRef != nil && ns == run.Namespace {
+		// A secretEnv entry naming the same Secret key under another name
+		// gets the placeholder file too: the real login is the proxy's, and a
+		// copy in the pod could race it over the rotating refresh token.
+		pod.bySecret[c.SecretKeyRef.Name+"/"+c.SecretKeyRef.Key] = file
+	}
 	for _, env := range envs {
 		if !pod.hasExtraEnv(env) {
 			pod.extraEnv = append(pod.extraEnv, aktisv1alpha2.EnvVar{Name: env, Value: file})
