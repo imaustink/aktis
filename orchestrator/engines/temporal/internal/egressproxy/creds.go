@@ -88,13 +88,21 @@ type serviceAccountTokens struct {
 	now    func() time.Time
 	minted func()
 
-	mu       sync.Mutex
-	tokens   map[string]cachedToken
-	inflight map[string]*sync.Mutex
+	mu     sync.Mutex
+	tokens map[string]cachedToken
+	// inflight: one lock per pod being minted for, removed by the last
+	// goroutine to hold or wait on it (never by a sweep, which could drop a
+	// lock in use and let a second mint start alongside the first).
+	inflight map[string]*podMintLock
+}
+
+type podMintLock struct {
+	sync.Mutex
+	refs int // goroutines holding or waiting on it; guarded by serviceAccountTokens.mu
 }
 
 func newServiceAccountTokens(st Store) *serviceAccountTokens {
-	return &serviceAccountTokens{store: st, now: time.Now, tokens: map[string]cachedToken{}, inflight: map[string]*sync.Mutex{}}
+	return &serviceAccountTokens{store: st, now: time.Now, tokens: map[string]cachedToken{}, inflight: map[string]*podMintLock{}}
 }
 
 func (s *serviceAccountTokens) fresh(key string) (string, bool) {
@@ -121,14 +129,22 @@ func (s *serviceAccountTokens) token(ctx context.Context, run *agentRun) (string
 	}
 	lock, ok := s.inflight[key]
 	if !ok {
-		lock = &sync.Mutex{}
+		lock = &podMintLock{}
 		s.inflight[key] = lock
 	}
+	lock.refs++
 	s.mu.Unlock()
 
 	// One mint per pod at a time; whoever waited reuses the result.
 	lock.Lock()
-	defer lock.Unlock()
+	defer func() {
+		lock.Unlock()
+		s.mu.Lock()
+		if lock.refs--; lock.refs == 0 {
+			delete(s.inflight, key)
+		}
+		s.mu.Unlock()
+	}()
 	s.mu.Lock()
 	if t, ok := s.fresh(key); ok {
 		s.mu.Unlock()
@@ -148,7 +164,6 @@ func (s *serviceAccountTokens) token(ctx context.Context, run *agentRun) (string
 	for k, t := range s.tokens {
 		if !s.now().Before(t.expires) {
 			delete(s.tokens, k)
-			delete(s.inflight, k)
 		}
 	}
 	s.tokens[key] = cachedToken{token: tok, expires: expires}

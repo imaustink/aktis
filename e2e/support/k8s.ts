@@ -518,14 +518,6 @@ export async function withPortForward<T>(
   }
 }
 
-/**
- * The Agent a launched AgentRun is for (`spec.agentRef`).
- *
- * Needed by any spec whose turn reaches an agent through the PLANNER rather
- * than an EventTrigger's forced `agentRef`: a wrong selection otherwise fails as a bare
- * assertion about missing env vars, or as a wait that times out, with nothing
- * saying which agent actually ran.
- */
 /** An AgentRun as {@link runLaunchedDuring} first saw it. */
 export interface LaunchedRun {
   name: string;
@@ -587,6 +579,14 @@ export async function runLaunchedDuring<T>(
   return { run, result };
 }
 
+/**
+ * The Agent a launched AgentRun is for (`spec.agentRef`).
+ *
+ * Needed by any spec whose turn reaches an agent through the PLANNER rather
+ * than an EventTrigger's forced `agentRef`: a wrong selection otherwise fails as a bare
+ * assertion about missing env vars, or as a wait that times out, with nothing
+ * saying which agent actually ran.
+ */
 export async function agentRunAgentRef(agentRunName: string): Promise<string | undefined> {
   const cr = await kubectlJson<{ spec?: { agentRef?: string } }>(["get", "agentrun", agentRunName]);
   return cr.spec?.agentRef;

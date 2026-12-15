@@ -485,25 +485,34 @@ func (c *claudeLogins) loadLinked(ctx context.Context, creds *credentials, key s
 		c.asked[key] = c.now()
 	}
 	c.mu.Unlock()
+	// Without a renewal the run keeps the login it has, unless that has
+	// expired: an expired login the gateway can't renew is an error (the
+	// request gets a 502 naming why), not a stale copy (ADR 0065).
+	keep := func(why string) (*claudeLogin, error) {
+		if l.usable(c.now()) {
+			return l, nil
+		}
+		return nil, &credentialError{msg: fmt.Sprintf("claudeOAuth identityProvider %s: the linked login has expired and %s", provider, why)}
+	}
 	if throttled {
-		return l, nil
+		return keep("the gateway was asked to renew it less than " + claudeAskEvery.String() + " ago")
 	}
 	fresh, err := c.askGateway(ctx, run, rejected)
 	if err != nil {
 		c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "gateway", "outcome", "failed")
-		c.log.Warn("claudeOAuth: could not renew a linked login; serving the one the run has", "run", run.Metadata.Name, "provider", provider, "error", err.Error())
-		return l, nil
+		c.log.Warn("claudeOAuth: could not renew a linked login; serving the one the run has if it has not expired", "run", run.Metadata.Name, "provider", provider, "error", err.Error())
+		return keep("the gateway could not renew it: " + err.Error())
 	}
 	f, err := c.parse(fresh, "gateway")
 	if err != nil || f.expiresAt.Before(l.expiresAt) {
-		return l, nil
+		return keep("the gateway answered with no newer login")
 	}
 	if rejected != "" && f.accessToken == rejected {
 		// The gateway could not replace the refused token (refresh off, or
 		// it failed): not a renewal. claudeAskEvery spaces the next ask.
 		c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "gateway", "outcome", "unchanged")
 		c.log.Warn("claudeOAuth: the gateway answered a refused linked login with the same token", "run", run.Metadata.Name, "provider", provider)
-		return l, nil
+		return keep("the gateway answered with the same token")
 	}
 	if rejected != "" {
 		c.mu.Lock()
@@ -848,7 +857,10 @@ func (s *Server) claudeIntercept(w http.ResponseWriter, r *http.Request, id *run
 		claudeError(w, http.StatusBadRequest, "invalid_request", "aktis egress proxy: credentials are injected into the Authorization header only, never into a URL")
 		return true
 	}
-	if r.Method != http.MethodPost || r.URL.Path != claudeTokenPath {
+	// Matched the way the upstream will route it, as claudeMintsCredential
+	// does: a refresh sent to /v1/oauth/token/ or //V1/oauth/token is still
+	// the CLI's, and must not go upstream with the placeholder.
+	if r.Method != http.MethodPost || strings.ToLower(path.Clean("/"+r.URL.Path)) != claudeTokenPath {
 		return false
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxClaudeTokenBody+1))
@@ -973,8 +985,8 @@ func (s *Server) claudeResponse(key, token, placeholder string) func(*http.Respo
 	}
 }
 
-// redactReader replaces secret in a stream, holding back just enough to catch
-// one split across reads.
+// redactReader replaces secret in a stream, holding back only a tail that
+// could be the start of one split across reads.
 type redactReader struct {
 	src          io.ReadCloser
 	secret, repl []byte
@@ -993,11 +1005,13 @@ func (r *redactReader) Read(p []byte) (int, error) {
 			r.out = data
 			break
 		}
-		if keep := len(r.secret) - 1; len(data) > keep {
-			r.out = data[:len(data)-keep]
+		// Hold back only a tail that could be the start of the secret, so a
+		// streamed message whose end is not one goes out now, not with the
+		// next chunk.
+		keep := partialSuffix(data, r.secret)
+		r.out = data[:len(data)-keep]
+		if keep > 0 {
 			r.carry = append([]byte(nil), data[len(data)-keep:]...)
-		} else {
-			r.carry = data
 		}
 	}
 	if len(r.out) == 0 {
@@ -1009,3 +1023,18 @@ func (r *redactReader) Read(p []byte) (int, error) {
 }
 
 func (r *redactReader) Close() error { return r.src.Close() }
+
+// partialSuffix is the length of the longest proper prefix of secret that
+// data ends with.
+func partialSuffix(data, secret []byte) int {
+	n := len(secret) - 1
+	if n > len(data) {
+		n = len(data)
+	}
+	for ; n > 0; n-- {
+		if bytes.Equal(data[len(data)-n:], secret[:n]) {
+			return n
+		}
+	}
+	return 0
+}

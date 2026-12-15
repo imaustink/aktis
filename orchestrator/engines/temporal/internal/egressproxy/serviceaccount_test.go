@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -217,5 +218,66 @@ func TestK8sStoreServiceAccountToken(t *testing.T) {
 	}
 	if _, _, err := s.ServiceAccountToken(context.Background(), "elsewhere", pod, time.Hour); err == nil {
 		t.Fatal("minted outside the served namespace")
+	}
+}
+
+// blockingMints is a store whose TokenRequests for one pod wait for release.
+type blockingMints struct {
+	*fakeStore
+	pod     string
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingMints) ServiceAccountToken(ctx context.Context, ns string, pod *runPod, ttl time.Duration) (string, time.Time, error) {
+	if pod.UID == b.pod {
+		b.started <- struct{}{}
+		<-b.release
+	}
+	return b.fakeStore.ServiceAccountToken(ctx, ns, pod, ttl)
+}
+
+// Dropping expired tokens never drops a pod's mint lock that is in use: a
+// mint finishing for another pod must not let a second mint for a pod start
+// alongside the first.
+func TestServiceAccountTokenSweepKeepsLocksInUse(t *testing.T) {
+	fs := newFakeStore()
+	st := &blockingMints{fakeStore: fs, pod: "uid-p", started: make(chan struct{}, 4), release: make(chan struct{})}
+	fs.setPod("run-p", &runPod{Name: "p", UID: "uid-p", ServiceAccount: "sa"})
+	fs.setPod("run-q", &runPod{Name: "q", UID: "uid-q", ServiceAccount: "sa"})
+	runP, runQ := fs.addRun("run-p", false, nil), fs.addRun("run-q", false, nil)
+	s := newServiceAccountTokens(st)
+	// P's token has expired, so a sweep would pick its key.
+	s.tokens[testNS+"/sa/uid-p"] = cachedToken{token: "old", expires: time.Now().Add(-time.Minute)}
+
+	var wg sync.WaitGroup
+	mintP := func() {
+		defer wg.Done()
+		if _, err := s.token(context.Background(), runP); err != nil {
+			t.Error(err)
+		}
+	}
+	wg.Add(1)
+	go mintP() // A: holds P's lock, blocked in the TokenRequest
+	<-st.started
+	if _, err := s.token(context.Background(), runQ); err != nil { // B: sweeps
+		t.Fatal(err)
+	}
+	wg.Add(1)
+	go mintP() // C: must wait for A, not mint alongside it
+	select {
+	case <-st.started:
+		t.Fatal("a second mint for the pod started while the first was in flight")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(st.release)
+	wg.Wait()
+	if n := len(fs.mints()); n != 2 {
+		t.Fatalf("mints: %v, want one for each pod", fs.mints())
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.inflight) != 0 {
+		t.Fatalf("locks left behind: %v", s.inflight)
 	}
 }

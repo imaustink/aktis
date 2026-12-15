@@ -407,7 +407,9 @@ Where the implementation refines or departs from the bullets above:
     only while that token is still the stored one. A 401 on the token a
     forced refresh produced forces nothing more. A login the gateway cannot renew
     (refresh failed, or `GATEWAY_CLAUDE_CREDENTIAL_REFRESH=false`) and that
-    has expired is a 503, not a stale copy. The pod no longer writes logins
+    has expired is refused, not served stale: the gateway answers 503 and
+    the proxy fails the request (and the CLI's own refresh) with a 502
+    naming why, as for any credential it can't get. The pod no longer writes logins
     back; the old `/claude-auth/api/refresh` route stays only for runs
     launched before the upgrade, behind integration-gateway
     `claudeAuth.acceptLegacyRefresh`, and goes in the next release. A static login

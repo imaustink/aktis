@@ -365,7 +365,10 @@ func TestClaudeOAuthAnswersTheCLIsRefreshLocally(t *testing.T) {
 
 	post := func(origin, ctype, body string) (int, string) {
 		t.Helper()
-		res, err := c.Post(origin+"/v1/oauth/token", ctype, strings.NewReader(body))
+		if !strings.Contains(strings.TrimPrefix(origin, "https://"), "/") {
+			origin += "/v1/oauth/token"
+		}
+		res, err := c.Post(origin, ctype, strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -377,6 +380,9 @@ func TestClaudeOAuthAnswersTheCLIsRefreshLocally(t *testing.T) {
 	for _, tc := range []struct{ origin, ctype, body string }{
 		{"https://platform.claude.com", "application/json", `{"grant_type":"refresh_token","refresh_token":"` + refresh + `","client_id":"` + ClaudeClientID + `"}`},
 		{"https://console.anthropic.com", "application/x-www-form-urlencoded", "grant_type=refresh_token&refresh_token=" + refresh + "&client_id=" + ClaudeClientID},
+		// Matched the way the upstream routes it, not only verbatim.
+		{"https://platform.claude.com//v1/oauth/token", "application/json", `{"grant_type":"refresh_token","refresh_token":"` + refresh + `"}`},
+		{"https://platform.claude.com/V1/OAuth/Token/", "application/json", `{"grant_type":"refresh_token","refresh_token":"` + refresh + `"}`},
 	} {
 		code, body := post(tc.origin, tc.ctype, tc.body)
 		if code != 200 || strings.Contains(body, "REAL") {
@@ -1077,4 +1083,85 @@ func TestClaudeOAuthLinked401ForcesTheGateway(t *testing.T) {
 	if up.last().auth != "Bearer sk-ant-oat-NEW-1" {
 		t.Fatalf("upstream got %q", up.last().auth)
 	}
+}
+
+// An expired linked login the gateway can't renew is a 502 naming why, not a
+// stale copy injected for upstream 401s, and the CLI's own refresh fails too
+// instead of being answered with placeholders it would retry with (ADR 0065).
+func TestClaudeOAuthExpiredLinkedLoginTheGatewayCantRenewFails(t *testing.T) {
+	up := newClaudeUpstream(t)
+	gw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "refresh is off", http.StatusServiceUnavailable)
+	}))
+	defer gw.Close()
+	st := newFakeStore()
+	h := newClaudeHarness(t, st, up, gw.Client(), "", "")
+	st.mu.Lock()
+	st.idps[testNS+"/claude-remote"] = &identityProvider{}
+	st.idps[testNS+"/claude-remote"].Spec.EnvVar = "CLAUDE_LOGIN_CREDENTIALS_JSON"
+	st.mu.Unlock()
+	login := egressClaudeOAuth{IdentityProvider: "claude-remote"}
+	claudePolicy(st, "claude", login, "https://api.anthropic.com", "https://platform.claude.com")
+	st.setSecret("run-creds", "login", claudeFile("sk-ant-oat-EXPIRED", "sk-ant-ort-EXPIRED", time.Now().Add(-time.Minute)))
+	st.setSecret("run-creds", "url", gw.URL+"/claude-auth/api/credential")
+	st.setSecret("run-creds", "grant", "grant-1")
+	run := st.addRun("run-a", false, nil, "claude")
+	run.Spec.SecretEnv = []secretEnvVar{
+		{Name: "CLAUDE_LOGIN_CREDENTIALS_JSON", SecretRef: secretKeySelector{Name: "run-creds", Key: "login"}},
+		{Name: claudeGrantURLEnv, SecretRef: secretKeySelector{Name: "run-creds", Key: "url"}},
+		{Name: claudeGrantTokenEnv, SecretRef: secretKeySelector{Name: "run-creds", Key: "grant"}},
+	}
+	hdr := map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}
+	c := h.runClient("run-a")
+
+	n := up.count()
+	// The first asks the gateway; the second is inside claudeAskEvery.
+	for i := 0; i < 2; i++ {
+		code, body := get(t, c, "https://api.anthropic.com/v1/x", hdr)
+		if code != http.StatusBadGateway || !strings.Contains(body, "expired") || up.count() != n {
+			t.Fatalf("request %d: %d %q, upstream saw %d", i, code, body, up.count()-n)
+		}
+	}
+	res, err := c.Post("https://platform.claude.com/v1/oauth/token", "application/json",
+		strings.NewReader(`{"grant_type":"refresh_token","refresh_token":"`+claudeOAuthRefreshPlaceholder(testNS, login)+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadGateway || strings.Contains(string(b), "aktis-placeholder") || up.count() != n {
+		t.Fatalf("CLI refresh: %d %q", res.StatusCode, b)
+	}
+}
+
+// A chunk that does not end in the start of the secret goes out at once, not
+// with the next one: a streamed response is not held back.
+func TestRedactReaderDoesNotHoldBackStreamedChunks(t *testing.T) {
+	secret := "sk-ant-oat-REALTOKEN"
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	r := &redactReader{src: pr, secret: []byte(secret), repl: []byte("X")}
+	readOne := func(write, want string) {
+		t.Helper()
+		go func() { _, _ = pw.Write([]byte(write)) }()
+		got := make(chan string, 1)
+		go func() {
+			buf := make([]byte, 64)
+			n, _ := r.Read(buf)
+			got <- string(buf[:n])
+		}()
+		select {
+		case g := <-got:
+			if g != want {
+				t.Fatalf("read %q, want %q", g, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%q was held back", write)
+		}
+	}
+	readOne(`{"event":"a"}`+"\n", `{"event":"a"}`+"\n")
+	// A tail that may begin the secret waits for the next chunk ...
+	readOne(`{"t":"`+secret+`"} sk-ant`, `{"t":"X"} `)
+	// ... which completes it, or shows it was not the secret.
+	readOne(`-oat-REALTOKEN!`, `X!`)
 }
