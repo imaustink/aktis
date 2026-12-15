@@ -62,8 +62,8 @@ func main() {
 			callbackAddr = ":8081"
 		}
 		// Runs launched before per-run callback keys hold the master key;
-		// accept it until they have finished (on unless set to false).
-		acceptMaster := os.Getenv("CALLBACK_ACCEPT_MASTER_KEY") != "false"
+		// accept it only when asked to, for the upgrade (off unless "true").
+		acceptMaster := os.Getenv("CALLBACK_ACCEPT_MASTER_KEY") == "true"
 		callback := gateway.NewCallbackServer(c, secret).WithMasterKeyFallback(acceptMaster)
 		if acceptMaster {
 			log.Printf("callback bridge also accepts master-key signatures (CALLBACK_ACCEPT_MASTER_KEY); turn this off once runs launched before the upgrade have finished")

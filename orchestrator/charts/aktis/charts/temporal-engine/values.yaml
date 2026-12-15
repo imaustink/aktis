@@ -54,13 +54,15 @@ callback:
   secretKey: AGENT_CALLBACK_SECRET
   # Upgrade from a release before per-run callback keys: pods launched by the
   # old worker (agent runs and tool Jobs still running at upgrade time) sign
-  # with the master key itself. While this is true the gateway accepts that
-  # too, logging and counting each one ("accepted a master-key signature").
-  # Set it to false once no run launched before the upgrade is still going
-  # (the log line stops appearing): until then, a pod holding the master key
-  # can sign for any run. Upgrade the gateway together with, or before, the
-  # worker: an old gateway refuses the per-run keys a new worker hands out.
-  acceptMasterKey: true
+  # with the master key itself, and the gateway refuses that with 401 unless
+  # this is true. To let those runs finish, set it to true for the upgrade.
+  # The gateway then accepts master-key signatures as well, logging and
+  # counting each one ("accepted a master-key signature"). Set it back to
+  # false once that log line stops. While it is true, any pod holding the
+  # master key can sign for any run. Upgrade the gateway together with, or
+  # before, the worker: an old gateway refuses the per-run keys a new worker
+  # hands out.
+  acceptMasterKey: false
   # Empty derives the in-cluster Service URL for this release.
   baseURL: ""
 

@@ -99,7 +99,7 @@ spec:
                   name: {{ .Values.callback.secretName }}
                   key: {{ .Values.callback.secretKey }}
             # Also accept the master key itself, for runs launched before
-            # per-run keys (their pods hold it). Off once those have finished.
+            # per-run keys (their pods hold it). On only for the upgrade.
             - name: CALLBACK_ACCEPT_MASTER_KEY
               value: {{ .Values.callback.acceptMasterKey | quote }}
             {{- end }}
