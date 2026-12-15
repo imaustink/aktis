@@ -718,6 +718,73 @@ func TestClaudeOAuthUnwrittenLoginIsWrittenBackNotReplaced(t *testing.T) {
 	}
 }
 
+// A replica that refreshed a login but could not write it back keeps the
+// Secret's lease past claudeLeaseDuration, so another replica does not
+// refresh the spent token (invalid_grant, or the whole token family revoked
+// as a reuse). It writes the login back after claudeAskEvery, not after
+// claudeRecheck.
+func TestClaudeOAuthUnwrittenLoginKeepsTheLease(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-1")
+	st := newWritableStore()
+	h1 := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	h2 := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-2")
+	var mu sync.Mutex
+	now := time.Now()
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	h1.server.creds.claude.now = clock
+	h2.server.creds.claude.now = clock
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", now.Add(time.Minute)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	hdr := map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}
+	exchanges := func() int { te.mu.Lock(); defer te.mu.Unlock(); return te.calls }
+	secret := func() (*claudeLogin, string) {
+		sec, err := st.SecretObject(context.Background(), testNS, "claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := parseClaudeLogin(string(sec.Data["login"]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l, sec.Annotations[ClaudeLeaseAnnotation]
+	}
+
+	st.failDataWrites.Store(true)
+	if code, _ := get(t, h1.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-NEW-1" {
+		t.Fatalf("proxy-1: %d with %q", code, up.last().auth)
+	}
+	if l, lease := secret(); l.refreshToken != "sk-ant-ort-1" || !strings.HasPrefix(lease, "proxy-1 ") {
+		t.Fatalf("after the failed write-back the Secret holds %q, lease %q", l.refreshToken, lease)
+	}
+
+	// Past claudeLeaseDuration proxy-2 sees the spent login, still due. It
+	// serves what the Secret holds without refreshing it.
+	advance(claudeLeaseDuration + 30*time.Second)
+	if code, _ := get(t, h2.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr); code != 200 {
+		t.Fatalf("proxy-2: %d", code)
+	}
+	if n := exchanges(); n != 1 {
+		t.Fatalf("another replica exchanged the spent refresh token: %d exchanges", n)
+	}
+
+	// Writes work again: proxy-1's next request writes the login back
+	// (claudeAskEvery has passed, claudeRecheck has not) and frees the lease.
+	st.failDataWrites.Store(false)
+	if code, _ := get(t, h1.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-NEW-1" {
+		t.Fatalf("proxy-1 after writes recovered: %d with %q", code, up.last().auth)
+	}
+	if l, lease := secret(); l.refreshToken != "sk-ant-ort-ROTATED-1" || lease != "" {
+		t.Fatalf("the Secret was not repaired: %q, lease %q", l.refreshToken, lease)
+	}
+	if n := exchanges(); n != 1 {
+		t.Fatalf("%d exchanges, want 1", n)
+	}
+}
+
 func TestClaudeOAuthRejectedRefreshKeepsTheStoredLogin(t *testing.T) {
 	up := newClaudeUpstream(t)
 	te := newTokenEndpoint(t, "sk-ant-ort-someone-elses")

@@ -2,17 +2,20 @@ package egressproxy
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -72,6 +75,9 @@ type fakePocketID struct {
 	wantBE   bool
 	ttl      time.Duration
 	finishIn time.Duration // a slow finish, to make logins overlap
+	// appURL is Pocket ID's APP_URL, the origin a login must name. Empty:
+	// the fake's own address.
+	appURL string
 
 	mu           sync.Mutex
 	challenges   map[string]string // __Host-session -> challenge
@@ -98,7 +104,12 @@ func newFakePocketID(t *testing.T, pub *ecdsa.PublicKey, credID []byte, configur
 	return f
 }
 
-func (f *fakePocketID) origin() string { return "https://" + f.Listener.Addr().String() }
+func (f *fakePocketID) origin() string {
+	if f.appURL != "" {
+		return f.appURL
+	}
+	return "https://" + f.Listener.Addr().String()
+}
 
 func (f *fakePocketID) pool() *x509.CertPool {
 	p := x509.NewCertPool()
@@ -406,6 +417,30 @@ func TestPocketIDPasskeySignsInAndInjectsOnlyOnItsPaths(t *testing.T) {
 	}
 	if starts, logins := f.counts(); starts != 1 || logins != 1 {
 		t.Fatalf("starts, logins = %d, %d, want 1, 1", starts, logins)
+	}
+}
+
+// On the scheme's default port the origin a login names is APP_URL as a
+// browser serializes it, with no ":443" (the intercept drops the default port
+// from the target), or Pocket ID refuses the assertion. The other tests run
+// the fake on a non-default port, where the port belongs in the origin.
+func TestPocketIDPasskeyOriginOnTheDefaultPort(t *testing.T) {
+	passkey, pub, credID := testPasskey(t, nil)
+	f := newFakePocketID(t, pub, credID, func(f *fakePocketID) { f.appURL = "https://pocket-id.example.com" })
+	h := newHarness(t, f.pool(), nil)
+	addr := f.Listener.Addr().String()
+	h.server.upstream.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	h.server.upstream.TLSClientConfig = &tls.Config{RootCAs: f.pool(), ServerName: "example.com"}
+	h.store.setSecret("glyph-agent-passkey", "credential.json", passkey)
+	pocketPolicy(h, f)
+	h.store.addRun("run-a", false, nil, "pocket-id")
+	if res, body := send(t, h.runClient("run-a"), http.MethodGet, "https://pocket-id.example.com/api/users/me", ""); res.StatusCode != 200 || !strings.HasPrefix(body, "ok ") {
+		t.Fatalf("%d %q", res.StatusCode, body)
+	}
+	if !strings.Contains(f.last().cookie, pocketIDAccessCookie+"=") {
+		t.Fatalf("no session injected: %q", f.last().cookie)
 	}
 }
 

@@ -279,6 +279,14 @@ spec:
             {{- $gwName := $gw.fullnameOverride | default (ternary .Release.Name (printf "%s-%s" .Release.Name $gwBase) (contains $gwBase .Release.Name)) | trunc 63 | trimSuffix "-" }}
             {{- $gwPort := (($gw.service | default dict).port) | default 8090 }}
             {{- $credURL = printf "http://%s.%s.svc:%v/claude-auth/api/credential" $gwName .Release.Namespace $gwPort }}
+            {{- /* A run's credential grant lasts as long as its AgentRun only
+              when the run can own the grant's Secret, which an ownerReference
+              allows only within one namespace. The gateway keeps grants in its
+              own namespace, so with runs elsewhere every linked Claude login
+              would stop renewing 30 minutes into its run. */}}
+            {{- if and (($gw.identityLink | default dict).enabled) (ne $runNS .Release.Namespace) }}
+            {{- fail (printf "egress.runNamespace (%s) must be the release namespace (%s) while integration-gateway.identityLink is enabled: the gateway keeps each run's credential grant there, and a run in another namespace cannot own it, so its linked Claude login stops renewing after 30 minutes. Keep temporal-engine.catalog.namespace (and egress.runNamespace) empty or set to the release namespace." $runNS .Release.Namespace) }}
+            {{- end }}
             {{- end }}
             {{- with $credURL }}
             - name: CLAUDE_CREDENTIAL_URL

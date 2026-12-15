@@ -376,7 +376,10 @@ egress:
   # and credential Secrets) live: the engine's catalog namespace. Empty:
   # temporal-engine.catalog.namespace, else the release namespace. Set it
   # only when the engine is deployed separately; it must match the namespace
-  # the engine creates AgentRuns in.
+  # the engine creates AgentRuns in. With integration-gateway.identityLink
+  # enabled it must also be the release namespace (the chart refuses
+  # otherwise): a run owns its credential grant, which the gateway keeps in
+  # the release namespace, and an ownerReference cannot cross namespaces.
   runNamespace: ""
   resources:
     requests:
