@@ -419,6 +419,8 @@ type tokenEndpoint struct {
 	current string // the one live refresh token
 	calls   int
 	bodies  []map[string]string
+	// during, if set, runs while an exchange is in flight, before it answers.
+	during func()
 }
 
 func newTokenEndpoint(t *testing.T, refresh string) *tokenEndpoint {
@@ -430,6 +432,12 @@ func newTokenEndpoint(t *testing.T, refresh string) *tokenEndpoint {
 			return
 		}
 		time.Sleep(100 * time.Millisecond) // widen the race window
+		e.mu.Lock()
+		during := e.during
+		e.mu.Unlock()
+		if during != nil {
+			during()
+		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		e.calls++
@@ -782,6 +790,63 @@ func TestClaudeOAuthUnwrittenLoginKeepsTheLease(t *testing.T) {
 	}
 	if n := exchanges(); n != 1 {
 		t.Fatalf("%d exchanges, want 1", n)
+	}
+}
+
+// The refresh lease outlasts everything a refresh does under it, with room
+// for clock skew, so it cannot lapse while the Secret still holds the
+// refresh token being spent. Waiting on another replica's lease stays
+// shorter than the lease, and a repair lease is told apart from it.
+func TestClaudeOAuthLeaseCoversTheRefresh(t *testing.T) {
+	if work := claudeExchangeBudget + claudeWriteBackBudget; claudeLeaseDuration < work+time.Minute {
+		t.Fatalf("claudeLeaseDuration %v leaves under a minute of skew margin over the exchange and write-back (%v)", claudeLeaseDuration, work)
+	}
+	if claudeLeaseWait >= claudeLeaseDuration {
+		t.Fatalf("claudeLeaseWait %v is not shorter than claudeLeaseDuration %v", claudeLeaseWait, claudeLeaseDuration)
+	}
+	if claudeRepairLease <= claudeLeaseDuration+10*time.Second {
+		t.Fatalf("claudeRepairLease %v can't be told apart from a refresh lease (%v)", claudeRepairLease, claudeLeaseDuration)
+	}
+}
+
+// A login written to the Secret while this replica's exchange is in flight
+// (here an operator re-linking by hand) is newer than the token the exchange
+// spent: the write-back's Conflict retry keeps it rather than overwriting it.
+func TestClaudeOAuthWriteBackKeepsALoginWrittenMeanwhile(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-1")
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", time.Now().Add(time.Minute)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	relinked := claudeFile("sk-ant-oat-RELINKED", "sk-ant-ort-RELINKED", time.Now().Add(8*time.Hour))
+	te.during = func() {
+		sec, err := st.SecretObject(context.Background(), testNS, "claude")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		sec.Data["login"] = []byte(relinked)
+		if _, err := st.UpdateSecret(context.Background(), sec); err != nil {
+			t.Error(err)
+		}
+	}
+
+	hdr := map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}
+	if code, _ := get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-RELINKED" {
+		t.Fatalf("got %d with %q, want the re-linked login", code, up.last().auth)
+	}
+	sec, err := st.SecretObject(context.Background(), testNS, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(sec.Data["login"]) != relinked {
+		t.Fatalf("the write-back overwrote the re-linked login: %s", sec.Data["login"])
+	}
+	if lease := sec.Annotations[ClaudeLeaseAnnotation]; lease != "" {
+		t.Fatalf("the lease was left behind: %q", lease)
 	}
 }
 

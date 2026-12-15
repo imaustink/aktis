@@ -87,7 +87,19 @@ const (
 	// not renew, and retrying a Secret login whose refresh failed.
 	claudeAskEvery = 30 * time.Second
 	// claudeLeaseDuration bounds how long a refresh may hold a Secret's lease.
-	claudeLeaseDuration = time.Minute
+	// It covers the whole exchange and write-back that follow the lease
+	// (each on its own budget) plus claudeLeaseSkew, so the lease cannot
+	// lapse, by another replica's clock, while the Secret still holds the
+	// refresh token this replica is spending.
+	claudeLeaseDuration = claudeExchangeBudget + claudeWriteBackBudget + claudeLeaseSkew
+	// claudeLeaseSkew is the margin a lease keeps for clock skew between
+	// replicas and for the API server's latency on the lease write itself.
+	claudeLeaseSkew = time.Minute
+	// claudeLeaseWait is how long a load waits for another replica's refresh
+	// before serving what the Secret holds: that refresh's exchange and
+	// write-back, and a little more. Shorter than claudeLeaseDuration, so a
+	// request is not held for the lease's skew margin.
+	claudeLeaseWait = claudeExchangeBudget + claudeWriteBackBudget + 10*time.Second
 	// claudeRepairLease is how long a replica holds a Secret's lease after it
 	// refreshed the login but could not write it back. The Secret's refresh
 	// token is spent, so no other replica may refresh it. The lease is
@@ -595,7 +607,12 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 		}
 		return c.parse(string(raw), source)
 	}
-	deadline := c.now().Add(claudeLeaseDuration + 10*time.Second)
+	start := c.now()
+	// Wait for another replica's refresh until deadline. A lease that ends
+	// after horizon was not taken for a refresh (claudeLeaseDuration) but is
+	// held over a login its holder could not write back (claudeRepairLease).
+	deadline := start.Add(claudeLeaseWait)
+	horizon := start.Add(claudeLeaseDuration + 10*time.Second)
 	for {
 		sec, err := c.writer.SecretObject(ctx, ns, ref.Name)
 		if err != nil {
@@ -635,7 +652,7 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 			// that outlasts the wait is one held over a login its holder
 			// could not write back (claudeRepairLease): serve what the
 			// Secret holds rather than wait for it.
-			if now.After(deadline) || until.After(deadline) {
+			if now.After(deadline) || until.After(horizon) {
 				c.backOff(key)
 				return l, nil
 			}
@@ -731,7 +748,7 @@ func (c *claudeLogins) refreshLeased(ctx context.Context, key string, sec *corev
 			if fresh.refreshToken != l.refreshToken {
 				fresh.from = l.refreshToken
 			}
-			return c.writeBack(ctx, key, sec, ref, newRaw, fresh)
+			return c.writeBack(ctx, key, sec, ref, l.refreshToken, newRaw, fresh, source)
 		}
 	}
 	c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "failed")
@@ -741,8 +758,13 @@ func (c *claudeLogins) refreshLeased(ctx context.Context, key string, sec *corev
 	return l, nil
 }
 
-// writeBack stores a rotated login in its Secret, releasing the lease.
-func (c *claudeLogins) writeBack(ctx context.Context, key string, sec *corev1.Secret, ref secretKeySelector, newRaw string, fresh *claudeLogin) (*claudeLogin, error) {
+// writeBack stores a rotated login in its Secret, releasing the lease. spent
+// is the refresh token the exchange used: after a Conflict the login is
+// written only over a Secret that still holds it. A Secret that holds
+// anything else was written by someone else meanwhile (a re-link, a hand
+// rotation, or another replica after this lease lapsed); its login is newer
+// than the token this exchange started from, so it is kept and served.
+func (c *claudeLogins) writeBack(ctx context.Context, key string, sec *corev1.Secret, ref secretKeySelector, spent, newRaw string, fresh *claudeLogin, source string) (*claudeLogin, error) {
 	c.mu.Lock()
 	delete(c.failedAt, key)
 	c.mu.Unlock()
@@ -769,6 +791,15 @@ func (c *claudeLogins) writeBack(ctx context.Context, key string, sec *corev1.Se
 		}
 		if cur, err = c.writer.SecretObject(ctx, sec.Namespace, sec.Name); err != nil {
 			break
+		}
+		if held, perr := c.parse(string(cur.Data[ref.Key]), source); perr != nil || held.refreshToken != spent {
+			c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "superseded")
+			c.log.Warn("claudeOAuth: the Secret was written during a refresh; keeping its login and dropping the refreshed one", "secret", sec.Namespace+"/"+sec.Name)
+			c.releaseLease(ctx, cur)
+			if perr != nil {
+				return nil, perr
+			}
+			return held, nil
 		}
 	}
 	c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "unpersisted")
