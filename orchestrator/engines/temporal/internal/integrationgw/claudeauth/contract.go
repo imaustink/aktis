@@ -152,8 +152,13 @@ type SweepListing struct {
 // inside that workflow, whose per-subject id is the whole of the
 // serialization: two concurrent refreshes would each spend the same refresh
 // token. Implemented by this package's port of ClaudeCredentialRenewer.
+//
+// rejected, when set, is the AccessTokenFingerprint of an access token
+// refused upstream: the stored credential is refreshed while it still holds
+// that token, due or not. It is checked against the store inside the
+// serialized refresh, so callers refused with one token rotate it once.
 type Renewer interface {
-	Renew(ctx context.Context, subject string, margin time.Duration) (RenewResult, error)
+	Renew(ctx context.Context, subject string, margin time.Duration, rejected string) (RenewResult, error)
 	Due(ctx context.Context, margin time.Duration) (SweepListing, error)
 }
 
@@ -161,7 +166,7 @@ type Renewer interface {
 // It returns the blob to serve when the store does not have it (refreshed,
 // but it would not persist); "" means read the store again. Implemented by
 // package runs over the subject's Temporal workflow; consumed by this
-// package's read-path refresher.
+// package's read-path refresher. rejected is as for Renewer.Renew.
 type RefreshSerializer interface {
-	Refresh(ctx context.Context, subject string, margin time.Duration) (credentialsJSON string, err error)
+	Refresh(ctx context.Context, subject string, margin time.Duration, rejected string) (credentialsJSON string, err error)
 }

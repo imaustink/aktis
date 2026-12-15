@@ -65,7 +65,7 @@ func NewRenewer(o RenewerOptions) *CredentialRenewer {
 }
 
 // Renew implements Renewer.
-func (r *CredentialRenewer) Renew(ctx context.Context, subject string, margin time.Duration) (RenewResult, error) {
+func (r *CredentialRenewer) Renew(ctx context.Context, subject string, margin time.Duration, rejected string) (RenewResult, error) {
 	for {
 		r.mu.Lock()
 		pending, busy := r.inFlight[subject]
@@ -79,7 +79,7 @@ func (r *CredentialRenewer) Renew(ctx context.Context, subject string, margin ti
 				r.mu.Unlock()
 				close(done)
 			}()
-			return r.renewOnce(ctx, subject, margin)
+			return r.renewOnce(ctx, subject, margin, rejected)
 		}
 		r.mu.Unlock()
 		select {
@@ -90,7 +90,7 @@ func (r *CredentialRenewer) Renew(ctx context.Context, subject string, margin ti
 	}
 }
 
-func (r *CredentialRenewer) renewOnce(ctx context.Context, subject string, margin time.Duration) (RenewResult, error) {
+func (r *CredentialRenewer) renewOnce(ctx context.Context, subject string, margin time.Duration, rejected string) (RenewResult, error) {
 	if r.o.Disabled {
 		return RenewResult{Status: StatusDisabled}, nil
 	}
@@ -102,7 +102,12 @@ func (r *CredentialRenewer) renewOnce(ctx context.Context, subject string, margi
 		return RenewResult{Status: StatusMissing}, nil
 	}
 	blob := rec.CredentialsJSON
-	if !NeedsRefresh(blob, margin, r.o.Now()) {
+	// A refused token forces a refresh only while it is still the stored
+	// one: checked here, against the store and inside the serialization, so
+	// that callers refused with the same token, queued behind one another,
+	// rotate the login once between them.
+	refused := rejected != "" && HoldsAccessTokenFingerprint(blob, rejected)
+	if !refused && !NeedsRefresh(blob, margin, r.o.Now()) {
 		return RenewResult{Status: StatusNotNeeded}, nil
 	}
 
@@ -282,17 +287,16 @@ func (f *Refresher) EnsureFresh(ctx context.Context, subject string) (string, er
 	return call.blob, nil
 }
 
-// forceMargin makes a stored login due whatever its expiry says: a margin
-// no access token outlives.
-const forceMargin = 100 * 365 * 24 * time.Hour
-
 // ForceFresh is EnsureFresh for a caller that was refused with the stored
 // access token (docs/adr/0065 §5: the egress proxy, after a 401 from
 // Anthropic): when the stored blob still holds rejected, it is refreshed
 // through the serializer even though it isn't due. When it holds another
 // token (a refresh already replaced it) that one is served, so callers that
 // were refused with one token cause one refresh between them, and a caller
-// that doesn't know the stored token can force nothing.
+// that doesn't know the stored token can force nothing. The check here only
+// saves a workflow start: the one that counts is repeated inside the
+// serialized refresh (Renewer.Renew), which is what holds concurrent callers
+// to one rotation.
 func (f *Refresher) ForceFresh(ctx context.Context, subject, rejected string) (string, error) {
 	rec, err := f.o.Store.Get(ctx, subject, KindLogin)
 	if err != nil {
@@ -310,14 +314,14 @@ func (f *Refresher) ForceFresh(ctx context.Context, subject, rejected string) (s
 		return blob, nil
 	}
 	f.o.Logf("[claude-refresh] %s's access token was refused upstream; refreshing it before it is due", subject)
-	return f.refreshWith(ctx, subject, blob, forceMargin), nil
+	return f.refreshWith(ctx, subject, blob, AccessTokenFingerprint(rejected)), nil
 }
 
 func (f *Refresher) refresh(ctx context.Context, subject, blob string) string {
-	return f.refreshWith(ctx, subject, blob, f.o.Margin)
+	return f.refreshWith(ctx, subject, blob, "")
 }
 
-func (f *Refresher) refreshWith(ctx context.Context, subject, blob string, margin time.Duration) (out string) {
+func (f *Refresher) refreshWith(ctx context.Context, subject, blob, rejected string) (out string) {
 	defer func() {
 		// A panicking serializer must not strand the callers sharing this
 		// refresh, nor cost the caller its stored credential.
@@ -326,7 +330,7 @@ func (f *Refresher) refreshWith(ctx context.Context, subject, blob string, margi
 			out = blob
 		}
 	}()
-	live, err := f.o.Serializer.Refresh(ctx, subject, margin)
+	live, err := f.o.Serializer.Refresh(ctx, subject, f.o.Margin, rejected)
 	if err != nil {
 		// Never fall back to refreshing here: an unserialized refresh is the
 		// rotation race this all exists to prevent. The stored blob is what

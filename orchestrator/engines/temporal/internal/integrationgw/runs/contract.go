@@ -204,6 +204,11 @@ type ConflictSweepInput struct {
 type ClaudeCredentialRefreshInput struct {
 	Subject  string `json:"subject"`
 	MarginMs int64  `json:"marginMs"`
+	// RejectedAccessTokenSHA256 is set by a caller whose access token was
+	// refused upstream: claudeauth.AccessTokenFingerprint of that token (never
+	// the token). The refresh runs, due or not, while the stored credential
+	// still holds it.
+	RejectedAccessTokenSHA256 string `json:"rejectedAccessTokenSha256,omitempty"`
 }
 
 // RefreshFailed is ClaudeCredentialRefreshResult.Status for a refresh whose

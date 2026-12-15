@@ -204,7 +204,7 @@ func (a *ClaudeActivities) RefreshClaudeCredential(ctx context.Context, in Claud
 	if a.Renewer == nil {
 		return ClaudeCredentialRefreshResult{Status: string(claudeauth.StatusDisabled)}, nil
 	}
-	r, err := a.Renewer.Renew(ctx, in.Subject, ms(in.MarginMs))
+	r, err := a.Renewer.Renew(ctx, in.Subject, ms(in.MarginMs), in.RejectedAccessTokenSHA256)
 	if err != nil {
 		return ClaudeCredentialRefreshResult{}, err
 	}
@@ -271,12 +271,16 @@ func (t *TemporalClaudeCredentials) logf(format string, args ...any) {
 // Temporal can't be reached or the refresh does not answer within Wait; the
 // read path then serves the stored credential and never refreshes on its
 // own.
-func (t *TemporalClaudeCredentials) Refresh(ctx context.Context, subject string, margin time.Duration) (string, error) {
+//
+// A caller that attaches to a running refresh gets that refresh's input, not
+// its own: a forced caller (rejected set) that finds an unforced refresh
+// running is served whatever that one leaves.
+func (t *TemporalClaudeCredentials) Refresh(ctx context.Context, subject string, margin time.Duration, rejected string) (string, error) {
 	run, err := t.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
 		ID:                       ClaudeCredentialRefreshID(t.TaskQueue, subject),
 		TaskQueue:                t.TaskQueue,
 		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-	}, ClaudeCredentialRefreshWorkflow, ClaudeCredentialRefreshInput{Subject: subject, MarginMs: margin.Milliseconds()})
+	}, ClaudeCredentialRefreshWorkflow, ClaudeCredentialRefreshInput{Subject: subject, MarginMs: margin.Milliseconds(), RejectedAccessTokenSHA256: rejected})
 	if err != nil {
 		return "", err
 	}

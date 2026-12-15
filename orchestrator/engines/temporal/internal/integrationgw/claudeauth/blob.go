@@ -43,7 +43,9 @@ package claudeauth
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -301,6 +303,28 @@ func HoldsAccessToken(blob, token string) bool {
 	}
 	have := fieldsOf(parsed.inner).accessToken
 	return have != "" && subtle.ConstantTimeCompare([]byte(have), []byte(token)) == 1
+}
+
+// AccessTokenFingerprint is a one-way digest (hex SHA-256) of an access
+// token: what a refresh workflow carries in place of the token itself, since
+// its input lands in workflow history. "" for "".
+func AccessTokenFingerprint(token string) string {
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// HoldsAccessTokenFingerprint is HoldsAccessToken for a fingerprint
+// (AccessTokenFingerprint). "" never matches.
+func HoldsAccessTokenFingerprint(blob, fingerprint string) bool {
+	parsed, ok := readOauth(blob)
+	if !ok || fingerprint == "" {
+		return false
+	}
+	have := fieldsOf(parsed.inner).accessToken
+	return have != "" && subtle.ConstantTimeCompare([]byte(AccessTokenFingerprint(have)), []byte(fingerprint)) == 1
 }
 
 func isoMillis(ms float64) string {

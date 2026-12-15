@@ -885,7 +885,7 @@ type fakeRenewer struct {
 	dues   int
 }
 
-func (f *fakeRenewer) Renew(ctx context.Context, subject string, margin time.Duration) (claudeauth.RenewResult, error) {
+func (f *fakeRenewer) Renew(ctx context.Context, subject string, margin time.Duration, _ string) (claudeauth.RenewResult, error) {
 	f.mu.Lock()
 	f.renews = append(f.renews, fmt.Sprintf("%s %s", subject, margin))
 	fn := f.renew
