@@ -79,8 +79,9 @@ func ClaudeCredentialRefresh(ctx workflow.Context, in ClaudeCredentialRefreshInp
 		if temporal.IsCanceledError(err) {
 			return ClaudeCredentialRefreshResult{}, err
 		}
-		return ClaudeCredentialRefreshResult{Status: RefreshFailed, Detail: messageOf(err)}, nil
+		return ClaudeCredentialRefreshResult{Status: RefreshFailed, Detail: messageOf(err), RejectedAccessTokenSHA256: in.RejectedAccessTokenSHA256}, nil
 	}
+	result.RejectedAccessTokenSHA256 = in.RejectedAccessTokenSHA256
 	return result, nil
 }
 
@@ -273,17 +274,12 @@ func (t *TemporalClaudeCredentials) logf(format string, args ...any) {
 // own.
 //
 // A caller that attaches to a running refresh gets that refresh's input, not
-// its own: a forced caller (rejected set) that finds an unforced refresh
-// running is served whatever that one leaves.
+// its own. So a forced caller (rejected set) that attached to a run checking
+// some other token, or none, starts the refresh again once that run is over:
+// its own token was never checked, and the store may still hold it. The new
+// run re-checks the store, so a token that run replaced costs nothing more.
+// Bounded by forcedAttempts and, with every attempt, by Wait.
 func (t *TemporalClaudeCredentials) Refresh(ctx context.Context, subject string, margin time.Duration, rejected string) (string, error) {
-	run, err := t.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
-		ID:                       ClaudeCredentialRefreshID(t.TaskQueue, subject),
-		TaskQueue:                t.TaskQueue,
-		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-	}, ClaudeCredentialRefreshWorkflow, ClaudeCredentialRefreshInput{Subject: subject, MarginMs: margin.Milliseconds(), RejectedAccessTokenSHA256: rejected})
-	if err != nil {
-		return "", err
-	}
 	wait := t.Wait
 	if wait <= 0 {
 		wait = DefaultRefreshWait
@@ -291,11 +287,16 @@ func (t *TemporalClaudeCredentials) Refresh(ctx context.Context, subject string,
 	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	var result ClaudeCredentialRefreshResult
-	if err := run.Get(waitCtx, &result); err != nil {
-		if ctx.Err() == nil && (waitCtx.Err() != nil || isWaitCut(err)) {
-			return "", fmt.Errorf("the refresh did not finish within %dms", wait.Milliseconds())
+	for attempt := 1; ; attempt++ {
+		var err error
+		result, err = t.refreshOnce(ctx, waitCtx, wait, subject, margin, rejected)
+		if err != nil {
+			return "", err
 		}
-		return "", err
+		if rejected == "" || result.RejectedAccessTokenSHA256 == rejected || attempt >= forcedAttempts {
+			break
+		}
+		t.logf("[claude-refresh] %s's refused access token was not checked by the refresh it attached to; refreshing again", subject)
 	}
 	if result.Status == RefreshFailed {
 		return "", fmt.Errorf("the refresh failed: %s", orDefault(result.Detail, "no detail"))
@@ -304,6 +305,34 @@ func (t *TemporalClaudeCredentials) Refresh(ctx context.Context, subject string,
 		return "", nil
 	}
 	return credstore.DecryptField(t.Key, result.SealedCredentialsJSON)
+}
+
+// forcedAttempts bounds how many refreshes a forced caller starts or attaches
+// to before it settles for what the last one left.
+const forcedAttempts = 3
+
+// refreshOnce starts subject's refresh, or attaches to the running one, and
+// waits (within waitCtx) for its result.
+func (t *TemporalClaudeCredentials) refreshOnce(ctx, waitCtx context.Context, wait time.Duration, subject string, margin time.Duration, rejected string) (ClaudeCredentialRefreshResult, error) {
+	run, err := t.Client.ExecuteWorkflow(waitCtx, client.StartWorkflowOptions{
+		ID:                       ClaudeCredentialRefreshID(t.TaskQueue, subject),
+		TaskQueue:                t.TaskQueue,
+		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
+	}, ClaudeCredentialRefreshWorkflow, ClaudeCredentialRefreshInput{Subject: subject, MarginMs: margin.Milliseconds(), RejectedAccessTokenSHA256: rejected})
+	if err != nil {
+		if ctx.Err() == nil && waitCtx.Err() != nil {
+			return ClaudeCredentialRefreshResult{}, fmt.Errorf("the refresh did not finish within %dms", wait.Milliseconds())
+		}
+		return ClaudeCredentialRefreshResult{}, err
+	}
+	var result ClaudeCredentialRefreshResult
+	if err := run.Get(waitCtx, &result); err != nil {
+		if ctx.Err() == nil && (waitCtx.Err() != nil || isWaitCut(err)) {
+			return ClaudeCredentialRefreshResult{}, fmt.Errorf("the refresh did not finish within %dms", wait.Milliseconds())
+		}
+		return ClaudeCredentialRefreshResult{}, err
+	}
+	return result, nil
 }
 
 // isWaitCut reports whether err is the result fetch being cut short by a
