@@ -300,13 +300,15 @@ func (s *K8sSecretStore) CreateWritebackToken(ctx context.Context, subject strin
 // write-back grant whose window ended more than grace ago, and returns how
 // many it deleted.
 //
-// The collector of last resort. A grant is meant to be reclaimed with its
-// AgentRun (the secretName CreateWritebackToken returns, handed to the run as
-// an owner target), but a grant whose run never launched has no owner, and
-// one whose owner was never attached lingers forever: Kubernetes has no TTL
-// on a Secret. Anything past expiresAt already resolves to nothing, so
-// deleting it changes no behaviour; grace only keeps clock skew between
-// replicas from racing a run's last write-back.
+// The grants' only collector. A grant adopted by its AgentRun (the
+// secretName CreateWritebackToken returns, handed to the run as an owner
+// target) goes with the run only if the run is deleted, which a finished run
+// is not; a grant whose run never launched has no owner at all. Kubernetes
+// has no TTL on a Secret, so without this sweep both linger forever. An
+// expired grant is kept only while its run is live (RunLive); anything else
+// past expiresAt already resolves to nothing, so deleting it changes no
+// behaviour. grace only keeps clock skew between replicas from racing a
+// run's last write-back.
 //
 // A grant without a parseable expiresAt is left alone rather than guessed at:
 // ResolveWritebackToken treats it as unexpired, so deleting it could revoke a
@@ -320,14 +322,25 @@ func (s *K8sSecretStore) SweepExpiredWritebackTokens(ctx context.Context, now ti
 	cutoff := now.Add(-grace)
 	deleted := 0
 	for _, r := range records {
-		// A grant its run adopted is reclaimed with the run, and may still
-		// be authorizing it (RunLive): never swept here.
-		if s.opts.RunLive != nil && agentRunOwner(r.Owners) != nil {
-			continue
-		}
 		expiresAt, ok := parseISO(r.Fields["expiresAt"])
 		if !ok || expiresAt.After(cutoff) {
 			continue
+		}
+		// An expired grant whose run is still live keeps authorizing it
+		// (RunLive), so it stays. Once the run is over it is swept like any
+		// other: a finished AgentRun is not deleted (the engine deletes only
+		// a run it gave up on), so garbage collection would never reclaim it.
+		// A run that cannot be read leaves the grant for the next sweep
+		// rather than revoking a login a live run may still be using.
+		if owner := agentRunOwner(r.Owners); s.opts.RunLive != nil && owner != nil {
+			live, err := s.opts.RunLive(ctx, *owner)
+			if err != nil {
+				s.logf("K8sSecretClaudeTokenStore.sweepExpiredWritebackTokens: cannot read AgentRun %s (keeping its grant): %v", owner.Name, err)
+				continue
+			}
+			if live {
+				continue
+			}
 		}
 		if err := s.grants.Delete(ctx, r.Key); err != nil {
 			return deleted, err

@@ -88,13 +88,31 @@ func TestK8sStoreGrantLastsAsLongAsItsRun(t *testing.T) {
 		assert.False(t, called)
 	})
 
-	t.Run("the sweep leaves an adopted grant to its run", func(t *testing.T) {
-		s, f := setup(t, func(context.Context, metav1.OwnerReference) (bool, error) { return true, nil })
-		_ = expired(t, s, f, runOwner("run-a", "uid-a"))
-		_, _, _ = s.CreateWritebackToken(ctx, "user-orphan", -time.Second)
+	t.Run("the sweep keeps an expired grant only while its run is live", func(t *testing.T) {
+		state := map[string]struct {
+			live bool
+			err  error
+		}{
+			"run-live":       {live: true},
+			"run-over":       {live: false},
+			"run-unreadable": {live: true, err: errors.New("forbidden")},
+		}
+		s, f := setup(t, func(_ context.Context, o metav1.OwnerReference) (bool, error) {
+			st := state[o.Name]
+			return st.live, st.err
+		})
+		live := expired(t, s, f, runOwner("run-live", "uid-1"))
+		over := expired(t, s, f, runOwner("run-over", "uid-2"))
+		unreadable := expired(t, s, f, runOwner("run-unreadable", "uid-3"))
+		orphan := expired(t, s, f)
 		deleted, err := s.SweepExpiredWritebackTokens(ctx, now.Add(2*time.Hour), time.Hour)
 		require.NoError(t, err)
-		assert.Equal(t, 1, deleted, "only the grant no run adopted is swept")
+		assert.Equal(t, 2, deleted, "the finished run's grant and the orphan are swept")
+		for token, want := range map[string]bool{live: true, unreadable: true, over: false, orphan: false} {
+			rec, err := s.grants.GetRecord(ctx, hashToken(token))
+			require.NoError(t, err)
+			assert.Equal(t, want, rec != nil)
+		}
 	})
 }
 
