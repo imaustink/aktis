@@ -207,9 +207,10 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 		return fmt.Errorf("create AgentRun %s (agent %s): %w", spec.Name, spec.AgentRef, err)
 	}
 	// Not best effort, unlike adoption below: without its key the pod
-	// cannot reach its workflow at all. A failure fails the activity, whose
-	// retry lands in the AlreadyExists branch above.
-	if err := toolrun.EnsureCallbackSecret(ctx, l.client, created, key); err != nil {
+	// cannot reach its workflow at all. A failure deletes the run and fails
+	// the activity, whose retry creates it afresh; a run nobody can call
+	// back from is not left holding its credentials.
+	if err := toolrun.EnsureCallbackSecretOrDiscard(ctx, l.client, GVR, created, key); err != nil {
 		return err
 	}
 	l.adoptSecrets(ctx, created, spec.OwnedSecretNames)

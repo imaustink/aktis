@@ -424,8 +424,12 @@ bounds what that buys an attacker:
   expires; the proxy swaps the access-token placeholder for the real token on
   the Anthropic origins Remote Control uses (WebSocket upgrades included),
   answers the CLI's own refresh with placeholders, refuses placeholders in
-  URLs, and redacts the real token from response headers and non-streaming
-  bodies. It never injects the login into a request that would mint a
+  URLs, and redacts the real token from response headers and bodies,
+  streamed (`text/event-stream`) ones included. WebSocket frames are not
+  redacted: after the upgrade the proxy relays the raw connection, so a token
+  an Anthropic origin echoed inside a frame would reach the pod. Parsing
+  frames (and permessage-deflate) to close that gap waits on the route
+  allowlist below. It never injects the login into a request that would mint a
   credential the pod could keep: any path naming an API key (Claude Code's
   `/api/oauth/claude_cli/create_api_key`, say), and OAuth grant endpoints
   (`/v1/oauth/*`, `/oauth/*`, `/api/oauth/token`, `/api/oauth/authorize`)

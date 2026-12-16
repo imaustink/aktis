@@ -109,7 +109,7 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 	} else if err != nil {
 		return fmt.Errorf("create ToolRun %s (tool %s): %w", spec.Name, spec.ToolRef, err)
 	}
-	return EnsureCallbackSecret(ctx, l.client, created, key)
+	return EnsureCallbackSecretOrDiscard(ctx, l.client, ToolRunGVR, created, key)
 }
 
 func (l *K8sLauncher) GetStatus(ctx context.Context, name string) (Status, error) {

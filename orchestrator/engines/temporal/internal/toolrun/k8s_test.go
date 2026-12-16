@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -151,12 +152,33 @@ func TestLaunchLeavesAnUnlabelledSameNamedSecretAlone(t *testing.T) {
 		Name: "run-x", ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/callback/wf-1/run-x",
 	})
 	require.ErrorContains(t, err, "not a callback Secret")
+	_, err = client.Resource(toolrun.ToolRunGVR).Namespace("ns").Get(ctx, "run-x", metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "the ToolRun was left behind: %v", err)
 
 	got, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Get(ctx, "run-x-callback", metav1.GetOptions{})
 	require.NoError(t, err)
 	require.Equal(t, original.Object["data"], got.Object["data"])
 	require.Equal(t, map[string]string{"app": "other"}, got.GetLabels())
 	require.Empty(t, got.GetOwnerReferences())
+}
+
+// A retry that finds the run still being deleted (an earlier attempt
+// discarded it) waits for it to go instead of writing a Secret it owns.
+func TestLaunchRetryRefusesATerminatingRun(t *testing.T) {
+	client := newFakeDynamic()
+	ctx := context.Background()
+	_, err := client.Resource(toolrun.ToolRunGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "core.aktis.ai/v1alpha2", "kind": "ToolRun",
+		"metadata": map[string]any{"name": "run-t", "namespace": "ns", "deletionTimestamp": "2026-01-01T00:00:00Z"},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	err = toolrun.NewK8sLauncher(client, "ns", testMaster).Launch(ctx, toolrun.LaunchSpec{
+		Name: "run-t", ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/callback/wf-1/run-t",
+	})
+	require.ErrorContains(t, err, "being deleted")
+	_, err = client.Resource(toolrun.SecretGVR).Namespace("ns").Get(ctx, "run-t-callback", metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err))
 }
 
 func TestLaunchRequiresAMasterKeyAndWorkflow(t *testing.T) {

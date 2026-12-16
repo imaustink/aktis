@@ -159,6 +159,16 @@ func newClaudeUpstream(t *testing.T) *claudeUpstream {
 			zw := gzip.NewWriter(w)
 			fmt.Fprintf(zw, "you sent %s", r.Header.Get("Authorization"))
 			_ = zw.Close()
+		case r.URL.Path == "/echo-sse":
+			// Reflects the credential in an event stream, then keeps it open
+			// until the client has read the first event.
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: you sent %s\n\n", r.Header.Get("Authorization"))
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
 		case r.URL.Path == "/echo":
 			// A careless endpoint that reflects the credential.
 			w.Header().Set("X-Echo", r.Header.Get("Authorization"))
@@ -625,6 +635,40 @@ func TestClaudeOAuthRedactsCompressedBodies(t *testing.T) {
 		if strings.Contains(string(body), "REAL") || !strings.Contains(string(body), placeholder) {
 			t.Fatalf("%s: the pod got %q", enc, body)
 		}
+	}
+}
+
+// A streamed body is redacted as it streams: the first event arrives, with
+// the placeholder in place of the token, while the stream is still open.
+func TestClaudeOAuthRedactsEventStreams(t *testing.T) {
+	up := newClaudeUpstream(t)
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, nil, "", "")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-REAL", "sk-ant-ort-REAL", time.Now().Add(8*time.Hour)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	placeholder := claudeOAuthPlaceholder(testNS, login)
+
+	req, _ := http.NewRequest(http.MethodGet, "https://api.anthropic.com/echo-sse", nil)
+	req.Header.Set("Authorization", "Bearer "+placeholder)
+	res, err := h.runClient("run-a").Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	got := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(res.Body).ReadString('\n')
+		got <- line
+	}()
+	select {
+	case line := <-got:
+		if strings.Contains(line, "REAL") || !strings.Contains(line, placeholder) {
+			t.Fatalf("the pod got %q", line)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the first event was held back")
 	}
 }
 

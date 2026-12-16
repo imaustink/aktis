@@ -116,3 +116,34 @@ func EnsureCallbackSecret(ctx context.Context, client dynamic.Interface, run *un
 	}
 	return nil
 }
+
+// EnsureCallbackSecretOrDiscard is EnsureCallbackSecret for a launcher that
+// has just created or found run: when the Secret cannot be written, it
+// deletes run (best effort) before returning the error. Otherwise the
+// controller would still start a pod that either waits on the missing Secret
+// or signs with a key the gateway rejects, holding the run's credentials
+// until its deadline with no workflow watching it. An activity retry creates
+// the run afresh.
+//
+// The delete is preconditioned on run's uid, so it never removes a run of the
+// same name created since. A run that is already being deleted (an earlier
+// attempt's discard still in progress) is refused, so the retry waits for it
+// to go rather than adopting it.
+func EnsureCallbackSecretOrDiscard(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, run *unstructured.Unstructured, key string) error {
+	if run.GetDeletionTimestamp() != nil {
+		return fmt.Errorf("%s %s/%s is being deleted; retry once it is gone", run.GetKind(), run.GetNamespace(), run.GetName())
+	}
+	err := EnsureCallbackSecret(ctx, client, run, key)
+	if err == nil {
+		return nil
+	}
+	background := metav1.DeletePropagationBackground
+	opts := metav1.DeleteOptions{PropagationPolicy: &background}
+	if uid := run.GetUID(); uid != "" {
+		opts.Preconditions = &metav1.Preconditions{UID: &uid}
+	}
+	if derr := client.Resource(gvr).Namespace(run.GetNamespace()).Delete(ctx, run.GetName(), opts); derr != nil && !errors.IsNotFound(derr) {
+		return fmt.Errorf("%w (and deleting %s %s failed: %v)", err, run.GetKind(), run.GetName(), derr)
+	}
+	return err
+}

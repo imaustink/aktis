@@ -1155,8 +1155,8 @@ func claudeMintsCredential(r *http.Request) bool {
 	return strings.Contains(flat, "apikey")
 }
 
-// claudeResponse redacts the injected token from what goes back to the pod,
-// and forgets the login after a 401 so the next request renews it.
+// claudeResponse redacts the injected token from what goes back to the pod
+// (headers, plain and streamed bodies), and forgets the login after a 401 so the next request renews it.
 func (s *Server) claudeResponse(key, token, placeholder string) func(*http.Response) error {
 	return func(res *http.Response) error {
 		if res.StatusCode == http.StatusUnauthorized {
@@ -1169,8 +1169,11 @@ func (s *Server) claudeResponse(key, token, placeholder string) func(*http.Respo
 				}
 			}
 		}
-		mt, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
-		if res.StatusCode == http.StatusSwitchingProtocols || mt == "text/event-stream" || res.Body == nil || res.Body == http.NoBody {
+		// A streamed (text/event-stream) body is redacted too: redactReader
+		// holds back only a tail that could start the token, so events keep
+		// flowing. A WebSocket's frames are not (the upgraded body must stay
+		// the raw connection); docs/security.md records that gap.
+		if res.StatusCode == http.StatusSwitchingProtocols || res.Body == nil || res.Body == http.NoBody {
 			return nil
 		}
 		res.Body = &redactReader{src: res.Body, secret: []byte(token), repl: []byte(placeholder)}

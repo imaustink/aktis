@@ -321,7 +321,9 @@ func TestLaunchWritesARunScopedCallbackSecret(t *testing.T) {
 }
 
 // Without its key the pod cannot reach its workflow, so a Secret that
-// cannot be written fails the launch (and the activity retries it).
+// cannot be written fails the launch (and the activity retries it), and the
+// AgentRun just created is deleted rather than left to start a pod nobody
+// can hear from.
 func TestLaunchFailsWhenTheCallbackSecretCannotBeWritten(t *testing.T) {
 	client := ownerFixture(t)
 	client.PrependReactor("create", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
@@ -329,6 +331,8 @@ func TestLaunchFailsWhenTheCallbackSecretCannotBeWritten(t *testing.T) {
 	})
 	launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
 	require.ErrorContains(t, launcher.Launch(context.Background(), ownedSpec()), "callback secret")
+	_, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "the AgentRun was left behind: %v", err)
 
 	spec := ownedSpec()
 	spec.WorkflowID = ""
