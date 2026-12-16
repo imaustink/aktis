@@ -20,9 +20,11 @@ metadata:
   labels:
     {{- include "temporal-engine.labels" . | nindent 4 }}
 rules:
+  # delete: a ToolRun whose callback Secret could not be written is discarded
+  # (EnsureCallbackSecretOrDiscard), so its pod never waits on a missing key.
   - apiGroups: ["core.aktis.ai"]
     resources: ["toolruns"]
-    verbs: ["create", "get"]
+    verbs: ["create", "get", "delete"]
   # Bridged pod agents (docs/pod-agents.md) launch the ordinary AgentRun an
   # unmodified upstream agent expects; the agent talks back over the callback
   # listener (docs/adr/0064 §3). delete: a run the workflow gave up on is deleted, so a pod that starts

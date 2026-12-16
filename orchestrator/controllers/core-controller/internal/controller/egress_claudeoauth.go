@@ -38,6 +38,11 @@ func (r *AgentRunReconciler) claudeOAuthPlaceholder(ctx context.Context, run *ak
 	envs := []string{aktisv1alpha2.ClaudeCredentialsEnv}
 	var ref *aktisv1alpha2.SecretKeySelector
 	switch {
+	case c.SecretKeyRef != nil && ns != run.Namespace:
+		// The proxy reads Secrets only in the run's namespace: it would
+		// answer every Remote Control request with a 502. Fail the run now,
+		// saying why, as the model credential does.
+		return &egressUnsupported{fmt.Sprintf("the claudeOAuth login of an EgressPolicy in namespace %q is Secret %s/%s, but the egress proxy only reads Secrets in the run's namespace %q: put the EgressPolicy (and its Secret) in %q, or turn egress off", ns, ns, c.SecretKeyRef.Name, run.Namespace, run.Namespace)}
 	case c.SecretKeyRef != nil:
 		ref = c.SecretKeyRef
 	case c.IdentityProvider != "":

@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -166,6 +167,17 @@ var _ = Describe("AgentRun Controller with a claudeOAuth egress auth", func() {
 		}
 		Expect(env).To(HaveKey("SOME_OTHER_NAME"))
 		Expect(env["SOME_OTHER_NAME"]).To(ContainSubstring(aktisv1alpha2.ClaudeOAuthPlaceholder("default", c)))
+	})
+
+	It("refuses a static login whose EgressPolicy is outside the run's namespace", func() {
+		c := aktisv1alpha2.EgressClaudeOAuth{SecretKeyRef: &aktisv1alpha2.SecretKeySelector{Name: "static-login", Key: "login"}}
+		run := &aktisv1alpha2.AgentRun{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "default"}}
+		rec := &AgentRunReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Egress: cfg}
+		pod := &egressPod{byEnv: map[string]string{}, bySecret: map[string]string{}}
+		err := rec.claudeOAuthPlaceholder(ctx, run, &aktisv1alpha2.AgentRevision{}, "elsewhere", c, func(string) (string, error) { return "", nil }, pod)
+		var unsupported *egressUnsupported
+		Expect(errors.As(err, &unsupported)).To(BeTrue())
+		Expect(err.Error()).To(ContainSubstring("elsewhere/static-login"))
 	})
 
 	It("builds a placeholder file without the real one, and from a flat one", func() {
