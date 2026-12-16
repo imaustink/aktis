@@ -416,11 +416,15 @@ Where the implementation refines or departs from the bullets above:
     the proxy renews itself, as Claude Code does (`POST
     https://platform.claude.com/v1/oauth/token`, JSON `grant_type`
     `refresh_token`, client ID `9d1c250a-e61b-44d9-88ed-5944d1962f5e`),
-    single-flight per Secret: in-process, and across replicas by a lease
-    annotation (`egress.aktis.ai/claude-refresh-lease`) taken with a
-    resourceVersion-conditional update; it writes the rotated tokens back
-    (other fields kept) and releases the lease. It needs `update` on that
-    Secret (`egress.writableSecrets`).
+    single-flight per login: in-process, and across replicas by a lease
+    annotation per Secret key (`egress.aktis.ai/claude-refresh-lease-<digest
+    of the key>`) taken with a resourceVersion-conditional update; it writes
+    the rotated tokens back (other fields kept) and releases the lease. A
+    replica that refreshed a login but could not write it back marks its
+    lease `repair`, keeps it, and retries the write in the background until
+    it lands. It needs `update` on that Secret (`egress.writableSecrets`);
+    without it the login is served until it expires, then requests fail
+    with a 502 naming `egress.writableSecrets`.
   - Remote Control requires egress: the chart fails `remoteControl.enabled`
     without `egress.enabled`, and the runtime refuses to start a Remote
     Control run without `AKTIS_EGRESS=proxy`.

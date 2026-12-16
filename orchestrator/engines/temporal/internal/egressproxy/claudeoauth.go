@@ -16,7 +16,7 @@ package egressproxy
 //     never forwarded, and the real refresh token is never spent by the pod;
 //   - refreshes the real login when it nears expiry. Anthropic rotates the
 //     refresh token on every refresh, so exactly one party may spend it:
-//       - secretKeyRef: the proxy, under a lease annotation on the Secret
+//       - secretKeyRef: the proxy, under a lease annotation per Secret key
 //         taken with a resourceVersion-conditional update (so concurrent
 //         runs and proxy replicas refresh once), then writes the rotated
 //         login back before releasing it;
@@ -100,10 +100,10 @@ const (
 	// write-back, and a little more. Shorter than claudeLeaseDuration, so a
 	// request is not held for the lease's skew margin.
 	claudeLeaseWait = claudeExchangeBudget + claudeWriteBackBudget + 10*time.Second
-	// claudeRepairLease is how long a replica holds a Secret's lease after it
+	// claudeRepairLease is how long a replica holds a login's lease after it
 	// refreshed the login but could not write it back. The Secret's refresh
-	// token is spent, so no other replica may refresh it. The lease is
-	// extended at every retry of the write, which comes after claudeAskEvery.
+	// token is spent, so no other replica may refresh it. A background retry
+	// of the write (every claudeAskEvery) extends it until the write lands.
 	claudeRepairLease = claudeRecheck
 	// claudeExchangeBudget is how long the refresh-token exchange may take
 	// once the lease is held, on its own clock: whatever the wait for the
@@ -117,9 +117,12 @@ const (
 	// credential Secret). Longer than claudeRecheck, so a live run that
 	// keeps working keeps its entry.
 	claudeLinkedIdle = 30 * time.Minute
-	// ClaudeLeaseAnnotation marks the Secret whose login a proxy is
-	// refreshing: "<holder> <unix ms until>".
-	ClaudeLeaseAnnotation = "egress.aktis.ai/claude-refresh-lease"
+	// ClaudeLeaseAnnotationPrefix, followed by a digest of the Secret key,
+	// marks the login under that key that a proxy is refreshing: "<holder>
+	// <unix ms until>", with " repair" appended while the holder retries
+	// writing back a login it refreshed (claudeRepairLease). One lease per
+	// key: a Secret may hold several logins, each refreshed on its own.
+	ClaudeLeaseAnnotationPrefix = "egress.aktis.ai/claude-refresh-lease-"
 	// claudePlaceholderTTL is the expires_in of a placeholder refresh answer.
 	claudePlaceholderTTL = 365 * 24 * time.Hour
 	// maxClaudeTokenBody bounds a token request body the proxy reads.
@@ -145,8 +148,11 @@ func claudeOAuthRefreshPlaceholder(namespace string, c egressClaudeOAuth) string
 }
 
 // SecretWriter is the Store capability a secretKeyRef login's refresh needs:
-// uncached reads with a resourceVersion and conditional updates. Without it
-// such a login is served as stored and never refreshed.
+// uncached reads with a resourceVersion and conditional updates. A Store
+// without it (tests only: K8sStore has it) serves such a login as stored and
+// never refreshes it. Whether the proxy may actually write a given Secret is
+// RBAC's (egress.writableSecrets): a lease refused as Forbidden is reported
+// as that configuration error.
 type SecretWriter interface {
 	SecretObject(ctx context.Context, namespace, name string) (*corev1.Secret, error)
 	// UpdateSecret fails with a Conflict when the resourceVersion is stale.
@@ -292,6 +298,10 @@ type claudeLogins struct {
 	// idle linked logins.
 	used  map[string]time.Time
 	swept time.Time
+	// repairing marks Secret logins with a background write-back retry
+	// running; repairEvery is its interval.
+	repairing   map[string]bool
+	repairEvery time.Duration
 }
 
 func newClaudeLogins(cfg Config, st Store, hc *http.Client, metrics *Metrics, log *slog.Logger) *claudeLogins {
@@ -300,6 +310,7 @@ func newClaudeLogins(cfg Config, st Store, hc *http.Client, metrics *Metrics, lo
 		gatewayURL: cfg.ClaudeCredentialURL, holder: cfg.Holder, metrics: metrics, log: log,
 		cache: map[string]*claudeLogin{}, flights: map[string]*claudeFlight{}, force: map[string]bool{}, asked: map[string]time.Time{},
 		rejected: map[string]string{}, forcedAt: map[string]time.Time{}, forcedFresh: map[string]string{}, failedAt: map[string]time.Time{}, used: map[string]time.Time{},
+		repairing: map[string]bool{}, repairEvery: claudeAskEvery,
 	}
 	if w, ok := st.(SecretWriter); ok {
 		c.writer = w
@@ -607,12 +618,8 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 		}
 		return c.parse(string(raw), source)
 	}
-	start := c.now()
-	// Wait for another replica's refresh until deadline. A lease that ends
-	// after horizon was not taken for a refresh (claudeLeaseDuration) but is
-	// held over a login its holder could not write back (claudeRepairLease).
-	deadline := start.Add(claudeLeaseWait)
-	horizon := start.Add(claudeLeaseDuration + 10*time.Second)
+	// Wait for another replica's refresh until deadline.
+	deadline := c.now().Add(claudeLeaseWait)
 	for {
 		sec, err := c.writer.SecretObject(ctx, ns, ref.Name)
 		if err != nil {
@@ -631,8 +638,8 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 				prev = nil // written, or someone wrote first: judge it afresh
 				continue
 			}
-			c.log.Error("claudeOAuth: the Secret still holds a spent refresh token and the newer login could not be written back; serving it from memory, retrying after a pause", "secret", ns+"/"+ref.Name, "retryAfter", claudeAskEvery.String(), "error", err.Error())
-			return c.unpersisted(key, sec, repaired), nil
+			c.log.Error("claudeOAuth: the Secret still holds a spent refresh token and the newer login could not be written back; serving it from memory, retrying in the background", "secret", ns+"/"+ref.Name, "retryEvery", c.repairEvery.String(), "error", err.Error())
+			return c.unpersisted(key, sec, ref, repaired), nil
 		}
 		if l.refreshToken == "" {
 			return l, nil
@@ -647,12 +654,12 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 		// Decided once: a later pass (after waiting on another replica's
 		// lease) refreshes only if the login is due.
 		force = false
-		if holder, until := leaseOf(sec); holder != "" && holder != c.holder && now.Before(until) {
-			// Someone else is refreshing it: wait for their result. A lease
-			// that outlasts the wait is one held over a login its holder
-			// could not write back (claudeRepairLease): serve what the
-			// Secret holds rather than wait for it.
-			if now.After(deadline) || until.After(horizon) {
+		if lease := leaseOf(sec, ref.Key); lease.holder != "" && lease.holder != c.holder && now.Before(lease.until) {
+			// Someone else is refreshing it: wait for their result. A repair
+			// lease is held over a login its holder could not write back
+			// (claudeRepairLease), with no refresh to wait for: serve what
+			// the Secret holds now.
+			if lease.repair || now.After(deadline) {
 				c.backOff(key)
 				return l, nil
 			}
@@ -668,10 +675,23 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 		if leased.Annotations == nil {
 			leased.Annotations = map[string]string{}
 		}
-		leased.Annotations[ClaudeLeaseAnnotation] = c.holder + " " + strconv.FormatInt(now.Add(claudeLeaseDuration).UnixMilli(), 10)
+		leased.Annotations[claudeLeaseAnnotation(ref.Key)] = c.leaseValue(now.Add(claudeLeaseDuration), false)
 		if leased, err = c.writer.UpdateSecret(ctx, leased); err != nil {
 			if apierrors.IsConflict(err) {
 				continue // someone wrote first: look again
+			}
+			if apierrors.IsForbidden(err) {
+				// RBAC, not a blip: the proxy may not write this Secret, so
+				// it can never renew the login. Serve it while it works and
+				// say why; once expired, fail the request naming the fix.
+				c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "forbidden")
+				msg := fmt.Sprintf("claudeOAuth %s: the proxy may not update this Secret, so it cannot renew the login; list %q in the aktis chart's egress.writableSecrets", source, ref.Name)
+				if l.usable(now) {
+					c.log.Error(msg+"; serving the stored login until it expires", "expires", l.expiresAt.UTC().Format(time.RFC3339))
+					c.backOff(key)
+					return l, nil
+				}
+				return nil, &credentialError{msg: msg}
 			}
 			c.log.Warn("claudeOAuth: cannot lease the login's Secret; serving it unrefreshed, retrying after a pause", "secret", ns+"/"+ref.Name, "retryAfter", claudeAskEvery.String(), "error", err.Error())
 			c.backOff(key)
@@ -702,8 +722,8 @@ func (c *claudeLogins) repairSecret(ctx context.Context, sec *corev1.Secret, ref
 		upd.Data = map[string][]byte{}
 	}
 	upd.Data[ref.Key] = []byte(prev.raw)
-	if holder, _ := leaseOf(upd); holder == c.holder {
-		delete(upd.Annotations, ClaudeLeaseAnnotation)
+	if leaseOf(upd, ref.Key).holder == c.holder {
+		delete(upd.Annotations, claudeLeaseAnnotation(ref.Key))
 	}
 	cp := *prev
 	cp.fetched = c.now()
@@ -724,16 +744,40 @@ func (c *claudeLogins) backOff(key string) {
 	c.mu.Unlock()
 }
 
-func leaseOf(s *corev1.Secret) (string, time.Time) {
-	holder, until, ok := strings.Cut(s.Annotations[ClaudeLeaseAnnotation], " ")
-	if !ok {
-		return "", time.Time{}
+// claudeLease is a login's lease annotation, read.
+type claudeLease struct {
+	holder string
+	until  time.Time
+	// repair: held over a login its holder refreshed but has not written
+	// back yet, not over a refresh in flight.
+	repair bool
+}
+
+// claudeLeaseAnnotation names the lease of the login under a Secret key. A
+// digest, since a Secret key (".credentials.json") is not always a valid
+// annotation name.
+func claudeLeaseAnnotation(dataKey string) string {
+	return ClaudeLeaseAnnotationPrefix + placeholderDigest(dataKey)
+}
+
+func (c *claudeLogins) leaseValue(until time.Time, repair bool) string {
+	v := c.holder + " " + strconv.FormatInt(until.UnixMilli(), 10)
+	if repair {
+		v += " repair"
 	}
-	ms, err := strconv.ParseInt(until, 10, 64)
+	return v
+}
+
+func leaseOf(s *corev1.Secret, dataKey string) claudeLease {
+	f := strings.Fields(s.Annotations[claudeLeaseAnnotation(dataKey)])
+	if len(f) < 2 {
+		return claudeLease{}
+	}
+	ms, err := strconv.ParseInt(f[1], 10, 64)
 	if err != nil {
-		return "", time.Time{}
+		return claudeLease{}
 	}
-	return holder, time.UnixMilli(ms)
+	return claudeLease{holder: f[0], until: time.UnixMilli(ms), repair: len(f) > 2 && f[2] == "repair"}
 }
 
 // refreshLeased refreshes l under the Secret's lease and writes the rotated
@@ -754,7 +798,7 @@ func (c *claudeLogins) refreshLeased(ctx context.Context, key string, sec *corev
 	c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "failed")
 	c.log.Warn("claudeOAuth: refresh failed; serving the stored login, retrying after a pause", "secret", sec.Namespace+"/"+sec.Name, "retryAfter", claudeAskEvery.String(), "error", err.Error())
 	c.backOff(key)
-	c.releaseLease(ctx, sec)
+	c.releaseLease(ctx, sec, ref.Key)
 	return l, nil
 }
 
@@ -780,7 +824,7 @@ func (c *claudeLogins) writeBack(ctx context.Context, key string, sec *corev1.Se
 			upd.Data = map[string][]byte{}
 		}
 		upd.Data[ref.Key] = []byte(newRaw)
-		delete(upd.Annotations, ClaudeLeaseAnnotation)
+		delete(upd.Annotations, claudeLeaseAnnotation(ref.Key))
 		if _, err = c.writer.UpdateSecret(ctx, upd); err == nil {
 			c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "renewed")
 			c.log.Info("claudeOAuth: refreshed a login", "secret", sec.Namespace+"/"+sec.Name, "expires", fresh.expiresAt.UTC().Format(time.RFC3339))
@@ -795,7 +839,7 @@ func (c *claudeLogins) writeBack(ctx context.Context, key string, sec *corev1.Se
 		if held, perr := c.parse(string(cur.Data[ref.Key]), source); perr != nil || held.refreshToken != spent {
 			c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "superseded")
 			c.log.Warn("claudeOAuth: the Secret was written during a refresh; keeping its login and dropping the refreshed one", "secret", sec.Namespace+"/"+sec.Name)
-			c.releaseLease(ctx, cur)
+			c.releaseLease(ctx, cur, ref.Key)
 			if perr != nil {
 				return nil, perr
 			}
@@ -803,45 +847,114 @@ func (c *claudeLogins) writeBack(ctx context.Context, key string, sec *corev1.Se
 		}
 	}
 	c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "unpersisted")
-	c.log.Error("claudeOAuth: REFRESHED BUT NOT WRITTEN BACK: the Secret's refresh token is now spent; serving the new login from memory, holding the Secret's lease and retrying the write after a pause (if this replica restarts first, the Secret needs a new login)", "secret", sec.Namespace+"/"+sec.Name, "retryAfter", claudeAskEvery.String(), "error", fmt.Sprint(err))
-	return c.unpersisted(key, sec, fresh), nil
+	c.log.Error("claudeOAuth: REFRESHED BUT NOT WRITTEN BACK: the Secret's refresh token is now spent; serving the new login from memory, holding its lease and retrying the write in the background (if this replica restarts first, the Secret needs a new login)", "secret", sec.Namespace+"/"+sec.Name, "retryEvery", c.repairEvery.String(), "error", fmt.Sprint(err))
+	return c.unpersisted(key, sec, ref, fresh), nil
 }
 
 // unpersisted handles a login this replica refreshed but could not write
-// back, so the Secret still holds the spent refresh token. It keeps the
-// Secret's lease for claudeRepairLease, so no other replica refreshes that
-// token (Anthropic answers invalid_grant, or revokes the whole token family
-// as a reuse). It also makes the next load after claudeAskEvery read the
-// Secret again, where loadSecret writes l back, instead of waiting
-// claudeRecheck. It returns l.
-func (c *claudeLogins) unpersisted(key string, sec *corev1.Secret, l *claudeLogin) *claudeLogin {
+// back, so the Secret still holds the spent refresh token. It holds the
+// login's repair lease, so no other replica refreshes that token (Anthropic
+// answers invalid_grant, or revokes the whole token family as a reuse), and
+// starts a background retry of the write that keeps extending the lease
+// until the write lands, whether or not requests keep coming. It also makes
+// the next load after claudeAskEvery read the Secret again, instead of
+// waiting claudeRecheck. It returns l.
+func (c *claudeLogins) unpersisted(key string, sec *corev1.Secret, ref secretKeySelector, l *claudeLogin) *claudeLogin {
 	ctx, cancel := context.WithTimeout(context.Background(), claudeWriteBackBudget)
 	defer cancel()
-	if err := c.holdLease(ctx, sec.Namespace, sec.Name, claudeRepairLease); err != nil {
+	if err := c.holdRepairLease(ctx, sec.Namespace, ref); err != nil {
 		c.log.Warn("claudeOAuth: could not hold the lease on a Secret whose refresh token is spent", "secret", sec.Namespace+"/"+sec.Name, "error", err.Error())
 	}
 	l.fetched = c.now().Add(-claudeRecheck)
 	c.backOff(key)
+	c.startRepair(key, sec.Namespace, ref, l)
 	return l
 }
 
-// holdLease sets the Secret's lease to this replica for d from now. It does
-// not take a lease that another replica holds and has not let lapse.
-func (c *claudeLogins) holdLease(ctx context.Context, ns, name string, d time.Duration) error {
+// startRepair retries writing l back every repairEvery, in the background,
+// until it lands or the Secret no longer holds the refresh token l was
+// rotated from (someone else wrote it, or a request's load repaired it). One
+// retry per login.
+func (c *claudeLogins) startRepair(key, ns string, ref secretKeySelector, l *claudeLogin) {
+	if l.from == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.repairing[key] {
+		c.mu.Unlock()
+		return
+	}
+	c.repairing[key] = true
+	c.mu.Unlock()
+	go func() {
+		defer func() {
+			c.mu.Lock()
+			delete(c.repairing, key)
+			c.mu.Unlock()
+		}()
+		for {
+			time.Sleep(c.repairEvery)
+			if c.repairOnce(ns, ref, l) {
+				return
+			}
+		}
+	}()
+}
+
+// repairOnce is one background attempt to write l back. It reports whether
+// the repair is over (written, or no longer needed).
+func (c *claudeLogins) repairOnce(ns string, ref secretKeySelector, l *claudeLogin) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), claudeWriteBackBudget)
+	defer cancel()
+	for attempt := 0; attempt < 3; attempt++ {
+		sec, err := c.writer.SecretObject(ctx, ns, ref.Name)
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return true
+			}
+			break
+		}
+		held, perr := parseClaudeLogin(strings.TrimSpace(string(sec.Data[ref.Key])))
+		if perr != nil || held.refreshToken != l.from {
+			// Repaired already, or replaced: drop our repair lease, if it
+			// is still there, and nothing else.
+			if lease := leaseOf(sec, ref.Key); lease.holder == c.holder && lease.repair {
+				c.releaseLease(ctx, sec, ref.Key)
+			}
+			return true
+		}
+		if _, err = c.repairSecret(ctx, sec, ref, l); err == nil {
+			return true
+		}
+		if !apierrors.IsConflict(err) {
+			c.log.Warn("claudeOAuth: still cannot write back a refreshed login; holding its lease and retrying", "secret", ns+"/"+ref.Name, "retryEvery", c.repairEvery.String(), "error", err.Error())
+			break
+		}
+	}
+	if err := c.holdRepairLease(ctx, ns, ref); err != nil {
+		c.log.Warn("claudeOAuth: could not extend the lease on a Secret whose refresh token is spent", "secret", ns+"/"+ref.Name, "error", err.Error())
+	}
+	return false
+}
+
+// holdRepairLease sets the login's lease to this replica, as a repair lease,
+// for claudeRepairLease from now. It does not take a lease that another
+// replica holds and has not let lapse.
+func (c *claudeLogins) holdRepairLease(ctx context.Context, ns string, ref secretKeySelector) error {
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		var cur *corev1.Secret
-		if cur, err = c.writer.SecretObject(ctx, ns, name); err != nil {
+		if cur, err = c.writer.SecretObject(ctx, ns, ref.Name); err != nil {
 			return err
 		}
-		if holder, until := leaseOf(cur); holder != "" && holder != c.holder && c.now().Before(until) {
-			return fmt.Errorf("leased by %s", holder)
+		if lease := leaseOf(cur, ref.Key); lease.holder != "" && lease.holder != c.holder && c.now().Before(lease.until) {
+			return fmt.Errorf("leased by %s", lease.holder)
 		}
 		upd := cur.DeepCopy()
 		if upd.Annotations == nil {
 			upd.Annotations = map[string]string{}
 		}
-		upd.Annotations[ClaudeLeaseAnnotation] = c.holder + " " + strconv.FormatInt(c.now().Add(d).UnixMilli(), 10)
+		upd.Annotations[claudeLeaseAnnotation(ref.Key)] = c.leaseValue(c.now().Add(claudeRepairLease), true)
 		if _, err = c.writer.UpdateSecret(ctx, upd); err == nil || !apierrors.IsConflict(err) {
 			return err
 		}
@@ -849,14 +962,16 @@ func (c *claudeLogins) holdLease(ctx context.Context, ns, name string, d time.Du
 	return err
 }
 
-func (c *claudeLogins) releaseLease(ctx context.Context, sec *corev1.Secret) {
+// releaseLease drops this replica's lease on the login under dataKey, and
+// no other lease on the Secret.
+func (c *claudeLogins) releaseLease(ctx context.Context, sec *corev1.Secret, dataKey string) {
 	cur := sec
 	for attempt := 0; attempt < 3; attempt++ {
-		if holder, _ := leaseOf(cur); holder != c.holder {
+		if leaseOf(cur, dataKey).holder != c.holder {
 			return
 		}
 		upd := cur.DeepCopy()
-		delete(upd.Annotations, ClaudeLeaseAnnotation)
+		delete(upd.Annotations, claudeLeaseAnnotation(dataKey))
 		_, err := c.writer.UpdateSecret(ctx, upd)
 		if err == nil || !apierrors.IsConflict(err) {
 			return

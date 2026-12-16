@@ -512,7 +512,7 @@ func TestClaudeOAuthRefreshIsSingleFlightAcrossRunsAndReplicas(t *testing.T) {
 	if !strings.Contains(string(sec.Data["login"]), `"subscriptionType":"max"`) {
 		t.Fatalf("lost a field: %s", sec.Data["login"])
 	}
-	if _, ok := sec.Annotations[ClaudeLeaseAnnotation]; ok {
+	if _, ok := sec.Annotations[claudeLeaseAnnotation("login")]; ok {
 		t.Fatal("lease not released")
 	}
 	if h1.metrics.Get(`aktis_egress_claude_refreshes_total{source="secret",outcome="renewed"}`)+
@@ -758,7 +758,7 @@ func TestClaudeOAuthUnwrittenLoginKeepsTheLease(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return l, sec.Annotations[ClaudeLeaseAnnotation]
+		return l, sec.Annotations[claudeLeaseAnnotation("login")]
 	}
 
 	st.failDataWrites.Store(true)
@@ -796,7 +796,8 @@ func TestClaudeOAuthUnwrittenLoginKeepsTheLease(t *testing.T) {
 // The refresh lease outlasts everything a refresh does under it, with room
 // for clock skew, so it cannot lapse while the Secret still holds the
 // refresh token being spent. Waiting on another replica's lease stays
-// shorter than the lease, and a repair lease is told apart from it.
+// shorter than the lease, and a repair lease outlasts the retries that
+// extend it.
 func TestClaudeOAuthLeaseCoversTheRefresh(t *testing.T) {
 	if work := claudeExchangeBudget + claudeWriteBackBudget; claudeLeaseDuration < work+time.Minute {
 		t.Fatalf("claudeLeaseDuration %v leaves under a minute of skew margin over the exchange and write-back (%v)", claudeLeaseDuration, work)
@@ -804,8 +805,8 @@ func TestClaudeOAuthLeaseCoversTheRefresh(t *testing.T) {
 	if claudeLeaseWait >= claudeLeaseDuration {
 		t.Fatalf("claudeLeaseWait %v is not shorter than claudeLeaseDuration %v", claudeLeaseWait, claudeLeaseDuration)
 	}
-	if claudeRepairLease <= claudeLeaseDuration+10*time.Second {
-		t.Fatalf("claudeRepairLease %v can't be told apart from a refresh lease (%v)", claudeRepairLease, claudeLeaseDuration)
+	if claudeRepairLease < 3*claudeAskEvery {
+		t.Fatalf("claudeRepairLease %v could lapse between two background retries (every %v)", claudeRepairLease, claudeAskEvery)
 	}
 }
 
@@ -845,7 +846,7 @@ func TestClaudeOAuthWriteBackKeepsALoginWrittenMeanwhile(t *testing.T) {
 	if string(sec.Data["login"]) != relinked {
 		t.Fatalf("the write-back overwrote the re-linked login: %s", sec.Data["login"])
 	}
-	if lease := sec.Annotations[ClaudeLeaseAnnotation]; lease != "" {
+	if lease := sec.Annotations[claudeLeaseAnnotation("login")]; lease != "" {
 		t.Fatalf("the lease was left behind: %q", lease)
 	}
 }
@@ -867,7 +868,7 @@ func TestClaudeOAuthRejectedRefreshKeepsTheStoredLogin(t *testing.T) {
 		t.Fatalf("upstream got %q", up.last().auth)
 	}
 	sec, _ := st.SecretObject(context.Background(), testNS, "claude")
-	if string(sec.Data["login"]) != stored || sec.Annotations[ClaudeLeaseAnnotation] != "" {
+	if string(sec.Data["login"]) != stored || sec.Annotations[claudeLeaseAnnotation("login")] != "" {
 		t.Fatalf("a failed refresh changed the Secret: %v", sec.Annotations)
 	}
 }
@@ -916,7 +917,8 @@ func TestClaudeOAuthFailedRefreshBacksOff(t *testing.T) {
 }
 
 // A Secret the proxy may read but not write (outside egress.writableSecrets)
-// is served unrefreshed, and the lease is not tried again on every request.
+// is served unrefreshed while it works, the lease is not tried again on every
+// request, and once it expires the request fails naming the fix.
 func TestClaudeOAuthUnleasableSecretBacksOff(t *testing.T) {
 	up := newClaudeUpstream(t)
 	te := newTokenEndpoint(t, "sk-ant-ort-someone-elses")
@@ -956,6 +958,18 @@ func TestClaudeOAuthUnleasableSecretBacksOff(t *testing.T) {
 	get(t, c, "https://api.anthropic.com/v1/x", map[string]string{"Authorization": "Bearer " + placeholder})
 	if n := st.reads.Load(); n != 2 {
 		t.Fatalf("after claudeAskEvery the Secret was read %d times in all, want 2", n)
+	}
+	if h.metrics.Get(`aktis_egress_claude_refreshes_total{source="secret",outcome="forbidden"}`) == 0 {
+		t.Fatal("the refused lease was not counted")
+	}
+
+	// Once the login has expired, the run is told why it can't have one.
+	mu.Lock()
+	now = now.Add(2 * time.Minute)
+	mu.Unlock()
+	code, body := get(t, c, "https://api.anthropic.com/v1/x", map[string]string{"Authorization": "Bearer " + placeholder})
+	if code != http.StatusBadGateway || !strings.Contains(body, "egress.writableSecrets") {
+		t.Fatalf("with an expired login the proxy may not renew: %d %q, want a 502 naming egress.writableSecrets", code, body)
 	}
 }
 
@@ -1296,4 +1310,186 @@ func TestRedactReaderDoesNotHoldBackStreamedChunks(t *testing.T) {
 	readOne(`{"t":"`+secret+`"} sk-ant`, `{"t":"X"} `)
 	// ... which completes it, or shows it was not the secret.
 	readOne(`-oat-REALTOKEN!`, `X!`)
+}
+
+// Leases are per Secret key: a replica that holds the lease on one login
+// still takes its own on another login in the same Secret, and releasing
+// either leaves the other alone.
+func TestClaudeOAuthLeasesArePerKey(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-1")
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "b.json"}}
+	st.setSecret("claude", "a.json", claudeFile("sk-ant-oat-A", "sk-ant-ort-A", time.Now().Add(time.Minute)))
+	st.setSecret("claude", "b.json", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", time.Now().Add(time.Minute)))
+	// proxy-1 is refreshing a.json (its lease, its exchange elsewhere).
+	sec, _ := st.SecretObject(context.Background(), testNS, "claude")
+	leaseA := h.server.creds.claude.leaseValue(time.Now().Add(claudeLeaseDuration), false)
+	sec.Annotations[claudeLeaseAnnotation("a.json")] = leaseA
+	if _, err := st.UpdateSecret(context.Background(), sec); err != nil {
+		t.Fatal(err)
+	}
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	var during string
+	te.during = func() {
+		sec, err := st.SecretObject(context.Background(), testNS, "claude")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		during = sec.Annotations[claudeLeaseAnnotation("b.json")]
+	}
+
+	hdr := map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}
+	if code, _ := get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-NEW-1" {
+		t.Fatalf("got %d with %q", code, up.last().auth)
+	}
+	if !strings.HasPrefix(during, "proxy-1 ") {
+		t.Fatalf("b.json was refreshed without its own lease (held %q)", during)
+	}
+	sec, _ = st.SecretObject(context.Background(), testNS, "claude")
+	if got := sec.Annotations[claudeLeaseAnnotation("a.json")]; got != leaseA {
+		t.Fatalf("b.json's write-back touched a.json's lease: %q", got)
+	}
+	if got := sec.Annotations[claudeLeaseAnnotation("b.json")]; got != "" {
+		t.Fatalf("b.json's lease was left behind: %q", got)
+	}
+}
+
+// A refresh lease is told from a repair lease by its flag, not its expiry: a
+// load waits on another replica's refresh lease, however late it was taken,
+// and does not wait on a repair lease.
+func TestClaudeOAuthRepairLeaseIsMarked(t *testing.T) {
+	for _, repair := range []bool{false, true} {
+		t.Run(fmt.Sprintf("repair=%v", repair), func(t *testing.T) {
+			up := newClaudeUpstream(t)
+			te := newTokenEndpoint(t, "sk-ant-ort-1")
+			st := newWritableStore()
+			h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+			login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+			st.setSecret("claude", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", time.Now().Add(time.Minute)))
+			// proxy-2's lease, taken well after this load could have started:
+			// it ends past now+claudeLeaseDuration.
+			sec, _ := st.SecretObject(context.Background(), testNS, "claude")
+			other := &claudeLogins{holder: "proxy-2"}
+			sec.Annotations[claudeLeaseAnnotation("login")] = other.leaseValue(time.Now().Add(claudeLeaseDuration+time.Minute), repair)
+			if _, err := st.UpdateSecret(context.Background(), sec); err != nil {
+				t.Fatal(err)
+			}
+			claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+			st.addRun("run-a", false, nil, "claude")
+			if !repair {
+				// proxy-2 finishes its refresh shortly.
+				go func() {
+					time.Sleep(500 * time.Millisecond)
+					sec, err := st.SecretObject(context.Background(), testNS, "claude")
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					sec.Data["login"] = []byte(claudeFile("sk-ant-oat-BY-2", "sk-ant-ort-BY-2", time.Now().Add(8*time.Hour)))
+					delete(sec.Annotations, claudeLeaseAnnotation("login"))
+					if _, err := st.UpdateSecret(context.Background(), sec); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			hdr := map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}
+			start := time.Now()
+			if code, _ := get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr); code != 200 {
+				t.Fatal(code)
+			}
+			want, waited := "Bearer sk-ant-oat-BY-2", time.Since(start) >= 400*time.Millisecond
+			if repair {
+				want = "Bearer sk-ant-oat-OLD"
+				if waited {
+					t.Fatal("waited on a repair lease")
+				}
+			}
+			if got := up.last().auth; got != want {
+				t.Fatalf("upstream got %q, want %q", got, want)
+			}
+			te.mu.Lock()
+			defer te.mu.Unlock()
+			if te.calls != 0 {
+				t.Fatalf("refreshed under another replica's lease: %d exchanges", te.calls)
+			}
+		})
+	}
+}
+
+// A login refreshed but not written back is written back in the background,
+// with no further request, and its repair lease is kept up meanwhile.
+func TestClaudeOAuthUnwrittenLoginIsRepairedInTheBackground(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-1")
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	cl := h.server.creds.claude
+	cl.repairEvery = 20 * time.Millisecond
+	var mu sync.Mutex
+	now := time.Now()
+	cl.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", now.Add(time.Minute)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	secret := func() (*claudeLogin, claudeLease) {
+		sec, err := st.SecretObject(context.Background(), testNS, "claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := parseClaudeLogin(string(sec.Data["login"]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l, leaseOf(sec, "login")
+	}
+
+	st.failDataWrites.Store(true)
+	hdr := map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}
+	if code, _ := get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-NEW-1" {
+		t.Fatalf("%d with %q", code, up.last().auth)
+	}
+	if _, lease := secret(); lease.holder != "proxy-1" || !lease.repair {
+		t.Fatalf("no repair lease after the failed write-back: %+v", lease)
+	}
+
+	// No traffic, and the repair lease's first term runs out: the retries
+	// keep extending it.
+	mu.Lock()
+	now = now.Add(claudeRepairLease + time.Minute)
+	mu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, lease := secret()
+		if lease.holder == "proxy-1" && lease.repair && lease.until.After(cl.now()) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the repair lease lapsed with no traffic: %+v", lease)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Writes work again: the login lands with no request to carry it.
+	st.failDataWrites.Store(false)
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		l, lease := secret()
+		if l.refreshToken == "sk-ant-ort-ROTATED-1" && lease.holder == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not written back in the background: %q, lease %+v", l.refreshToken, lease)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	te.mu.Lock()
+	defer te.mu.Unlock()
+	if te.calls != 1 {
+		t.Fatalf("%d exchanges, want 1", te.calls)
+	}
 }
