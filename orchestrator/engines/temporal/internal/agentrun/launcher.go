@@ -213,30 +213,41 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 	if err := toolrun.EnsureCallbackSecretOrDiscard(ctx, l.client, GVR, created, key); err != nil {
 		return err
 	}
-	l.adoptSecrets(ctx, created, spec.OwnedSecretNames)
+	// Required too: a write-back grant stays valid past its expiry only while
+	// its AgentRun owner is live (claudeauth.K8sSecretStore.runLive), so an
+	// unadopted grant would stop the run's claude.ai login renewing partway
+	// through a long run. Discard and let the retry create the run afresh.
+	if adopted, err := l.adoptSecrets(ctx, created, spec.OwnedSecretNames); err != nil {
+		// Release the grants adopted so far first: otherwise the garbage
+		// collector deletes them with the discarded run, and the retry
+		// would find nothing to adopt and launch with a dead grant.
+		l.releaseSecrets(ctx, created, adopted)
+		return toolrun.DiscardRun(ctx, l.client, GVR, created, err)
+	}
 	return nil
 }
 
 // adoptSecrets adds a (non-controller) ownerReference to the AgentRun on each
-// named Secret, so the garbage collector deletes them with the run.
+// named Secret, so the garbage collector deletes them with the run and the
+// gateway keeps a grant valid for as long as the run is live.
 //
-// Best effort, and deliberately so: the AgentRun already exists, and failing
-// the launch here would fail the workflow while the run goes on without it.
-// A Secret that was not adopted is still bounded by the gateway, which deletes
-// expired grants. A Secret that is not there (already swept, or written to
-// another namespace) is skipped: an ownerReference can only name an owner in
-// the dependent's own namespace.
+// A failed patch is an error, which the caller turns into a discarded run and
+// a retried activity. A Secret that is not there (already swept, or written
+// to another namespace) is skipped: there is nothing to renew, and an
+// ownerReference can only name an owner in the dependent's own namespace.
 //
 // A strategic merge patch keyed by uid: it adds this owner without reading the
 // Secret's data, keeps any other owners, and repeats harmlessly on a retry.
-func (l *K8sLauncher) adoptSecrets(ctx context.Context, run *unstructured.Unstructured, names []string) {
+// It returns the Secrets it did adopt, for releaseSecrets on a failure.
+func (l *K8sLauncher) adoptSecrets(ctx context.Context, run *unstructured.Unstructured, names []string) ([]string, error) {
 	if len(names) == 0 || run == nil {
-		return
+		return nil, nil
 	}
 	uid := run.GetUID()
 	if uid == "" {
+		// Only a fake client leaves uid empty; the API server always sets it.
 		log.Printf("[agentrun] AgentRun %s has no uid; %d secret(s) not adopted", run.GetName(), len(names))
-		return
+		return nil, nil
 	}
 	patch, err := json.Marshal(map[string]any{
 		"metadata": map[string]any{
@@ -249,9 +260,9 @@ func (l *K8sLauncher) adoptSecrets(ctx context.Context, run *unstructured.Unstru
 		},
 	})
 	if err != nil {
-		log.Printf("[agentrun] build owner patch for AgentRun %s: %v (secrets not adopted)", run.GetName(), err)
-		return
+		return nil, fmt.Errorf("build owner patch for AgentRun %s: %w", run.GetName(), err)
 	}
+	var adopted []string
 	seen := map[string]bool{}
 	for _, name := range names {
 		if name == "" || seen[name] {
@@ -263,7 +274,35 @@ func (l *K8sLauncher) adoptSecrets(ctx context.Context, run *unstructured.Unstru
 		case errors.IsNotFound(err):
 			log.Printf("[agentrun] secret %s for AgentRun %s not found in %s; not adopted", name, run.GetName(), l.namespace)
 		case err != nil:
-			log.Printf("[agentrun] adopt secret %s for AgentRun %s: %v (not adopted)", name, run.GetName(), err)
+			return adopted, fmt.Errorf("adopt secret %s for AgentRun %s: %w", name, run.GetName(), err)
+		default:
+			adopted = append(adopted, name)
+		}
+	}
+	return adopted, nil
+}
+
+// releaseSecrets removes run's ownerReference (by uid) from each named
+// Secret, so discarding run does not take them with it. Best effort: a
+// Secret it cannot release is logged, and at worst is collected with the
+// run, after which the retried launch skips it as not found.
+func (l *K8sLauncher) releaseSecrets(ctx context.Context, run *unstructured.Unstructured, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	patch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{
+			"ownerReferences": []any{map[string]any{"$patch": "delete", "uid": string(run.GetUID())}},
+		},
+	})
+	if err != nil {
+		log.Printf("[agentrun] build release patch for AgentRun %s: %v", run.GetName(), err)
+		return
+	}
+	for _, name := range names {
+		_, err := l.client.Resource(secretGVR).Namespace(l.namespace).Patch(ctx, name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
+		if err != nil && !errors.IsNotFound(err) {
+			log.Printf("[agentrun] release secret %s from discarded AgentRun %s: %v", name, run.GetName(), err)
 		}
 	}
 }

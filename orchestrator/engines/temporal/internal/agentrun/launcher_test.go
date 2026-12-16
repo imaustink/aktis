@@ -255,25 +255,32 @@ func TestLaunchRetryAdoptsOwnedSecrets(t *testing.T) {
 	require.Equal(t, types.UID("run-uid"), owners[0].UID)
 }
 
-// Adoption is best effort: the AgentRun exists, so a grant that cannot be
-// adopted (already swept by the gateway, or the patch refused) never fails
-// the launch, and the rest are still adopted.
-func TestLaunchAdoptionFailureDoesNotFailLaunch(t *testing.T) {
+// A grant that is not there (already swept by the gateway) is skipped and
+// the rest are adopted. A refused patch fails the launch and discards the
+// run: an unadopted grant would expire partway through the run, so the
+// activity's retry creates the run afresh instead.
+func TestLaunchAdoptionFailureDiscardsRun(t *testing.T) {
 	client := ownerFixture(t, grantSecret("refused"), grantSecret("ok"))
 	setUID(client, "run-uid")
+	refuse := true
 	client.PrependReactor("patch", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if action.(k8stesting.PatchAction).GetName() == "refused" {
+		if refuse && action.(k8stesting.PatchAction).GetName() == "refused" {
 			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "refused", nil)
 		}
 		return false, nil, nil
 	})
 	launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
 
-	require.NoError(t, launcher.Launch(context.Background(), ownedSpec("missing", "refused", "ok")))
-	require.Empty(t, ownersOf(t, client, "refused"))
+	err := launcher.Launch(context.Background(), ownedSpec("missing", "ok", "refused"))
+	require.ErrorContains(t, err, "adopt secret refused")
+	_, err = client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "the run whose grant was not adopted is discarded")
+	require.Empty(t, ownersOf(t, client, "ok"), "a grant adopted before the failure is released, not collected with the run")
+
+	refuse = false
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec("missing", "ok", "refused")))
+	require.Len(t, ownersOf(t, client, "refused"), 1)
 	require.Len(t, ownersOf(t, client, "ok"), 1)
-	_, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
-	require.NoError(t, err)
 }
 
 // No uid, no reference: an ownerReference without one is rejected by the API

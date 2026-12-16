@@ -137,6 +137,14 @@ func EnsureCallbackSecretOrDiscard(ctx context.Context, client dynamic.Interface
 	if err == nil {
 		return nil
 	}
+	return DiscardRun(ctx, client, gvr, run, err)
+}
+
+// DiscardRun deletes run, preconditioned on its uid so a run of the same
+// name created since is never removed, and returns err (annotated when the
+// delete itself fails). It is for a launcher whose required post-create work
+// failed: the activity's retry creates the run afresh.
+func DiscardRun(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, run *unstructured.Unstructured, err error) error {
 	background := metav1.DeletePropagationBackground
 	opts := metav1.DeleteOptions{PropagationPolicy: &background}
 	if uid := run.GetUID(); uid != "" {

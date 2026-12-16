@@ -81,6 +81,12 @@ const (
 	// pocketIDRetryAfter: after a failed login, the same error is returned
 	// for this long instead of trying again (finish is rate limited).
 	pocketIDRetryAfter = 5 * time.Second
+	// pocketIDTrustNewSession: a 401 from any path but /api/users/me does not
+	// drop a session signed in less than this long ago. Such a 401 can mean
+	// the request is bad (an expired interaction id) rather than the session,
+	// and dropping a fresh session for it would sign in on every request
+	// until the rate limit on login/finish fails them all.
+	pocketIDTrustNewSession = 30 * time.Second
 	// pocketIDLoginTimeout bounds one login (both requests).
 	pocketIDLoginTimeout = 30 * time.Second
 	// maxPocketIDBody bounds a login answer the proxy reads.
@@ -303,6 +309,7 @@ func (p *pocketIDPasskey) assertion(origin, challenge string, counter uint32) ([
 type pocketIDSession struct {
 	token        string
 	expires      time.Time
+	signedIn     time.Time
 	knownBrowser string
 }
 
@@ -401,13 +408,23 @@ func (p *pocketIDLogins) session(ctx context.Context, cand *authCandidate, origi
 }
 
 // invalidate drops the session for key if it is still token (Pocket ID
-// answered 401 to it), so the next request signs in again.
-func (p *pocketIDLogins) invalidate(key, token string) {
+// answered 401 to it on path), so the next request signs in again. A 401
+// from /api/users/me always drops it: that route answers 401 only for a bad
+// session. Any other 401 drops it only once it is pocketIDTrustNewSession
+// old, so a route that refuses a valid session cannot force a login per
+// request.
+func (p *pocketIDLogins) invalidate(key, token, path string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if s := p.sessions[key]; s != nil && s.token == token {
-		delete(p.sessions, key)
+	s := p.sessions[key]
+	if s == nil || s.token != token {
+		return
 	}
+	if path != "/api/users/me" && p.now().Sub(s.signedIn) < pocketIDTrustNewSession {
+		p.log.Warn("pocketIDPasskey: 401 to a session just signed in; keeping it", "path", path)
+		return
+	}
+	delete(p.sessions, key)
 }
 
 func pocketIDErr(format string, args ...any) error {
@@ -507,7 +524,7 @@ func (p *pocketIDLogins) login(ctx context.Context, cand *authCandidate, origin,
 	if res.StatusCode/100 != 2 {
 		return nil, pocketIDErr("login finish: %d %s", res.StatusCode, truncate(string(body), 200))
 	}
-	s := &pocketIDSession{knownBrowser: knownBrowser}
+	s := &pocketIDSession{knownBrowser: knownBrowser, signedIn: p.now()}
 	for _, c := range res.Cookies() {
 		switch c.Name {
 		case pocketIDAccessCookie:
@@ -552,11 +569,12 @@ func jwtExpiry(token string) time.Time {
 }
 
 // pocketIDResponse strips Pocket ID's session cookies from an answer, and
-// after a 401 to an injected session (token non-empty) drops that session.
-func (s *Server) pocketIDResponse(key, token string) func(*http.Response) error {
+// after a 401 to an injected session (token non-empty) on path may drop
+// that session (see invalidate).
+func (s *Server) pocketIDResponse(key, token, path string) func(*http.Response) error {
 	return func(res *http.Response) error {
 		if token != "" && res.StatusCode == http.StatusUnauthorized {
-			s.creds.pocketID.invalidate(key, token)
+			s.creds.pocketID.invalidate(key, token, path)
 		}
 		stripPocketIDSetCookies(res.Header)
 		return nil
@@ -593,7 +611,7 @@ func (s *Server) pocketIDRequest(w http.ResponseWriter, r *http.Request, id *run
 		s.metrics.inc("aktis_egress_injections_total", "source", cand.auth.sourceKind())
 		s.log.Info("egress request", "run", id.name(), "host", target.Hostname(), "method", r.Method, "path", r.URL.Path, "auth", cand.auth.sourceKind())
 	}
-	hook := s.pocketIDResponse(key, token)
+	hook := s.pocketIDResponse(key, token, r.URL.Path)
 	if next != nil {
 		strip := hook
 		hook = func(res *http.Response) error {

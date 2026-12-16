@@ -85,6 +85,7 @@ type fakePocketID struct {
 	logins       int
 	knownBrowser []string // the __Host-known_browser each login start carried
 	revoked      map[string]bool
+	refused      map[string]bool // paths that answer 401 whatever the session
 	finishStatus int
 	seen         []fakePocketRequest
 }
@@ -95,7 +96,7 @@ type fakePocketRequest struct {
 
 // newFakePocketID starts the fake; configure (optional) runs before it serves.
 func newFakePocketID(t *testing.T, pub *ecdsa.PublicKey, credID []byte, configure func(*fakePocketID)) *fakePocketID {
-	f := &fakePocketID{t: t, pub: pub, credID: credID, ttl: time.Hour, challenges: map[string]string{}, revoked: map[string]bool{}}
+	f := &fakePocketID{t: t, pub: pub, credID: credID, ttl: time.Hour, challenges: map[string]string{}, revoked: map[string]bool{}, refused: map[string]bool{}}
 	if configure != nil {
 		configure(f)
 	}
@@ -189,7 +190,7 @@ func (f *fakePocketID) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	f.seen = append(f.seen, fakePocketRequest{method: r.Method, path: r.URL.Path, cookie: r.Header.Get("Cookie")})
-	revoked := f.revoked[cookieValue(r, pocketIDAccessCookie)]
+	revoked := f.revoked[cookieValue(r, pocketIDAccessCookie)] || f.refused[r.URL.Path]
 	f.mu.Unlock()
 	// Every answer tries to hand the client a session; the proxy must strip
 	// those and keep the rest.
@@ -687,5 +688,59 @@ func TestPocketIDInjectsPaths(t *testing.T) {
 		if got := pocketIDInjects(r); got != tc.want {
 			t.Errorf("%s %s: %v, want %v", tc.method, tc.target, got, tc.want)
 		}
+	}
+}
+
+// A route that answers 401 to a valid session (an expired interaction id)
+// does not drop a session just signed in, so it cannot force a login per
+// request into login/finish's rate limit. /api/users/me still drops it at
+// once, and so does any 401 once the session is older.
+func TestPocketIDPasskeyKeepsANewSessionAfterA401ElsewhereThanMe(t *testing.T) {
+	passkey, pub, credID := testPasskey(t, nil)
+	f := newFakePocketID(t, pub, credID, nil)
+	h := newHarness(t, f.pool(), nil)
+	h.store.setSecret("glyph-agent-passkey", "credential.json", passkey)
+	pocketPolicy(h, f)
+	h.store.addRun("run-a", false, nil, "pocket-id")
+	c := h.runClient("run-a")
+	clock := time.Now()
+	h.server.creds.pocketID.now = func() time.Time { return clock }
+	logins := func() int { _, n := f.counts(); return n }
+
+	stale := f.URL + "/api/oidc/interactions/expired-id"
+	f.mu.Lock()
+	f.refused["/api/oidc/interactions/expired-id"] = true
+	f.mu.Unlock()
+	for i := 0; i < 3; i++ {
+		if res, _ := send(t, c, http.MethodGet, stale, ""); res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("status %d", res.StatusCode)
+		}
+	}
+	if res, _ := send(t, c, http.MethodGet, f.URL+"/authorize", ""); res.StatusCode != http.StatusOK {
+		t.Fatalf("authorize after the refused route: %d", res.StatusCode)
+	}
+	if n := logins(); n != 1 {
+		t.Fatalf("logins = %d, want 1: a 401 on another route dropped a new session", n)
+	}
+
+	// Once the session is older, a 401 anywhere drops it.
+	clock = clock.Add(pocketIDTrustNewSession)
+	send(t, c, http.MethodGet, stale, "")
+	send(t, c, http.MethodGet, f.URL+"/authorize", "")
+	if n := logins(); n != 2 {
+		t.Fatalf("logins = %d, want 2 after a 401 to an older session", n)
+	}
+
+	// /api/users/me drops even a new session.
+	f.mu.Lock()
+	f.refused["/api/users/me"] = true
+	f.mu.Unlock()
+	send(t, c, http.MethodGet, f.URL+"/api/users/me", "")
+	f.mu.Lock()
+	delete(f.refused, "/api/users/me")
+	f.mu.Unlock()
+	send(t, c, http.MethodGet, f.URL+"/api/users/me", "")
+	if n := logins(); n != 3 {
+		t.Fatalf("logins = %d, want 3 after a 401 from /api/users/me", n)
 	}
 }
