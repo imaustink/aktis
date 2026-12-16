@@ -54,7 +54,9 @@ type Config struct {
 	// fetched from instead of the URL in the run's grant (the integration
 	// gateway's in-cluster /claude-auth/api/credential).
 	ClaudeCredentialURL string
-	// Holder names this replica in a claudeOAuth Secret's refresh lease.
+	// Holder names this replica in a claudeOAuth Secret's refresh lease;
+	// the proxy adds a per-process suffix, so a restarted container is a
+	// different holder from the process it replaces.
 	Holder string
 }
 

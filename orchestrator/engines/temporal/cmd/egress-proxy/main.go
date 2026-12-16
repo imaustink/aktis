@@ -24,7 +24,8 @@
 //	ADMIN_ADDR            default :9090
 //	CLAUDE_CREDENTIAL_URL the integration gateway's /claude-auth/api/credential, for
 //	                      linked claudeOAuth logins (default: the URL in the run's grant)
-//	POD_NAME              this replica, in a claudeOAuth Secret's refresh lease (default: hostname)
+//	POD_NAME              this replica, in a claudeOAuth Secret's refresh lease (default: hostname;
+//	                      a per-process suffix is added, so a restarted container is a new holder)
 package main
 
 import (

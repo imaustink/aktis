@@ -34,6 +34,8 @@ package egressproxy
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -325,7 +327,21 @@ func newClaudeLogins(cfg Config, st Store, hc *http.Client, metrics *Metrics, lo
 	if c.holder == "" {
 		c.holder = "egress-proxy"
 	}
+	// One holder per process, not per pod: a container restart keeps the
+	// pod name, and a restarted proxy must not take a lease its previous
+	// process left mid-exchange for its own and spend the same refresh
+	// token again. Lease values split on spaces, so none in the holder.
+	c.holder = strings.Join(strings.Fields(c.holder), "_") + "/" + processNonce()
 	return c
+}
+
+// processNonce tells this process's leases from a restarted container's.
+func processNonce() string {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return hex.EncodeToString(b)
 }
 
 // key names a login: a Secret key is one login for every run; a linked login

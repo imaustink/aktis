@@ -816,7 +816,7 @@ func TestClaudeOAuthUnwrittenLoginKeepsTheLease(t *testing.T) {
 	if code, _ := get(t, h1.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-NEW-1" {
 		t.Fatalf("proxy-1: %d with %q", code, up.last().auth)
 	}
-	if l, lease := secret(); l.refreshToken != "sk-ant-ort-1" || !strings.HasPrefix(lease, "proxy-1 ") {
+	if l, lease := secret(); l.refreshToken != "sk-ant-ort-1" || !strings.HasPrefix(lease, h1.server.creds.claude.holder+" ") {
 		t.Fatalf("after the failed write-back the Secret holds %q, lease %q", l.refreshToken, lease)
 	}
 
@@ -1012,7 +1012,7 @@ func TestClaudeOAuthUnknownRefreshOutcomeHoldsTheLease(t *testing.T) {
 				t.Fatalf("upstream got %q", up.last().auth)
 			}
 			sec, _ := st.SecretObject(context.Background(), testNS, "claude")
-			if lease := leaseOf(sec, "login"); lease.holder != "proxy-1" || !lease.repair {
+			if lease := leaseOf(sec, "login"); lease.holder != h1.server.creds.claude.holder || !lease.repair {
 				t.Fatalf("lease after an unknown outcome: %+v, want proxy-1's repair lease", lease)
 			}
 			if h1.metrics.Get(`aktis_egress_claude_refreshes_total{source="secret",outcome="unknown"}`) == 0 {
@@ -1504,7 +1504,7 @@ func TestClaudeOAuthLeasesArePerKey(t *testing.T) {
 	if code, _ := get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-NEW-1" {
 		t.Fatalf("got %d with %q", code, up.last().auth)
 	}
-	if !strings.HasPrefix(during, "proxy-1 ") {
+	if !strings.HasPrefix(during, h.server.creds.claude.holder+" ") {
 		t.Fatalf("b.json was refreshed without its own lease (held %q)", during)
 	}
 	sec, _ = st.SecretObject(context.Background(), testNS, "claude")
@@ -1520,18 +1520,24 @@ func TestClaudeOAuthLeasesArePerKey(t *testing.T) {
 // load waits on another replica's refresh lease, however late it was taken,
 // and does not wait on a repair lease.
 func TestClaudeOAuthRepairLeaseIsMarked(t *testing.T) {
-	for _, repair := range []bool{false, true} {
-		t.Run(fmt.Sprintf("repair=%v", repair), func(t *testing.T) {
+	for _, tc := range []struct {
+		other  string
+		repair bool
+	}{{"proxy-2", false}, {"proxy-2", true}, {"proxy-1", false}} {
+		repair := tc.repair
+		t.Run(fmt.Sprintf("other=%s/repair=%v", tc.other, repair), func(t *testing.T) {
 			up := newClaudeUpstream(t)
 			te := newTokenEndpoint(t, "sk-ant-ort-1")
 			st := newWritableStore()
 			h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
 			login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
 			st.setSecret("claude", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", time.Now().Add(time.Minute)))
-			// proxy-2's lease, taken well after this load could have started:
-			// it ends past now+claudeLeaseDuration.
+			// Another replica's lease, taken well after this load could have
+			// started: it ends past now+claudeLeaseDuration. "proxy-1" is this
+			// pod's previous process (a container restart keeps the pod
+			// name), which may have died mid-exchange: still not ours.
 			sec, _ := st.SecretObject(context.Background(), testNS, "claude")
-			other := &claudeLogins{holder: "proxy-2"}
+			other := newClaudeLogins(Config{Holder: tc.other}, st, nil, nil, nil)
 			sec.Annotations[claudeLeaseAnnotation("login")] = other.leaseValue(time.Now().Add(claudeLeaseDuration+time.Minute), repair)
 			if _, err := st.UpdateSecret(context.Background(), sec); err != nil {
 				t.Fatal(err)
@@ -1539,7 +1545,7 @@ func TestClaudeOAuthRepairLeaseIsMarked(t *testing.T) {
 			claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
 			st.addRun("run-a", false, nil, "claude")
 			if !repair {
-				// proxy-2 finishes its refresh shortly.
+				// The other holder finishes its refresh shortly.
 				go func() {
 					time.Sleep(500 * time.Millisecond)
 					sec, err := st.SecretObject(context.Background(), testNS, "claude")
@@ -1611,7 +1617,7 @@ func TestClaudeOAuthUnwrittenLoginIsRepairedInTheBackground(t *testing.T) {
 	if code, _ := get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr); code != 200 || up.last().auth != "Bearer sk-ant-oat-NEW-1" {
 		t.Fatalf("%d with %q", code, up.last().auth)
 	}
-	if _, lease := secret(); lease.holder != "proxy-1" || !lease.repair {
+	if _, lease := secret(); lease.holder != cl.holder || !lease.repair {
 		t.Fatalf("no repair lease after the failed write-back: %+v", lease)
 	}
 
@@ -1623,7 +1629,7 @@ func TestClaudeOAuthUnwrittenLoginIsRepairedInTheBackground(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		_, lease := secret()
-		if lease.holder == "proxy-1" && lease.repair && lease.until.After(cl.now()) {
+		if lease.holder == cl.holder && lease.repair && lease.until.After(cl.now()) {
 			break
 		}
 		if time.Now().After(deadline) {
