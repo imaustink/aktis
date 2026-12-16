@@ -422,7 +422,13 @@ Where the implementation refines or departs from the bullets above:
     the rotated tokens back (other fields kept) and releases the lease. A
     replica that refreshed a login but could not write it back marks its
     lease `repair`, keeps it, and retries the write in the background until
-    it lands. It needs `update` on that Secret (`egress.writableSecrets`);
+    it lands. A refresh whose outcome is unknown (the connection cut off, a
+    5xx, a 2xx without a usable login), so that the token may be spent,
+    keeps a `repair` lease too, for five minutes, unretried: no replica
+    spends the token again before then. Only a refusal (a 4xx, or a request
+    that never left) releases the lease for a retry after 30s. A 2xx that
+    carries a rotated refresh token is written back even when the rest of
+    it is unusable. It needs `update` on that Secret (`egress.writableSecrets`);
     without it the login is served until it expires, then requests fail
     with a 502 naming `egress.writableSecrets`.
   - Remote Control requires egress: the chart fails `remoteControl.enabled`

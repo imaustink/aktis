@@ -41,6 +41,7 @@ import (
 	"log/slog"
 	"math"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -654,11 +655,12 @@ func (c *claudeLogins) loadSecret(ctx context.Context, key, ns string, ref secre
 		// Decided once: a later pass (after waiting on another replica's
 		// lease) refreshes only if the login is due.
 		force = false
-		if lease := leaseOf(sec, ref.Key); lease.holder != "" && lease.holder != c.holder && now.Before(lease.until) {
+		if lease := leaseOf(sec, ref.Key); lease.holder != "" && now.Before(lease.until) && (lease.holder != c.holder || lease.repair) {
 			// Someone else is refreshing it: wait for their result. A repair
-			// lease is held over a login its holder could not write back
-			// (claudeRepairLease), with no refresh to wait for: serve what
-			// the Secret holds now.
+			// lease (claudeRepairLease, this replica's own included) is held
+			// over a login its holder could not write back, or whose refresh
+			// may have spent the token with no answer: there is no refresh
+			// to wait for, and none to start. Serve what the Secret holds.
 			if lease.repair || now.After(deadline) {
 				c.backOff(key)
 				return l, nil
@@ -795,11 +797,49 @@ func (c *claudeLogins) refreshLeased(ctx context.Context, key string, sec *corev
 			return c.writeBack(ctx, key, sec, ref, l.refreshToken, newRaw, fresh, source)
 		}
 	}
+	var settled *refreshRefused
+	if !errors.As(err, &settled) {
+		// The request may have reached the token endpoint and rotated the
+		// refresh token, its answer lost (cut off, reset, or not parseable).
+		// Then the Secret holds a spent token, and spending it again gets
+		// invalid_grant or, as a reuse, revokes the whole token family. Hold
+		// the lease as a repair lease for claudeRepairLease, unextended: no
+		// replica, this one included, spends the token before it lapses.
+		c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "unknown")
+		c.log.Error("claudeOAuth: REFRESH OUTCOME UNKNOWN: the token endpoint may have rotated the refresh token without the answer arriving; serving the stored login and holding its lease, so no replica spends the token again before then (if the next refresh answers invalid_grant, the login has to be linked again)", "secret", sec.Namespace+"/"+sec.Name, "retryAfter", claudeRepairLease.String(), "error", err.Error())
+		c.backOff(key)
+		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeWriteBackBudget)
+		defer cancel()
+		if herr := c.holdRepairLease(hctx, sec.Namespace, ref); herr != nil {
+			c.log.Warn("claudeOAuth: could not hold the lease on a Secret whose refresh token may be spent", "secret", sec.Namespace+"/"+sec.Name, "error", herr.Error())
+		}
+		return l, nil
+	}
 	c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "failed")
 	c.log.Warn("claudeOAuth: refresh failed; serving the stored login, retrying after a pause", "secret", sec.Namespace+"/"+sec.Name, "retryAfter", claudeAskEvery.String(), "error", err.Error())
 	c.backOff(key)
 	c.releaseLease(ctx, sec, ref.Key)
 	return l, nil
+}
+
+// refreshRefused is a refresh that certainly left the refresh token as it
+// was: the request never reached the token endpoint, or the endpoint refused
+// it with a 4xx. Retrying it later is safe. Any other refresh failure may
+// have rotated the token.
+type refreshRefused struct{ err error }
+
+func (e *refreshRefused) Error() string { return e.err.Error() }
+func (e *refreshRefused) Unwrap() error { return e.err }
+
+// unsent reports whether a transport error happened before the request could
+// reach the server: a name that did not resolve or a connection never made.
+func unsent(err error) bool {
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return true
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
 }
 
 // writeBack stores a rotated login in its Secret, releasing the lease. spent
@@ -990,19 +1030,28 @@ func (c *claudeLogins) refresh(ctx context.Context, l *claudeLogin) (string, err
 	body, _ := json.Marshal(map[string]string{"grant_type": "refresh_token", "refresh_token": l.refreshToken, "client_id": c.clientID})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenURL, bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return "", &refreshRefused{err}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.http.Do(req)
 	if err != nil {
+		if unsent(err) {
+			return "", &refreshRefused{err}
+		}
 		return "", err
 	}
 	defer res.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	raw, rerr := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode != http.StatusOK {
 		// The body names the OAuth error (invalid_grant: a new login is
-		// needed); it carries no token.
-		return "", fmt.Errorf("token endpoint answered %d: %s", res.StatusCode, truncate(string(raw), 200))
+		// needed); it carries no token. A 4xx refused the request; a 5xx
+		// (or a proxy's 502/504 in front of the endpoint) may have come
+		// after the endpoint rotated the token.
+		err := fmt.Errorf("token endpoint answered %d: %s", res.StatusCode, truncate(string(raw), 200))
+		if res.StatusCode >= 400 && res.StatusCode < 500 {
+			return "", &refreshRefused{err}
+		}
+		return "", err
 	}
 	var tok struct {
 		AccessToken  string   `json:"access_token"`
@@ -1010,7 +1059,21 @@ func (c *claudeLogins) refresh(ctx context.Context, l *claudeLogin) (string, err
 		ExpiresIn    *float64 `json:"expires_in"`
 		Scope        string   `json:"scope"`
 	}
-	if err := json.Unmarshal(raw, &tok); err != nil || tok.AccessToken == "" || tok.ExpiresIn == nil {
+	perr := json.Unmarshal(raw, &tok)
+	if rerr != nil || perr != nil || tok.AccessToken == "" || tok.ExpiresIn == nil {
+		if perr == nil && tok.RefreshToken != "" && tok.RefreshToken != l.refreshToken {
+			// A rotated refresh token in an otherwise unusable answer: the
+			// old one is spent, so keep the new one. Due at once (an access
+			// token without a known lifetime is trusted for the refresh
+			// margin only), so the next load refreshes with it.
+			access, expires := tok.AccessToken, c.now().Add(claudeRefreshMargin)
+			if access == "" && !l.expiresAt.IsZero() {
+				access, expires = l.accessToken, l.expiresAt
+			} else if access == "" {
+				access = l.accessToken
+			}
+			return mergeClaudeRefresh(l.raw, access, tok.RefreshToken, expires, strings.Fields(tok.Scope))
+		}
 		return "", errors.New("token endpoint answered no access_token/expires_in")
 	}
 	refresh := tok.RefreshToken

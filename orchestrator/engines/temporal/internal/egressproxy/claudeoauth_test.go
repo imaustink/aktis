@@ -431,6 +431,9 @@ type tokenEndpoint struct {
 	bodies  []map[string]string
 	// during, if set, runs while an exchange is in flight, before it answers.
 	during func()
+	// answer, if set, replaces the answer to a valid exchange (the token is
+	// rotated all the same): rotated is the new refresh token.
+	answer func(w http.ResponseWriter, rotated string)
 }
 
 func newTokenEndpoint(t *testing.T, refresh string) *tokenEndpoint {
@@ -458,6 +461,10 @@ func newTokenEndpoint(t *testing.T, refresh string) *tokenEndpoint {
 			return
 		}
 		e.current = fmt.Sprintf("sk-ant-ort-ROTATED-%d", e.calls)
+		if e.answer != nil {
+			e.answer(w, e.current)
+			return
+		}
 		fmt.Fprintf(w, `{"access_token":"sk-ant-oat-NEW-%d","refresh_token":%q,"expires_in":28800,"scope":"user:inference user:profile user:sessions:claude_code"}`, e.calls, e.current)
 	}))
 	t.Cleanup(e.Close)
@@ -957,6 +964,113 @@ func TestClaudeOAuthFailedRefreshBacksOff(t *testing.T) {
 	}
 	if st.updates.Load() == writes {
 		t.Fatal("the retry did not take the lease")
+	}
+}
+
+// A refresh whose answer is lost after the token endpoint may have rotated
+// the token (a cut-off connection, a 5xx, a 2xx without a usable login) does
+// not release the lease for a retry: the Secret holds a token that may be
+// spent, so no replica, this one included, spends it again before the repair
+// lease lapses. A clean 4xx (TestClaudeOAuthFailedRefreshBacksOff) does.
+func TestClaudeOAuthUnknownRefreshOutcomeHoldsTheLease(t *testing.T) {
+	answers := map[string]func(w http.ResponseWriter, rotated string){
+		"reset": func(w http.ResponseWriter, _ string) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		},
+		"5xx": func(w http.ResponseWriter, _ string) { w.WriteHeader(http.StatusBadGateway) },
+		"2xx without a login": func(w http.ResponseWriter, _ string) {
+			io.WriteString(w, `{"token_type":"bearer"}`)
+		},
+	}
+	for name, answer := range answers {
+		t.Run(name, func(t *testing.T) {
+			up := newClaudeUpstream(t)
+			te := newTokenEndpoint(t, "sk-ant-ort-1")
+			te.answer = answer
+			st := newWritableStore()
+			h1 := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+			h2 := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-2")
+			var mu sync.Mutex
+			now := time.Now()
+			clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+			h1.server.creds.claude.now, h2.server.creds.claude.now = clock, clock
+			login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+			stored := claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", now.Add(time.Minute))
+			st.setSecret("claude", "login", stored)
+			claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+			st.addRun("run-a", false, nil, "claude")
+			hdr := map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}
+			calls := func() int { te.mu.Lock(); defer te.mu.Unlock(); return te.calls }
+
+			if code, _ := get(t, h1.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr); code != 200 {
+				t.Fatal(code)
+			}
+			if up.last().auth != "Bearer sk-ant-oat-OLD" {
+				t.Fatalf("upstream got %q", up.last().auth)
+			}
+			sec, _ := st.SecretObject(context.Background(), testNS, "claude")
+			if lease := leaseOf(sec, "login"); lease.holder != "proxy-1" || !lease.repair {
+				t.Fatalf("lease after an unknown outcome: %+v, want proxy-1's repair lease", lease)
+			}
+			if h1.metrics.Get(`aktis_egress_claude_refreshes_total{source="secret",outcome="unknown"}`) == 0 {
+				t.Fatal("the unknown outcome was not counted")
+			}
+
+			// Past claudeAskEvery, neither replica spends the token again.
+			mu.Lock()
+			now = now.Add(claudeAskEvery + time.Second)
+			mu.Unlock()
+			for _, h := range []*claudeHarness{h1, h2} {
+				get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr)
+				get(t, h.runClient("run-a"), "https://api.anthropic.com/always-401", hdr)
+			}
+			if n := calls(); n != 1 {
+				t.Fatalf("a token that may be spent was exchanged %d times, want 1", n)
+			}
+
+			// Once the repair lease lapses, a refresh may be tried again.
+			mu.Lock()
+			now = now.Add(claudeRepairLease)
+			mu.Unlock()
+			get(t, h2.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr)
+			if n := calls(); n != 2 {
+				t.Fatalf("after the lease lapsed the refresh was tried %d times in all, want 2", n)
+			}
+		})
+	}
+}
+
+// A 2xx that is not a usable login but carries a rotated refresh token keeps
+// that token: the old one is spent.
+func TestClaudeOAuthRotatedTokenInAPartialAnswerIsKept(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-1")
+	te.answer = func(w http.ResponseWriter, rotated string) {
+		fmt.Fprintf(w, `{"access_token":"sk-ant-oat-PARTIAL","refresh_token":%q}`, rotated)
+	}
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-1", time.Now().Add(time.Minute)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	hdr := map[string]string{"Authorization": "Bearer " + claudeOAuthPlaceholder(testNS, login)}
+	if code, _ := get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/x", hdr); code != 200 {
+		t.Fatal(code)
+	}
+	if up.last().auth != "Bearer sk-ant-oat-PARTIAL" {
+		t.Fatalf("upstream got %q", up.last().auth)
+	}
+	sec, _ := st.SecretObject(context.Background(), testNS, "claude")
+	held, err := parseClaudeLogin(string(sec.Data["login"]))
+	if err != nil || held.refreshToken != "sk-ant-ort-ROTATED-1" {
+		t.Fatalf("the Secret holds %+v (%v), want the rotated refresh token", held, err)
+	}
+	if !held.due(time.Now()) {
+		t.Fatal("a login without a known lifetime was not due for a proper refresh")
 	}
 }
 
