@@ -446,7 +446,10 @@ bounds what that buys an attacker:
   A 401 on the token a forced refresh produced forces nothing more. The grant lasts as long as its run: past
   its `expiresAt`, integration-gateway reads the AgentRun that adopted it
   (an ownerReference, so the grant must be in the run's namespace) and keeps
-  it valid while that run is neither Succeeded nor Failed. A grant no run
+  it valid while that run is Running (bounded by its Job's
+  `activeDeadlineSeconds`), or is Pending or has no phase yet and was created
+  less than an hour ago, so a run whose Job never starts does not keep its
+  grant forever. A grant no run
   adopted ends at `expiresAt`. A static one the proxy renews itself
   under a Secret lease and writes back. Remote Control therefore needs
   gateway refresh on (`GATEWAY_CLAUDE_CREDENTIAL_REFRESH`, the default): with
@@ -478,9 +481,15 @@ bounds what that buys an attacker:
   proxy drops the pod's own Pocket ID session cookies, and on every answer
   their `Set-Cookie`, so the browser in the pod never holds a session. The
   proxy terminates TLS for that origin, so the runtime adds its CA to
-  Chromium's NSS database at start (Chromium ignores `SSL_CERT_FILE`). What
-  the run can still do is sign in to OIDC clients as that user while it
-  runs; give the user access to the preview clients only.
+  Chromium's NSS database at start (Chromium ignores `SSL_CERT_FILE`). The
+  proxy does not check which client a sign-in is for: `/authorize` gets the
+  session whatever `client_id` it names, and the interaction `complete` call
+  carries none. So while it runs, the run can finish a sign-in as that user
+  to **every** OIDC client on that Pocket ID instance the user may use, not
+  only the preview app, and receive the code at that client's redirect. The
+  passkey's user is the boundary: give it access (Pocket ID's allowed user
+  groups) to the preview clients only, and keep it off any other instance's
+  clients.
 - **No ServiceAccount token.** An agent pod in egress mode sets
   `automountServiceAccountToken: false`: it still runs as its
   ServiceAccount (the kubelet pulls with its imagePullSecrets), but holds no

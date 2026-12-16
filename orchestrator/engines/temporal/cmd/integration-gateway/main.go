@@ -409,7 +409,7 @@ func run() error {
 		if claudeStore, err = claudeauth.NewK8sSecretStore(claudeKey, claudeauth.K8sStoreOptions{
 			Client: clientset.CoreV1(), Namespace: cfg.CredentialNamespace,
 			// A run's grant lasts as long as the AgentRun that adopted it.
-			RunLive: claudeauth.AgentRunLiveness(dynamicClient, cfg.CredentialNamespace, cfg.CRDGroup),
+			RunLive: claudeauth.AgentRunLiveness(dynamicClient, cfg.CredentialNamespace, cfg.CRDGroup, nil),
 		}); err != nil {
 			return fmt.Errorf("claude credential store: %w", err)
 		}

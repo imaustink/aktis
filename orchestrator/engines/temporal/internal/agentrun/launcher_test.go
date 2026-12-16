@@ -283,6 +283,33 @@ func TestLaunchAdoptionFailureDiscardsRun(t *testing.T) {
 	require.Len(t, ownersOf(t, client, "ok"), 1)
 }
 
+// A retry that finds the run already created (an earlier attempt's
+// completion was lost) must not delete it over a failed patch: the run may
+// be running fine. The error is returned, the run and its pod stay, and the
+// next retry repeats the idempotent adoption and Secret write.
+func TestLaunchRetryFailureKeepsTheExistingRun(t *testing.T) {
+	client := ownerFixture(t, grantSecret("grant"))
+	setUID(client, "run-uid")
+	launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec()))
+
+	refuse := true
+	client.PrependReactor("patch", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if refuse {
+			return true, nil, apierrors.NewServiceUnavailable("blip")
+		}
+		return false, nil, nil
+	})
+	require.ErrorContains(t, launcher.Launch(context.Background(), ownedSpec("grant")), "blip")
+	run, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
+	require.NoError(t, err, "a run an earlier attempt created is kept")
+	require.Equal(t, types.UID("run-uid"), run.GetUID())
+
+	refuse = false
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec("grant")))
+	require.Len(t, ownersOf(t, client, "grant"), 1)
+}
+
 // No uid, no reference: an ownerReference without one is rejected by the API
 // server, and one with a wrong uid would have the grant collected at once.
 func TestLaunchWithoutUIDAdoptsNothing(t *testing.T) {

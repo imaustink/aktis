@@ -119,10 +119,15 @@ func TestK8sStoreGrantLastsAsLongAsItsRun(t *testing.T) {
 func TestAgentRunLiveness(t *testing.T) {
 	ctx := context.Background()
 	gvr := schema.GroupVersionResource{Group: "core.aktis.ai", Version: "v1alpha2", Resource: "agentruns"}
-	run := func(name, uid, phase string) *unstructured.Unstructured {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	run := func(name, uid, phase string, age ...time.Duration) *unstructured.Unstructured {
+		created := now.Add(-time.Minute)
+		if len(age) > 0 {
+			created = now.Add(-age[0])
+		}
 		u := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "core.aktis.ai/v1alpha2", "kind": "AgentRun",
-			"metadata": map[string]any{"name": name, "namespace": ns, "uid": uid},
+			"metadata": map[string]any{"name": name, "namespace": ns, "uid": uid, "creationTimestamp": created.Format(time.RFC3339)},
 		}}
 		if phase != "" {
 			u.Object["status"] = map[string]any{"phase": phase}
@@ -131,8 +136,10 @@ func TestAgentRunLiveness(t *testing.T) {
 	}
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{gvr: "AgentRunList"},
-		run("starting", "u1", ""), run("running", "u2", "Running"), run("done", "u3", "Succeeded"), run("failed", "u4", "Failed"))
-	live := AgentRunLiveness(client, ns, "core.aktis.ai")
+		run("starting", "u1", ""), run("running", "u2", "Running"), run("done", "u3", "Succeeded"), run("failed", "u4", "Failed"),
+		run("pending", "u5", "Pending"), run("stuck", "u6", "Pending", 2*time.Hour), run("never-seen", "u7", "", 2*time.Hour),
+		run("long-running", "u8", "Running", 10*time.Hour))
+	live := AgentRunLiveness(client, ns, "core.aktis.ai", func() time.Time { return now })
 
 	for _, tc := range []struct {
 		name  string
@@ -141,6 +148,12 @@ func TestAgentRunLiveness(t *testing.T) {
 	}{
 		{"no phase yet", runOwner("starting", "u1"), true},
 		{"running", runOwner("running", "u2"), true},
+		{"pending", runOwner("pending", "u5"), true},
+		// A run that never starts must not keep its grant alive forever.
+		{"stuck in Pending", runOwner("stuck", "u6"), false},
+		{"never given a phase", runOwner("never-seen", "u7"), false},
+		// Running is bounded by the Job's activeDeadlineSeconds instead.
+		{"running for hours", runOwner("long-running", "u8"), true},
 		{"succeeded", runOwner("done", "u3"), false},
 		{"failed", runOwner("failed", "u4"), false},
 		{"a later run of the same name", runOwner("running", "other"), false},

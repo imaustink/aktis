@@ -195,6 +195,7 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 
 	runs := l.client.Resource(GVR).Namespace(l.namespace)
 	created, err := runs.Create(ctx, run, metav1.CreateOptions{})
+	fresh := err == nil
 	if errors.IsAlreadyExists(err) {
 		// An activity retry after a successful create. The earlier attempt
 		// may have failed before writing the callback Secret or adopting, so
@@ -206,18 +207,24 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 	} else if err != nil {
 		return fmt.Errorf("create AgentRun %s (agent %s): %w", spec.Name, spec.AgentRef, err)
 	}
-	// Not best effort, unlike adoption below: without its key the pod
-	// cannot reach its workflow at all. A failure deletes the run and fails
-	// the activity, whose retry creates it afresh; a run nobody can call
-	// back from is not left holding its credentials.
-	if err := toolrun.EnsureCallbackSecretOrDiscard(ctx, l.client, GVR, created, key); err != nil {
+	// Required: without its key the pod cannot reach its workflow at all.
+	// A failure deletes a run this attempt created and fails the activity,
+	// whose retry creates it afresh; a run nobody can call back from is not
+	// left holding its credentials. A run an earlier attempt created may
+	// already be running, so it is kept and the retry repeats the write.
+	if err := toolrun.EnsureCallbackSecretOrDiscard(ctx, l.client, GVR, created, key, fresh); err != nil {
 		return err
 	}
 	// Required too: a write-back grant stays valid past its expiry only while
 	// its AgentRun owner is live (claudeauth.K8sSecretStore.runLive), so an
 	// unadopted grant would stop the run's claude.ai login renewing partway
-	// through a long run. Discard and let the retry create the run afresh.
+	// through a long run. Discard a run this attempt created and let the
+	// retry create it afresh; keep one found already (it may be running
+	// fine) and let the retry repeat the idempotent adoption.
 	if adopted, err := l.adoptSecrets(ctx, created, spec.OwnedSecretNames); err != nil {
+		if !fresh {
+			return err
+		}
 		// Release the grants adopted so far first: otherwise the garbage
 		// collector deletes them with the discarded run, and the retry
 		// would find nothing to adopt and launch with a dead grant.

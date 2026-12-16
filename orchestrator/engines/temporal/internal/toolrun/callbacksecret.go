@@ -118,24 +118,29 @@ func EnsureCallbackSecret(ctx context.Context, client dynamic.Interface, run *un
 }
 
 // EnsureCallbackSecretOrDiscard is EnsureCallbackSecret for a launcher that
-// has just created or found run: when the Secret cannot be written, it
-// deletes run (best effort) before returning the error. Otherwise the
-// controller would still start a pod that either waits on the missing Secret
-// or signs with a key the gateway rejects, holding the run's credentials
-// until its deadline with no workflow watching it. An activity retry creates
-// the run afresh.
+// has just created or found run. When the Secret cannot be written and this
+// attempt created run (created is true), it deletes run (best effort) before
+// returning the error. Otherwise the controller would still start a pod that
+// either waits on the missing Secret or signs with a key the gateway rejects,
+// holding the run's credentials until its deadline with no workflow watching
+// it. An activity retry creates the run afresh.
+//
+// A run this attempt only found (an activity retry after a create whose
+// completion was lost) may already be running fine, so it is never deleted:
+// the error is returned as is and the retry repeats the idempotent write.
+// Deleting it would kill a live pod mid-task over one failed patch.
 //
 // The delete is preconditioned on run's uid, so it never removes a run of the
 // same name created since. A run that is already being deleted (an earlier
 // attempt's discard still in progress) is refused, so the retry waits for it
 // to go rather than adopting it.
-func EnsureCallbackSecretOrDiscard(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, run *unstructured.Unstructured, key string) error {
+func EnsureCallbackSecretOrDiscard(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, run *unstructured.Unstructured, key string, created bool) error {
 	if run.GetDeletionTimestamp() != nil {
 		return fmt.Errorf("%s %s/%s is being deleted; retry once it is gone", run.GetKind(), run.GetNamespace(), run.GetName())
 	}
 	err := EnsureCallbackSecret(ctx, client, run, key)
-	if err == nil {
-		return nil
+	if err == nil || !created {
+		return err
 	}
 	return DiscardRun(ctx, client, gvr, run, err)
 }

@@ -162,6 +162,28 @@ func TestLaunchLeavesAnUnlabelledSameNamedSecretAlone(t *testing.T) {
 	require.Empty(t, got.GetOwnerReferences())
 }
 
+// A retry that finds the ToolRun already created (it may be running) keeps
+// it when the Secret write fails, and returns the error for the next retry.
+func TestLaunchRetryFailureKeepsTheExistingRun(t *testing.T) {
+	client := newFakeDynamic()
+	ctx := context.Background()
+	_, err := client.Resource(toolrun.ToolRunGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "core.aktis.ai/v1alpha2", "kind": "ToolRun",
+		"metadata": map[string]any{"name": "run-k", "namespace": "ns"},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	client.PrependReactor("create", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewServiceUnavailable("blip")
+	})
+
+	err = toolrun.NewK8sLauncher(client, "ns", testMaster).Launch(ctx, toolrun.LaunchSpec{
+		Name: "run-k", ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/callback/wf-1/run-k",
+	})
+	require.ErrorContains(t, err, "blip")
+	_, err = client.Resource(toolrun.ToolRunGVR).Namespace("ns").Get(ctx, "run-k", metav1.GetOptions{})
+	require.NoError(t, err, "a run an earlier attempt created is kept")
+}
+
 // A retry that finds the run still being deleted (an earlier attempt
 // discarded it) waits for it to go instead of writing a Secret it owns.
 func TestLaunchRetryRefusesATerminatingRun(t *testing.T) {

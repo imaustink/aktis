@@ -99,6 +99,7 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 
 	runs := l.client.Resource(ToolRunGVR).Namespace(l.namespace)
 	created, err := runs.Create(ctx, toolRun, metav1.CreateOptions{})
+	fresh := err == nil
 	if errors.IsAlreadyExists(err) {
 		// An activity retry after a successful create. The earlier attempt
 		// may have failed before writing the callback Secret.
@@ -109,7 +110,7 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 	} else if err != nil {
 		return fmt.Errorf("create ToolRun %s (tool %s): %w", spec.Name, spec.ToolRef, err)
 	}
-	return EnsureCallbackSecretOrDiscard(ctx, l.client, ToolRunGVR, created, key)
+	return EnsureCallbackSecretOrDiscard(ctx, l.client, ToolRunGVR, created, key, fresh)
 }
 
 func (l *K8sLauncher) GetStatus(ctx context.Context, name string) (Status, error) {
