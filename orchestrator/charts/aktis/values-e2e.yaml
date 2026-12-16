@@ -69,6 +69,9 @@ temporal-engine:
     # `AGENT_CALLBACK_SECRET` (matching `callback.secretKey`'s default). Only
     # the gateway and worker read it; run pods get per-run keys.
     secretName: agent-orchestrator-secrets
+    # A fresh cluster has no runs from before per-run keys, so test the strict
+    # gateway: a master-key signature gets 401.
+    acceptMasterKey: false
   qdrant:
     # Empty by default -- and every catalog-dependent activity (EventTrigger
     # matching, Skill/Agent/Tool retrieval, delegation) needs it: without a

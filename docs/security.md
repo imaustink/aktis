@@ -164,12 +164,13 @@ its own run:
   still running at upgrade time) hold the master key and sign with it. The
   gateway refuses that with 401 unless temporal-engine
   `callback.acceptMasterKey` (`CALLBACK_ACCEPT_MASTER_KEY`) is true. It is
-  false by default, so set it to true for the upgrade to let those runs
-  finish. The gateway then logs and counts each acceptance, and answers
-  their `down` polls with the master key. Set it back to false once those
-  runs have finished (the log line stops): while it is on, a pod holding the
-  master key can sign for any run. Upgrade the gateway with or before the
-  worker: an old gateway refuses the run keys a new worker hands out.
+  true by default for this one release, so a plain upgrade lets those runs
+  finish, and goes false in the next. The gateway logs and counts each
+  acceptance, and answers their `down` polls with the master key. Set it to
+  false once those runs have finished (the log line stops), or right away on
+  a fresh install: while it is on, a pod holding the master key can sign for
+  any run. Upgrade the gateway with or before the worker: an old gateway
+  refuses the run keys a new worker hands out.
 
 The master key never reaches a run's pod. Anyone who can create an AgentRun
 or ToolRun can still point `spec.callback.secretRef` at any Secret in its

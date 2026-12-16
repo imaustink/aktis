@@ -55,14 +55,15 @@ callback:
   # Upgrade from a release before per-run callback keys: pods launched by the
   # old worker (agent runs and tool Jobs still running at upgrade time) sign
   # with the master key itself, and the gateway refuses that with 401 unless
-  # this is true. To let those runs finish, set it to true for the upgrade.
-  # The gateway then accepts master-key signatures as well, logging and
-  # counting each one ("accepted a master-key signature"). Set it back to
-  # false once that log line stops. While it is true, any pod holding the
-  # master key can sign for any run. Upgrade the gateway together with, or
-  # before, the worker: an old gateway refuses the per-run keys a new worker
-  # hands out.
-  acceptMasterKey: false
+  # this is true. It is true by default for this one release, so a plain
+  # upgrade doesn't strand runs in flight; the next release turns it off.
+  # The gateway logs and counts each master-key signature it accepts
+  # ("accepted a master-key signature"). Once that log line stops, set it to
+  # false: while it is true, any pod holding the master key can sign for any
+  # run. A fresh install with no older runs can set it to false right away.
+  # Upgrade the gateway together with, or before, the worker: an old gateway
+  # refuses the per-run keys a new worker hands out.
+  acceptMasterKey: true
   # Empty derives the in-cluster Service URL for this release.
   baseURL: ""
 
