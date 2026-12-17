@@ -511,7 +511,12 @@ func (r *AgentRunReconciler) egressPlaceholders(ctx context.Context, run *aktisv
 			pod.bySecret[a.GitHubApp.PrivateKeySecretKeyRef.Name+"/"+a.GitHubApp.PrivateKeySecretKeyRef.Key] = placeholder
 		case a.ClaudeOAuth != nil:
 			return r.claudeOAuthPlaceholder(ctx, run, rev, ns, *a.ClaudeOAuth, idpEnv, pod)
-		case a.PocketIDPasskey != nil && ns == run.Namespace:
+		case a.PocketIDPasskey != nil && ns != run.Namespace:
+			// The proxy reads Secrets only in the run's namespace: every
+			// sign-in on that origin would 502. Fail the run now instead.
+			ref := a.PocketIDPasskey.SecretKeyRef
+			return &egressUnsupported{fmt.Sprintf("pocketIDPasskey Secret %s/%s is in namespace %q, but the egress proxy only reads Secrets in the run's namespace %q: put the EgressPolicy (and its Secret) in %q, or turn egress off", ns, ref.Name, ns, run.Namespace, run.Namespace)}
+		case a.PocketIDPasskey != nil:
 			// The pod needs nothing for it; this only keeps the passkey out
 			// should a secretEnv entry still reference it.
 			pod.bySecret[a.PocketIDPasskey.SecretKeyRef.Name+"/"+a.PocketIDPasskey.SecretKeyRef.Key] = placeholder
