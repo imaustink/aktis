@@ -31,6 +31,7 @@ func NewMetrics() *Metrics {
 		"aktis_egress_upstream_errors_total":              "Upstream dial or request failures by mode.",
 		"aktis_egress_claude_refreshes_total":             "claudeOAuth login renewals by source (secret, gateway) and outcome.",
 		"aktis_egress_claude_refreshes_answered_total":    "Claude Code refreshes the proxy answered itself with placeholders.",
+		"aktis_egress_claude_repairs_stuck_total":         "Background write-backs of a refreshed claudeOAuth login still failing after many attempts.",
 		"aktis_egress_claude_refused_total":               "claudeOAuth requests refused before forwarding, by reason.",
 		"aktis_egress_pocketid_logins_total":              "pocketIDPasskey sign-ins to Pocket ID by outcome (ok, error).",
 	}}

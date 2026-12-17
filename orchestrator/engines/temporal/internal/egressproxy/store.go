@@ -244,6 +244,9 @@ func (s *K8sStore) ServiceAccountToken(ctx context.Context, namespace string, po
 			BoundObjectRef:    &authenticationv1.BoundObjectReference{APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: types.UID(pod.UID)},
 		},
 	}, metav1.CreateOptions{})
+	if apierrors.IsForbidden(err) {
+		return "", time.Time{}, fmt.Errorf("TokenRequest for ServiceAccount %s/%s: the proxy may not mint its tokens; list %q in the aktis chart's egress.tokenServiceAccounts: %w", namespace, pod.ServiceAccount, pod.ServiceAccount, err)
+	}
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("TokenRequest for ServiceAccount %s/%s: %w", namespace, pod.ServiceAccount, err)
 	}

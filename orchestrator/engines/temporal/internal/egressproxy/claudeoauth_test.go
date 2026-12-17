@@ -1657,3 +1657,51 @@ func TestClaudeOAuthUnwrittenLoginIsRepairedInTheBackground(t *testing.T) {
 		t.Fatalf("%d exchanges, want 1", te.calls)
 	}
 }
+
+func TestClaudeOAuthExpiredSecretLoginWithRefusedRefreshIsAnError(t *testing.T) {
+	up := newClaudeUpstream(t)
+	te := newTokenEndpoint(t, "sk-ant-ort-CURRENT")
+	st := newWritableStore()
+	h := newClaudeHarness(t, st, up, te.Client(), te.URL+"/v1/oauth/token", "proxy-1")
+	login := egressClaudeOAuth{SecretKeyRef: &secretKeySelector{Name: "claude", Key: "login"}}
+	// Expired, and its refresh token is dead: the endpoint answers invalid_grant.
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-DEAD", time.Now().Add(-time.Minute)))
+	claudePolicy(st.fakeStore, "claude", login, "https://api.anthropic.com")
+	st.addRun("run-a", false, nil, "claude")
+	placeholder := claudeOAuthPlaceholder(testNS, login)
+
+	code, body := get(t, h.runClient("run-a"), "https://api.anthropic.com/v1/messages", map[string]string{"Authorization": "Bearer " + placeholder})
+	if code != http.StatusBadGateway || !strings.Contains(body, "replace the login") {
+		t.Fatalf("got %d %q; want a 502 saying the Secret's login needs replacing", code, body)
+	}
+	up.mu.Lock()
+	defer up.mu.Unlock()
+	if len(up.seen) != 0 {
+		t.Fatalf("an expired login was forwarded: %v", up.seen)
+	}
+}
+
+func TestClaudeOAuthStuckRepairIsEscalatedOnce(t *testing.T) {
+	st := newWritableStore()
+	m := NewMetrics()
+	c := newClaudeLogins(Config{Holder: "proxy-1"}, st, http.DefaultClient, m, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	c.repairEvery = time.Millisecond
+	ref := secretKeySelector{Name: "claude", Key: "login"}
+	st.setSecret("claude", "login", claudeFile("sk-ant-oat-OLD", "sk-ant-ort-SPENT", time.Now().Add(time.Hour)))
+	st.failDataWrites.Store(true)
+	l, err := parseClaudeLogin(claudeFile("sk-ant-oat-NEW", "sk-ant-ort-NEW", time.Now().Add(8*time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.from = "sk-ant-ort-SPENT"
+	c.startRepair("k", testNS, ref, l)
+	deadline := time.Now().Add(5 * time.Second)
+	for m.Get("aktis_egress_claude_repairs_stuck_total") == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // many more attempts
+	if got := m.Get("aktis_egress_claude_repairs_stuck_total"); got != 1 {
+		t.Fatalf("stuck repairs counted %d times; want once", got)
+	}
+	st.failDataWrites.Store(false)
+}

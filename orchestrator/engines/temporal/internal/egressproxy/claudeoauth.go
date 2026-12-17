@@ -115,6 +115,17 @@ const (
 	// claudeWriteBackBudget is how long writing a rotated login back may take,
 	// on its own clock: by then the old refresh token is spent.
 	claudeWriteBackBudget = 30 * time.Second
+	// claudeGatewayBudget is how long asking the integration gateway for a
+	// linked login may take. Well above the gateway's own wait for the
+	// refresh it runs (runs.DefaultRefreshWait, 30s), so a refresh that
+	// lands late in that wait is still read, rather than dropped by the
+	// proxy's shared client (30s) and then throttled for claudeAskEvery.
+	claudeGatewayBudget = 60 * time.Second
+	// claudeRepairStuckAfter: a background write-back that has failed this
+	// many times in a row is logged at Error and counted
+	// (aktis_egress_claude_repairs_stuck_total), once, so a Secret that
+	// needs fixing by hand gets noticed. The retry goes on.
+	claudeRepairStuckAfter = 10
 	// claudeLinkedIdle: a run's linked login not used for this long is
 	// dropped from memory (its run is over, or it re-reads it from its
 	// credential Secret). Longer than claudeRecheck, so a live run that
@@ -605,7 +616,11 @@ func (c *claudeLogins) askGateway(ctx context.Context, run *agentRun, rejected s
 	}
 	req.Header.Set("Authorization", "Bearer "+grant)
 	req.Header.Set("Content-Type", "application/json")
-	res, err := c.http.Do(req)
+	// Not the shared client's timeout, which the gateway's own refresh wait
+	// can use up: claudeGatewayBudget (ctx, the load's, allows more).
+	hc := *c.http
+	hc.Timeout = claudeGatewayBudget
+	res, err := hc.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -832,9 +847,16 @@ func (c *claudeLogins) refreshLeased(ctx context.Context, key string, sec *corev
 		return l, nil
 	}
 	c.metrics.inc("aktis_egress_claude_refreshes_total", "source", "secret", "outcome", "failed")
-	c.log.Warn("claudeOAuth: refresh failed; serving the stored login, retrying after a pause", "secret", sec.Namespace+"/"+sec.Name, "retryAfter", claudeAskEvery.String(), "error", err.Error())
 	c.backOff(key)
 	c.releaseLease(ctx, sec, ref.Key)
+	if !l.usable(c.now()) {
+		// An expired login is an error, not a stale copy: the request gets
+		// a 502 saying the Secret's login needs replacing, rather than an
+		// Anthropic 401 with no hint why.
+		c.log.Error("claudeOAuth: refresh refused and the stored login has expired; the Secret needs a new login", "secret", sec.Namespace+"/"+sec.Name, "retryAfter", claudeAskEvery.String(), "error", err.Error())
+		return nil, &credentialError{msg: fmt.Sprintf("claudeOAuth %s: the login has expired and its refresh was refused (%v); replace the login in the Secret", source, err), cause: err}
+	}
+	c.log.Warn("claudeOAuth: refresh failed; serving the stored login, retrying after a pause", "secret", sec.Namespace+"/"+sec.Name, "retryAfter", claudeAskEvery.String(), "error", err.Error())
 	return l, nil
 }
 
@@ -948,10 +970,16 @@ func (c *claudeLogins) startRepair(key, ns string, ref secretKeySelector, l *cla
 			delete(c.repairing, key)
 			c.mu.Unlock()
 		}()
-		for {
+		for failed := 1; ; failed++ {
 			time.Sleep(c.repairEvery)
 			if c.repairOnce(ns, ref, l) {
 				return
+			}
+			if failed == claudeRepairStuckAfter {
+				// Retrying for good is right (this replica holds the only
+				// copy of the rotated token), but someone has to look.
+				c.metrics.inc("aktis_egress_claude_repairs_stuck_total")
+				c.log.Error("claudeOAuth: REFRESHED LOGIN STILL NOT WRITTEN BACK: the write keeps failing; fix the Secret's access (egress.writableSecrets) or replace its login by hand. Still retrying; if this replica restarts first, the login is lost", "secret", ns+"/"+ref.Name, "attempts", failed, "retryEvery", c.repairEvery.String())
 			}
 		}
 	}()
