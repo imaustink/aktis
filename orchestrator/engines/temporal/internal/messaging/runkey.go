@@ -43,3 +43,22 @@ func DeriveRunKey(master string, kind RunKind, workflowID, runID string) string 
 		strconv.Itoa(len(workflowID)) + ":" + workflowID + "\x00" + runID))
 	return hex.EncodeToString(mac.Sum(nil))
 }
+
+// IssueRunKey is the key a launcher writes into a run's callback Secret:
+// DeriveRunKey, or, while issueMaster is set, the master key itself.
+//
+// issueMaster is for the upgrade from a release before per-run keys. Helm
+// rolls the worker and the gateway together, so a new worker can hand out
+// run keys while old gateway pods (master key only) still serve /callback,
+// and those runs fail with 401. Upgrade once with the worker still issuing
+// the master key (the new gateway accepts both while its master-key fallback
+// is on), then switch it off. Empty master, workflowID or runID yields "".
+func IssueRunKey(master string, issueMaster bool, kind RunKind, workflowID, runID string) string {
+	if issueMaster {
+		if workflowID == "" || runID == "" {
+			return ""
+		}
+		return master
+	}
+	return DeriveRunKey(master, kind, workflowID, runID)
+}

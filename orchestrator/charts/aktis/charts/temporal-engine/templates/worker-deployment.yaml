@@ -81,6 +81,13 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.callback.secretName }}
                   key: {{ .Values.callback.secretKey }}
+            {{- if and (not .Values.callback.issueRunKeys) (not .Values.callback.acceptMasterKey) }}
+            {{- fail "callback.issueRunKeys: false hands run pods the master key, which the gateway refuses with callback.acceptMasterKey: false. Set issueRunKeys: true (once every gateway pod accepts run keys), or acceptMasterKey: true" }}
+            {{- end }}
+            # false: hand run pods the master key, for the first rollout of an
+            # upgrade from before per-run keys (values.yaml callback.issueRunKeys).
+            - name: CALLBACK_ISSUE_RUN_KEYS
+              value: {{ .Values.callback.issueRunKeys | quote }}
             {{- end }}
             {{- with .Values.conversationIdleTimeoutSeconds }}
             # How long an idle conversation workflow keeps its state

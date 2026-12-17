@@ -169,10 +169,16 @@ its own run:
   acceptance, and answers their `down` polls with the master key. Set it to
   false once those runs have finished (the log line stops), or right away on
   a fresh install: while it is on, a pod holding the master key can sign for
-  any run. Upgrade the gateway with or before the worker: an old gateway
-  refuses the run keys a new worker hands out.
+  any run.
+  Helm rolls the worker and gateway together, and an old gateway refuses the
+  run keys a new worker hands out, so the worker issues them only once told
+  to: temporal-engine `callback.issueRunKeys` (`CALLBACK_ISSUE_RUN_KEYS`).
+  While it is false (the default in this release) each run's Secret holds
+  the master key, as before; the chart refuses that combined with
+  `acceptMasterKey: false`. Upgrade with it false, then set it to true once
+  every gateway pod is new. A fresh install sets it to true right away.
 
-The master key never reaches a run's pod. Anyone who can create an AgentRun
+With `issueRunKeys` on, the master key never reaches a run's pod. Anyone who can create an AgentRun
 or ToolRun can still point `spec.callback.secretRef` at any Secret in its
 namespace. Keep CR creation to the engine, and where you can, keep the
 master's Secret out of the run namespace (temporal-engine `catalog.namespace`,

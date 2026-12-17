@@ -119,6 +119,19 @@ func TestLaunchWritesARunScopedCallbackSecret(t *testing.T) {
 	}}, secret.GetOwnerReferences())
 }
 
+// During the first rollout of an upgrade (callback.issueRunKeys: false) old
+// gateway pods may still serve /callback and know only the master key, so the
+// run's Secret holds the master, as before per-run keys.
+func TestLaunchCanIssueTheMasterKeyDuringAnUpgrade(t *testing.T) {
+	client := newFakeDynamic()
+	launcher := toolrun.NewK8sLauncher(client, "ns", testMaster)
+	launcher.IssueMasterKey = true
+	require.NoError(t, launcher.Launch(context.Background(), toolrun.LaunchSpec{
+		Name: "run-a", ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/callback/wf-1/run-a",
+	}))
+	require.Equal(t, testMaster, callbackKey(t, client, "ns", secretNameOf(t, client, "ns", "run-a")))
+}
+
 // A retry after the ToolRun was created but before its Secret was written
 // writes the Secret; a stale value under the same name is replaced.
 func TestLaunchRetryWritesTheCallbackSecret(t *testing.T) {

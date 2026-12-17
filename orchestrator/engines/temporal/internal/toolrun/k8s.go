@@ -24,8 +24,13 @@ type K8sLauncher struct {
 	client    dynamic.Interface
 	namespace string
 	// masterKey is the gateway's callback master key (AGENT_CALLBACK_SECRET).
-	// Only the key derived from it for each run is written anywhere.
+	// Only the key derived from it for each run is written anywhere, unless
+	// IssueMasterKey is set.
 	masterKey string
+	// IssueMasterKey writes the master key itself into each run's Secret,
+	// for the first rollout of an upgrade from before per-run keys, while
+	// old gateway pods may still serve /callback (messaging.IssueRunKey).
+	IssueMasterKey bool
 }
 
 // NewK8sLauncher launches ToolRuns in namespace. Each run's pod signs its
@@ -39,7 +44,7 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 	if spec.Name == "" || spec.ToolRef == "" || spec.CallbackURL == "" || spec.WorkflowID == "" {
 		return fmt.Errorf("launch spec requires name, toolRef, workflowID, and callbackURL")
 	}
-	key := messaging.DeriveRunKey(l.masterKey, messaging.ToolRunKey, spec.WorkflowID, spec.Name)
+	key := messaging.IssueRunKey(l.masterKey, l.IssueMasterKey, messaging.ToolRunKey, spec.WorkflowID, spec.Name)
 	if key == "" {
 		return fmt.Errorf("launch %s: no callback master key configured", spec.Name)
 	}

@@ -65,3 +65,12 @@ func TestDeriveRunKeyIsolatesRuns(t *testing.T) {
 		require.Error(t, messaging.Verify(messaging.DeriveRunKey(master, messaging.AgentRunKey, "", "run-a"), body, sigA))
 	})
 }
+
+func TestIssueRunKey(t *testing.T) {
+	require.Equal(t,
+		messaging.DeriveRunKey("master", messaging.AgentRunKey, "wf1", "run-a"),
+		messaging.IssueRunKey("master", false, messaging.AgentRunKey, "wf1", "run-a"))
+	require.Equal(t, "master", messaging.IssueRunKey("master", true, messaging.AgentRunKey, "wf1", "run-a"))
+	require.Empty(t, messaging.IssueRunKey("master", true, messaging.AgentRunKey, "", "run-a"))
+	require.Empty(t, messaging.IssueRunKey("", true, messaging.AgentRunKey, "wf1", "run-a"))
+}
