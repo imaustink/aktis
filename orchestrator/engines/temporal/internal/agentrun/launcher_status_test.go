@@ -19,7 +19,10 @@ func agentRunWithJob(phase, jobName string) *unstructured.Unstructured {
 		"apiVersion": agentrun.GVR.Group + "/" + agentrun.GVR.Version,
 		"kind":       "AgentRun",
 		"metadata":   map[string]any{"name": "run-1", "namespace": "ns"},
-		"status":     map[string]any{"phase": phase, "jobName": jobName},
+		"spec": map[string]any{"callback": map[string]any{"secretRef": map[string]any{
+			"name": "run-1-callback-abc", "key": "AKTIS_CALLBACK_SECRET",
+		}}},
+		"status": map[string]any{"phase": phase, "jobName": jobName},
 	}}
 }
 
@@ -35,9 +38,14 @@ func runPod(name, jobName, phase string) *unstructured.Unstructured {
 // stuckPod is a Pending pod whose container (or init container) is waiting
 // for reason, e.g. ImagePullBackOff.
 func stuckPod(name, jobName, field, reason string) *unstructured.Unstructured {
+	return waitingPod(name, jobName, field, reason, "")
+}
+
+// waitingPod is stuckPod with the kubelet's waiting message.
+func waitingPod(name, jobName, field, reason, message string) *unstructured.Unstructured {
 	pod := runPod(name, jobName, "Pending")
 	pod.Object["status"].(map[string]any)[field] = []any{
-		map[string]any{"name": "c", "state": map[string]any{"waiting": map[string]any{"reason": reason}}},
+		map[string]any{"name": "c", "state": map[string]any{"waiting": map[string]any{"reason": reason, "message": message}}},
 	}
 	return pod
 }
@@ -69,7 +77,10 @@ func TestGetStatusReportsAPodStillStarting(t *testing.T) {
 		{"image still pulling", "Running", []*unstructured.Unstructured{stuckPod("p1", "job-1", "containerStatuses", "ContainerCreating")}, true},
 		{"image pull backing off", "Running", []*unstructured.Unstructured{stuckPod("p1", "job-1", "containerStatuses", "ImagePullBackOff")}, false},
 		{"bad image name", "Running", []*unstructured.Unstructured{stuckPod("p1", "job-1", "containerStatuses", "InvalidImageName")}, false},
-		{"missing credential Secret", "Running", []*unstructured.Unstructured{stuckPod("p1", "job-1", "containerStatuses", "CreateContainerConfigError")}, false},
+		{"missing credential Secret", "Running", []*unstructured.Unstructured{waitingPod("p1", "job-1", "containerStatuses", "CreateContainerConfigError", `secret "github-token" not found`)}, false},
+		// Launch writes the run's callback Secret just after the run, so the
+		// pod can wait on it for a moment: starting, not stuck.
+		{"own callback Secret not written yet", "Running", []*unstructured.Unstructured{waitingPod("p1", "job-1", "containerStatuses", "CreateContainerConfigError", `secret "run-1-callback-abc" not found`)}, true},
 		{"container create error", "Running", []*unstructured.Unstructured{stuckPod("p1", "job-1", "containerStatuses", "CreateContainerError")}, false},
 		{"init container crash-looping", "Running", []*unstructured.Unstructured{stuckPod("p1", "job-1", "initContainerStatuses", "CrashLoopBackOff")}, false},
 	} {

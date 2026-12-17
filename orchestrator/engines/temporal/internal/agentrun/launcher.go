@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -103,8 +104,13 @@ type K8sLauncher struct {
 	client    dynamic.Interface
 	namespace string
 	// masterKey is the gateway's callback master key (AGENT_CALLBACK_SECRET).
-	// Only the key derived from it for each run is written anywhere.
+	// Only the key derived from it for each run is written anywhere, unless
+	// IssueMasterKey is set.
 	masterKey string
+	// IssueMasterKey writes the master key itself into each run's Secret,
+	// for the first rollout of an upgrade from before per-run keys, while
+	// old gateway pods may still serve /callback (messaging.IssueRunKey).
+	IssueMasterKey bool
 }
 
 // NewK8sLauncher launches AgentRuns in namespace. Each run's pod signs its
@@ -118,7 +124,7 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 	if spec.Name == "" || spec.AgentRef == "" || spec.RevisionRef == "" || spec.Goal == "" || spec.CallbackURL == "" || spec.WorkflowID == "" {
 		return fmt.Errorf("launch spec requires name, agentRef, revisionRef, goal, workflowID, and callbackURL")
 	}
-	key := messaging.DeriveRunKey(l.masterKey, messaging.AgentRunKey, spec.WorkflowID, spec.Name)
+	key := messaging.IssueRunKey(l.masterKey, l.IssueMasterKey, messaging.AgentRunKey, spec.WorkflowID, spec.Name)
 	if key == "" {
 		return fmt.Errorf("launch %s: no callback master key configured", spec.Name)
 	}
@@ -327,7 +333,7 @@ func (l *K8sLauncher) GetStatus(ctx context.Context, name string) (toolrun.Statu
 	jobName, _, _ := unstructured.NestedString(obj.Object, "status", "jobName")
 	status := toolrun.Status{Phase: phase, Message: message, JobName: jobName}
 	if !terminalPhase(phase) {
-		status.Starting = l.podStarting(ctx, jobName)
+		status.Starting = l.podStarting(ctx, jobName, toolrun.CallbackSecretNameOf(obj))
 	}
 	return status, nil
 }
@@ -342,7 +348,12 @@ func (l *K8sLauncher) GetStatus(ctx context.Context, name string) (toolrun.Statu
 // Any doubt answers false, which keeps the caller's old behaviour: an unread
 // pod list (RBAC, API error) or a Job not created yet is not evidence that the
 // pod is still starting.
-func (l *K8sLauncher) podStarting(ctx context.Context, jobName string) bool {
+//
+// callbackSecret is the run's own callback Secret. Launch writes it just
+// after creating the run, so the pod can be created first and wait on it in
+// CreateContainerConfigError; that pod is still starting (the kubelet retries
+// until the Secret lands), not stuck.
+func (l *K8sLauncher) podStarting(ctx context.Context, jobName, callbackSecret string) bool {
 	if jobName == "" {
 		return false
 	}
@@ -357,7 +368,7 @@ func (l *K8sLauncher) podStarting(ctx context.Context, jobName string) bool {
 		if phase, _, _ := unstructured.NestedString(pod.Object, "status", "phase"); phase != "Pending" {
 			return false
 		}
-		if podStuck(pod.Object) {
+		if podStuck(pod.Object, callbackSecret) {
 			return false
 		}
 	}
@@ -369,14 +380,24 @@ func (l *K8sLauncher) podStarting(ctx context.Context, jobName string) bool {
 // Secret, or a crash-looping init container. Such a pod is not "starting" --
 // it must still fail on the agent's ready window rather than wait out the
 // startup cap.
-func podStuck(pod map[string]any) bool {
+//
+// The exception is a CreateContainerConfigError about callbackSecret, the
+// run's own callback Secret: Launch writes it right after the run, and fails
+// (and discards the run) if it cannot, so its absence is a race the kubelet
+// resolves on its next retry, bounded by the startup cap.
+func podStuck(pod map[string]any, callbackSecret string) bool {
 	for _, field := range []string{"initContainerStatuses", "containerStatuses"} {
 		statuses, _, _ := unstructured.NestedSlice(pod, "status", field)
 		for _, s := range statuses {
 			cs, _ := s.(map[string]any)
 			reason, _, _ := unstructured.NestedString(cs, "state", "waiting", "reason")
 			switch reason {
-			case "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError", "CreateContainerError", "CrashLoopBackOff":
+			case "CreateContainerConfigError":
+				message, _, _ := unstructured.NestedString(cs, "state", "waiting", "message")
+				if callbackSecret == "" || !strings.Contains(message, `"`+callbackSecret+`"`) {
+					return true
+				}
+			case "ImagePullBackOff", "InvalidImageName", "CreateContainerError", "CrashLoopBackOff":
 				return true
 			}
 		}
