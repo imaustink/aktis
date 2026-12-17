@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -65,6 +66,13 @@ var SecretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 // Idempotent: an activity retry finds the Secret and re-applies the same
 // value and owner. A same-named Secret without the callback label, or one
 // owned by another run, is left alone and the launch fails.
+//
+// A found run whose secretRef names no Secret of its own (a run a worker
+// from before per-run keys created, whose secretRef is the shared master
+// Secret) is left as it is: nothing is written and the launch succeeds. Its
+// pod signs with the master key, which the gateway accepts while its master
+// key fallback is on. Writing would fail on the unlabelled master Secret,
+// and every retry of the found run would fail the same way.
 func EnsureCallbackSecret(ctx context.Context, client dynamic.Interface, run *unstructured.Unstructured, key string) error {
 	if key == "" {
 		return fmt.Errorf("no callback key for %s %s", run.GetKind(), run.GetName())
@@ -72,6 +80,9 @@ func EnsureCallbackSecret(ctx context.Context, client dynamic.Interface, run *un
 	name := CallbackSecretNameOf(run)
 	if name == "" {
 		return fmt.Errorf("%s %s/%s names no callback Secret (spec.callback.secretRef.name)", run.GetKind(), run.GetNamespace(), run.GetName())
+	}
+	if !isRunCallbackSecretName(run.GetName(), name) {
+		return nil
 	}
 	value := base64.StdEncoding.EncodeToString([]byte(key))
 
@@ -147,6 +158,14 @@ func EnsureCallbackSecret(ctx context.Context, client dynamic.Interface, run *un
 		return fmt.Errorf("update callback secret %s: %w", name, err)
 	}
 	return nil
+}
+
+// isRunCallbackSecretName reports whether name is a callback Secret name of
+// the run called runName: <run>-callback-<random> (NewCallbackSecretName),
+// or <run>-callback from before names were unique per run object.
+func isRunCallbackSecretName(runName, name string) bool {
+	prefix := runName + "-callback"
+	return name == prefix || strings.HasPrefix(name, prefix+"-")
 }
 
 // ownedByAnotherRun reports whether secret has an owner of run's kind and

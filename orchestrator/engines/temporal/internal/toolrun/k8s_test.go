@@ -422,3 +422,43 @@ func TestLaunchRefusesALegacySecretOwnedByAnEarlierRun(t *testing.T) {
 	require.NoError(t, launch())
 	require.Equal(t, messaging.DeriveRunKey(testMaster, messaging.ToolRunKey, "wf-1", "run-l"), callbackKey(t, client, "ns", "run-l-callback"))
 }
+
+// A retry that finds a run a pre-upgrade worker created, whose secretRef
+// names the shared master Secret, succeeds without touching it: the run's
+// pod already signs with the master key, which the gateway's fallback
+// accepts.
+func TestLaunchRetryLeavesAPreUpgradeRunsMasterSecretAlone(t *testing.T) {
+	client := newFakeDynamic()
+	ctx := context.Background()
+	_, err := client.Resource(toolrun.ToolRunGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "core.aktis.ai/v1alpha2", "kind": "ToolRun",
+		"metadata": map[string]any{"name": "run-u", "namespace": "ns", "uid": "uid-1"},
+		"spec":     callbackSpec("agent-controller-callback"),
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	master := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{"name": "agent-controller-callback", "namespace": "ns"},
+		"data":     map[string]any{toolrun.CallbackSecretKey: base64.StdEncoding.EncodeToString([]byte(testMaster))},
+	}}
+	_, err = client.Resource(toolrun.SecretGVR).Namespace("ns").Create(ctx, master, metav1.CreateOptions{})
+	require.NoError(t, err)
+	var touched []string
+	for _, verb := range []string{"create", "delete", "patch", "update"} {
+		client.PrependReactor(verb, "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			touched = append(touched, action.GetVerb())
+			return false, nil, nil
+		})
+	}
+
+	require.NoError(t, toolrun.NewK8sLauncher(client, "ns", testMaster).Launch(ctx, toolrun.LaunchSpec{
+		Name: "run-u", ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/callback/wf-1/run-u",
+	}))
+	require.Empty(t, touched, "a Secret was written for a pre-upgrade run")
+
+	_, err = client.Resource(toolrun.ToolRunGVR).Namespace("ns").Get(ctx, "run-u", metav1.GetOptions{})
+	require.NoError(t, err, "the found run was discarded")
+	got, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Get(ctx, "agent-controller-callback", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, master.Object["data"], got.Object["data"])
+}
