@@ -20,9 +20,11 @@ metadata:
   labels:
     {{- include "temporal-engine.labels" . | nindent 4 }}
 rules:
+  # delete: a ToolRun whose callback Secret could not be written is discarded
+  # (EnsureCallbackSecretOrDiscard), so its pod never waits on a missing key.
   - apiGroups: ["core.aktis.ai"]
     resources: ["toolruns"]
-    verbs: ["create", "get"]
+    verbs: ["create", "get", "delete"]
   # Bridged pod agents (docs/pod-agents.md) launch the ordinary AgentRun an
   # unmodified upstream agent expects; the agent talks back over the callback
   # listener (docs/adr/0064 §3). delete: a run the workflow gave up on is deleted, so a pod that starts
@@ -42,6 +44,12 @@ rules:
   # authorization pre-flight writes resolved values here and returns only the
   # object's NAME, so nothing a workflow can see holds credential material. The
   # launcher references the Secret and the kubelet is the only reader.
+  #
+  # The same grant writes each run's callback Secret (<run>-callback-<random>):
+  # the key derived from the callback master for that run alone, owned by the
+  # run. The name is new for each run object, so a run created again under an
+  # old name never meets its predecessor's Secret and no delete is needed: the
+  # garbage collector removes that Secret with its run.
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "get", "update", "patch"]

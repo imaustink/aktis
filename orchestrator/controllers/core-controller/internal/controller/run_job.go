@@ -100,8 +100,9 @@ type runJobParams struct {
 	revision   string
 
 	// egress, set for an AgentRun when egress enforcement is on (ADR 0065
-	// §5), swaps proxy-injected credentials for placeholders and adds the
-	// proxy env and CA bundle to every container.
+	// §5), swaps proxy-injected credentials for placeholders, adds the
+	// proxy env and CA bundle to every container, and mounts no
+	// ServiceAccount token.
 	egress *egressPod
 }
 
@@ -177,9 +178,9 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 	}
 	initMounts := []corev1.VolumeMount{{Name: "tmp", MountPath: "/tmp"}}
 	if p.egress != nil {
-		volumes = append(volumes, p.egress.volume())
-		runMounts = append(runMounts, p.egress.mount())
-		initMounts = append(initMounts, p.egress.mount())
+		volumes = append(volumes, p.egress.volumes()...)
+		runMounts = append(runMounts, p.egress.mounts()...)
+		initMounts = append(initMounts, p.egress.mounts()...)
 	}
 
 	var initContainers []corev1.Container
@@ -226,7 +227,9 @@ func buildRunJob(p runJobParams) (*batchv1.Job, error) {
 				},
 				Spec: corev1.PodSpec{
 					ServiceAccountName: p.serviceAccountName,
-					RestartPolicy:      corev1.RestartPolicyNever,
+					// No ServiceAccount token in an egress-mode agent pod (egress.go).
+					AutomountServiceAccountToken: p.egress.automountServiceAccountToken(),
+					RestartPolicy:                corev1.RestartPolicyNever,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: ptr.To(true),
 						RunAsUser:    ptr.To(jobRunAsUser),

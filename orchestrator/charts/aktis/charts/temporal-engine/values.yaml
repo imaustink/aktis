@@ -45,11 +45,34 @@ toolrun:
   enabled: true
 
 callback:
-  # Secret holding the HMAC key. Two copies of the same value are needed when
-  # catalog.namespace differs from the release namespace: the gateway verifies
-  # signatures, and the controller injects the key into tool Jobs, which sign.
+  # Secret (in the release namespace) holding the callback master key. The
+  # gateway verifies with keys derived from it, and the worker derives each
+  # run's own key and writes it into a per-run Secret (<run>-callback-<random>) in
+  # catalog.namespace for that run's pod. With issueRunKeys (below) on, no
+  # run pod gets the master, and no copy is needed in catalog.namespace.
   secretName: agent-controller-callback
   secretKey: AGENT_CALLBACK_SECRET
+  # Upgrade from a release before per-run callback keys: pods launched by the
+  # old worker (agent runs and tool Jobs still running at upgrade time) sign
+  # with the master key itself, and the gateway refuses that with 401 unless
+  # this is true. It is true by default for this one release, so a plain
+  # upgrade doesn't strand runs in flight; the next release turns it off.
+  # The gateway logs and counts each master-key signature it accepts
+  # ("accepted a master-key signature"). Once that log line stops, set it to
+  # false: while it is true, any pod holding the master key can sign for any
+  # run. A fresh install with no older runs can set it to false right away.
+  acceptMasterKey: true
+  # Whether the worker hands each run its own derived key (true) or still the
+  # master key (false). Helm rolls the worker and the gateway together, so on
+  # an upgrade from a release before per-run keys a new worker could hand out
+  # run keys while old gateway pods, which know only the master key, still
+  # serve /callback: those runs fail with 401. So upgrade in two steps: first
+  # with this false (the new gateway accepts both keys, and pods sign with the
+  # master as before), then, once every gateway pod is new, set it to true.
+  # A fresh install sets it to true right away. False requires
+  # acceptMasterKey: true (the chart fails otherwise). The next release
+  # defaults it to true.
+  issueRunKeys: false
   # Empty derives the in-cluster Service URL for this release.
   baseURL: ""
 

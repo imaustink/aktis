@@ -97,6 +97,10 @@ type Config struct {
 	// is exactly "false".
 	ClaudeCredentialRefreshEnabled bool
 	ClaudeCredentialRefreshMargin  time.Duration
+	// ClaudeAcceptLegacyRefresh keeps POST /claude-auth/api/refresh, where
+	// Remote Control runs launched before the egress proxy write back their
+	// in-pod refreshed login, unless the variable is exactly "false".
+	ClaudeAcceptLegacyRefresh bool
 	// ClaudeCredentialSweepInterval is how often the background sweep renews
 	// stored credentials nothing is reading -- the only thing that keeps an
 	// UNUSED link alive.
@@ -255,6 +259,7 @@ func FromEnv(getenv func(string) string) Config {
 		PollTimeout:                     ms("GATEWAY_POLL_TIMEOUT_MS", 15*60*1000),
 		ResumeWait:                      ms("GATEWAY_RESUME_WAIT_MS", 10*60*1000),
 		ClaudeCredentialRefreshEnabled:  getenv("GATEWAY_CLAUDE_CREDENTIAL_REFRESH") != "false",
+		ClaudeAcceptLegacyRefresh:       getenv("GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH") != "false",
 		ClaudeCredentialRefreshMargin:   ms("GATEWAY_CLAUDE_CREDENTIAL_REFRESH_MARGIN_MS", 30*60*1000),
 		ClaudeCredentialSweepInterval:   ms("GATEWAY_CLAUDE_CREDENTIAL_SWEEP_INTERVAL_MS", 60*60*1000),
 		ClaudeCredentialSweepMargin:     ms("GATEWAY_CLAUDE_CREDENTIAL_SWEEP_MARGIN_MS", 4*60*60*1000),

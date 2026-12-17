@@ -15,8 +15,9 @@ export interface ClaudeRuntimeConfig {
   claudeCodeOAuthToken: string;
   /**
    * Run turns as an interactive `claude --remote-control` session
-   * (CLAUDE_REMOTE_CONTROL=true), authenticated from a seeded
-   * `~/.claude/.credentials.json` (the runtime's init container writes it).
+   * (CLAUDE_REMOTE_CONTROL=true), authenticated from
+   * `~/.claude/.credentials.json`, which prepare() writes from
+   * loginCredentialsJson. Requires the egress proxy (egressProxy).
    */
   remoteControlEnabled: boolean;
   /** Remote Control bounds (`0` = claude-runner.ts's default); see RemoteControlRunOptions. */
@@ -25,14 +26,15 @@ export interface ClaudeRuntimeConfig {
   remoteControlWaitingTimeoutMs: number;
   remoteControlMaxWaitMs: number;
   /**
-   * The `~/.claude/.credentials.json` blob this run was launched with
-   * (CLAUDE_LOGIN_CREDENTIALS_JSON), read only to tell a refreshed file from
-   * the original (credentialsWriteback.ts).
+   * The credentials file for Remote Control (CLAUDE_LOGIN_CREDENTIALS_JSON):
+   * with the egress proxy, a placeholder copy of the caller's claude.ai login
+   * (placeholder tokens, an expiry far in the future), set by core-controller
+   * from the runtime's claudeOAuth EgressPolicy auth. The proxy holds and
+   * renews the real one (docs/adr/0065 §5).
    */
   loginCredentialsJson: string;
-  /** Where to persist a credential the CLI refreshed mid-run (credentialsWriteback.ts); empty disables it. */
-  credentialsWritebackUrl: string;
-  credentialsWritebackToken: string;
+  /** The pod reaches the internet through the aktis egress proxy (AKTIS_EGRESS=proxy). */
+  egressProxy: boolean;
 }
 
 /** `0` ("not set") for anything absent, non-numeric or non-positive, so a typo falls back to the default. */
@@ -51,7 +53,6 @@ export function loadClaudeConfig(env: NodeJS.ProcessEnv = process.env): ClaudeRu
     remoteControlWaitingTimeoutMs: positiveInt(env.CLAUDE_REMOTE_CONTROL_WAITING_TIMEOUT_MS),
     remoteControlMaxWaitMs: positiveInt(env.CLAUDE_REMOTE_CONTROL_MAX_WAIT_MS),
     loginCredentialsJson: env.CLAUDE_LOGIN_CREDENTIALS_JSON ?? "",
-    credentialsWritebackUrl: env.CLAUDE_CREDENTIALS_WRITEBACK_URL ?? "",
-    credentialsWritebackToken: env.CLAUDE_CREDENTIALS_WRITEBACK_TOKEN ?? "",
+    egressProxy: env.AKTIS_EGRESS === "proxy",
   };
 }

@@ -59,6 +59,9 @@ type Options struct {
 type Record struct {
 	Key    string
 	Fields map[string]string
+	// Owners are the Secret's ownerReferences (e.g. the AgentRun a
+	// write-back grant was adopted by).
+	Owners []metav1.OwnerReference
 }
 
 // RecordStore is one record type's worth of Secret-backed storage: a durable,
@@ -158,6 +161,16 @@ func IsConflict(err error) bool { return apierrors.IsAlreadyExists(err) }
 // Any failure other than a 404 is returned as an error, so the caller can
 // tell a genuine miss from a failure it must not treat as one.
 func (s *RecordStore) Get(ctx context.Context, key string) (map[string]string, error) {
+	rec, err := s.GetRecord(ctx, key)
+	if rec == nil || err != nil {
+		return nil, err
+	}
+	return rec.Fields, nil
+}
+
+// GetRecord is Get with the Secret's ownerReferences; (nil, nil) when there
+// is no record.
+func (s *RecordStore) GetRecord(ctx context.Context, key string) (*Record, error) {
 	secret, err := s.secrets().Get(ctx, s.NameFor(key), metav1.GetOptions{})
 	if err != nil {
 		if IsNotFound(err) {
@@ -178,7 +191,7 @@ func (s *RecordStore) Get(ctx context.Context, key string) (map[string]string, e
 	if len(fields) == 0 {
 		return nil, nil
 	}
-	return fields, nil
+	return &Record{Key: key, Fields: fields, Owners: secret.OwnerReferences}, nil
 }
 
 // Put creates or replaces a record. extraLabels are indexes a caller can List
@@ -272,7 +285,7 @@ func (s *RecordStore) List(ctx context.Context, extraLabels map[string]string) (
 		if key == "" || len(fields) == 0 {
 			continue
 		}
-		out = append(out, Record{Key: key, Fields: fields})
+		out = append(out, Record{Key: key, Fields: fields, Owners: secret.OwnerReferences})
 	}
 	return out, nil
 }

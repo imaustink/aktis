@@ -158,6 +158,17 @@ step "Building images and deploying (skaffold profile: e2e)..."
 # which can exit once while it comes back. Without the flag the
 # status check fails the whole run on that first exit, although the stack
 # converges seconds later.
+#
+# AKTIS_EGRESS_VERIFY_SOURCE_IP: the egress proxy also checks that a request
+# comes from its run's pod IP. ferry's shared machine nodes masquerade pod
+# traffic to another node's pods (the pod's address becomes its node's), so
+# whenever the run's pod and the proxy land on different nodes, every request
+# is refused "does not come from the run's pod" and egress.e2e.ts fails --
+# or passes, when the scheduler happens to co-locate them. No spec tests the
+# source-IP check, and the run token still authenticates every request.
+if [[ "${AKTIS_CLUSTER:-}" == ferry ]]; then
+  export AKTIS_EGRESS_VERIFY_SOURCE_IP="${AKTIS_EGRESS_VERIFY_SOURCE_IP:-false}"
+fi
 "$REPO_ROOT/scripts/cluster/cluster.sh" skaffold run -p e2e --tolerate-failures-until-deadline
 
 step "Applying the example EventSources/EventTriggers..."

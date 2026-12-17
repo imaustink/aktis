@@ -73,10 +73,21 @@ spec:
               value: {{ .Values.catalog.namespace | default .Release.Namespace | quote }}
             - name: CALLBACK_BASE_URL
               value: {{ include "temporal-engine.callbackBaseURL" . | quote }}
-            - name: CALLBACK_SECRET_NAME
-              value: {{ .Values.callback.secretName | quote }}
-            - name: CALLBACK_SECRET_KEY
-              value: {{ .Values.callback.secretKey | quote }}
+            # The callback master key, the same one the gateway verifies with.
+            # The worker derives each run's own key from it and writes only
+            # that into the run's Secret (<run>-callback-<random>); no run pod gets this.
+            - name: AGENT_CALLBACK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.callback.secretName }}
+                  key: {{ .Values.callback.secretKey }}
+            {{- if and (not .Values.callback.issueRunKeys) (not .Values.callback.acceptMasterKey) }}
+            {{- fail "callback.issueRunKeys: false hands run pods the master key, which the gateway refuses with callback.acceptMasterKey: false. Set issueRunKeys: true (once every gateway pod accepts run keys), or acceptMasterKey: true" }}
+            {{- end }}
+            # false: hand run pods the master key, for the first rollout of an
+            # upgrade from before per-run keys (values.yaml callback.issueRunKeys).
+            - name: CALLBACK_ISSUE_RUN_KEYS
+              value: {{ .Values.callback.issueRunKeys | quote }}
             {{- end }}
             {{- with .Values.conversationIdleTimeoutSeconds }}
             # How long an idle conversation workflow keeps its state

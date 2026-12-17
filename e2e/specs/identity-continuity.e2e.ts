@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { requireLocalClusterContext } from "../support/guard.js";
-import { agentRunAgentRef, agentRunsSince, cleanupAgentRunsSince, waitFor, runsMark } from "../support/k8s.js";
+import { agentRunsSince, cleanupAgentRunsSince, runLaunchedDuring, runsMark } from "../support/k8s.js";
 import { chatTurn } from "../support/chat.js";
 import { deleteCredentials, seedAllClaudeCredentials } from "../support/credential-store.js";
 import { resetFakeGithub } from "../support/fixtures.js";
@@ -93,18 +93,18 @@ describe("a parked chat turn keeps its caller's identity", () => {
   it("control: the shared subject's seeded credentials launch a turn that IS the shared subject's", async () => {
     const startedAt = await runsMark();
 
-    await chatTurn("anonymous", REQUEST, {
-      sessionId: session("control"),
-      withoutUserJwt: true,
-      anonymousGoalTag: GOAL_TAG,
-      allowPark: true,
-      timeoutMs: 120_000,
-    });
-
-    const run = await waitFor("the shared subject's own turn to launch", async () => (await agentRunsSince(startedAt))[0], {
-      timeoutMs: 420_000,
-    });
-    expect(CREDENTIAL_AGENTS).toContain(await agentRunAgentRef(run.name));
+    // Watched while the turn runs: a claude-code-swe-agent run the engine
+    // gives up on is deleted before the turn returns (runLaunchedDuring).
+    const { run } = await runLaunchedDuring(startedAt, "the shared subject's own turn to launch", () =>
+      chatTurn("anonymous", REQUEST, {
+        sessionId: session("control"),
+        withoutUserJwt: true,
+        anonymousGoalTag: GOAL_TAG,
+        allowPark: true,
+        timeoutMs: 120_000,
+      }),
+    );
+    expect(CREDENTIAL_AGENTS).toContain(run.agentRef);
   });
 
   it("does not fall back to the shared subject when the forwarded JWT expires mid-wait", async () => {

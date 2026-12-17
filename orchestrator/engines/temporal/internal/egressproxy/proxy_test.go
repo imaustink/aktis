@@ -38,11 +38,33 @@ type fakeStore struct {
 	idps      map[string]*identityProvider
 	podIPs    map[string][]string
 	secrets   map[string]map[string]string // ns/name -> key -> value
+	pods      map[string]*runPod           // ns/run -> its pod
+	// tokenRequests records each TokenRequest (ns/sa/pod name/pod uid ttl).
+	tokenRequests []string
 }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{runs: map[string]*agentRun{}, revisions: map[string]*agentRevision{}, policies: map[string]*egressPolicy{},
-		idps: map[string]*identityProvider{}, podIPs: map[string][]string{}, secrets: map[string]map[string]string{}}
+		idps: map[string]*identityProvider{}, podIPs: map[string][]string{}, secrets: map[string]map[string]string{}, pods: map[string]*runPod{}}
+}
+
+func (f *fakeStore) RunPod(ns, run string) *runPod {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pods[ns+"/"+run]
+}
+
+func (f *fakeStore) ServiceAccountToken(_ context.Context, ns string, pod *runPod, ttl time.Duration) (string, time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokenRequests = append(f.tokenRequests, fmt.Sprintf("%s/%s/%s/%s %s", ns, pod.ServiceAccount, pod.Name, pod.UID, ttl))
+	return fmt.Sprintf("sa-token-%s-%d", pod.ServiceAccount, len(f.tokenRequests)), time.Now().Add(ttl), nil
+}
+
+func (f *fakeStore) mints() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.tokenRequests...)
 }
 
 func (f *fakeStore) AgentRun(ns, name string) (*agentRun, error) {
@@ -132,6 +154,12 @@ type harness struct {
 
 func newHarness(t *testing.T, upstreamRoots *x509.CertPool, githubClient *http.Client) *harness {
 	t.Helper()
+	return newHarnessWith(t, Config{UpstreamRoots: upstreamRoots}, githubClient)
+}
+
+// newHarnessWith takes the Config's roots from cfg.
+func newHarnessWith(t *testing.T, cfg Config, githubClient *http.Client) *harness {
+	t.Helper()
 	certPEM, keyPEM, err := NewCA(time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +175,7 @@ func newHarness(t *testing.T, upstreamRoots *x509.CertPool, githubClient *http.C
 	if githubClient == nil {
 		githubClient = http.DefaultClient
 	}
-	srv := NewServer(Config{Namespace: testNS, Key: testKey, VerifySourceIP: true, UpstreamRoots: upstreamRoots, AllowPrivateUpstreams: true},
+	srv := NewServer(Config{Namespace: testNS, Key: testKey, VerifySourceIP: true, UpstreamRoots: cfg.UpstreamRoots, ClusterRoots: cfg.ClusterRoots, AllowPrivateUpstreams: true},
 		st, ca, m, slog.New(slog.NewTextHandler(io.Discard, nil)), githubClient)
 	ps := httptest.NewServer(srv)
 	t.Cleanup(ps.Close)

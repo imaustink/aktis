@@ -58,6 +58,11 @@ type Input struct {
 	// ReindexRequestedFor is the index version a re-index was last forced
 	// for, so a version forces one full pass per loop (docs/adr/0063 §3).
 	ReindexRequestedFor string `json:"reindexRequestedFor,omitempty"`
+	// CorpusUID is the uid of the Corpus this loop last read. A Corpus
+	// deleted and created again under the same name keeps the workflow id
+	// (the ensure loop starts with USE_EXISTING), so a different uid is how
+	// the loop tells a new Corpus from the one it was scheduling.
+	CorpusUID string `json:"corpusUid,omitempty"`
 }
 
 // PassResult is a pass's outcome as the workflow keeps it, and the run-now's answer.
@@ -90,6 +95,8 @@ type TargetInfo struct {
 	// pass indexed under. Differing from IndexVersion means the Corpus is
 	// due a re-index.
 	IndexedVersion string `json:"indexedVersion,omitempty"`
+	// UID is the Corpus's metadata.uid; empty from a worker that predates it.
+	UID string `json:"uid,omitempty"`
 }
 
 // Stale reports whether the Corpus was last fully indexed under another

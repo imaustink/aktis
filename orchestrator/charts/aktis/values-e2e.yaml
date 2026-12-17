@@ -65,11 +65,14 @@ temporal-engine:
     secretName: agent-orchestrator-secrets
   callback:
     # Same `fullnameOverride` gap as `llm.secretName` above, for the gateway's
-    # HMAC callback secret -- `agent-orchestrator-secrets` already carries
-    # `AGENT_CALLBACK_SECRET` (matching `callback.secretKey`'s default), since
-    # that's the same value agent-orchestrator's own tool-callback path signs
-    # with.
+    # callback master key -- `agent-orchestrator-secrets` already carries
+    # `AGENT_CALLBACK_SECRET` (matching `callback.secretKey`'s default). Only
+    # the gateway and worker read it; run pods get per-run keys.
     secretName: agent-orchestrator-secrets
+    # A fresh cluster has no runs from before per-run keys, so test the strict
+    # gateway: a master-key signature gets 401.
+    acceptMasterKey: false
+    issueRunKeys: true
   qdrant:
     # Empty by default -- and every catalog-dependent activity (EventTrigger
     # matching, Skill/Agent/Tool retrieval, delegation) needs it: without a
@@ -426,6 +429,10 @@ connection-broker:
 egress:
   enabled: true
   replicas: 1
+  # egress.e2e.ts's run is stub-agent's, and reads the API server through
+  # the proxy's minted token.
+  tokenServiceAccounts:
+    - stub-agent
   # The CA fake-https-echo's certificate chains to (bootstrap-secrets.sh), so
   # the proxy can verify that upstream when it terminates TLS for it.
   upstreamCA:

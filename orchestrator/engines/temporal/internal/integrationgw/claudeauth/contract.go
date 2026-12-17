@@ -63,10 +63,11 @@ type Store interface {
 	// destination (docs/adr/0031). The caller must have established that
 	// both subjects are the same human.
 	Rekey(ctx context.Context, fromSubject, toSubject string, kind Kind) (RekeyResult, error)
-	// CreateWritebackToken mints a single-purpose, expiring bearer token that
-	// authorizes only replacing subject's `login` record
-	// (POST /claude-auth/api/refresh). It returns the backing Secret's name
-	// so the AgentRun it is minted for can own it.
+	// CreateWritebackToken mints a single-purpose, expiring bearer token (a
+	// run's credential grant) that authorizes only reading subject's fresh
+	// `login` record (POST /claude-auth/api/credential, the egress proxy's
+	// call). It returns the backing Secret's name so the AgentRun it is
+	// minted for can own it.
 	CreateWritebackToken(ctx context.Context, subject string, ttl time.Duration) (token, secretName string, err error)
 	// ResolveWritebackToken returns the token's subject, or "" when it is
 	// unknown or expired.
@@ -151,8 +152,13 @@ type SweepListing struct {
 // inside that workflow, whose per-subject id is the whole of the
 // serialization: two concurrent refreshes would each spend the same refresh
 // token. Implemented by this package's port of ClaudeCredentialRenewer.
+//
+// rejected, when set, is the AccessTokenFingerprint of an access token
+// refused upstream: the stored credential is refreshed while it still holds
+// that token, due or not. It is checked against the store inside the
+// serialized refresh, so callers refused with one token rotate it once.
 type Renewer interface {
-	Renew(ctx context.Context, subject string, margin time.Duration) (RenewResult, error)
+	Renew(ctx context.Context, subject string, margin time.Duration, rejected string) (RenewResult, error)
 	Due(ctx context.Context, margin time.Duration) (SweepListing, error)
 }
 
@@ -160,7 +166,7 @@ type Renewer interface {
 // It returns the blob to serve when the store does not have it (refreshed,
 // but it would not persist); "" means read the store again. Implemented by
 // package runs over the subject's Temporal workflow; consumed by this
-// package's read-path refresher.
+// package's read-path refresher. rejected is as for Renewer.Renew.
 type RefreshSerializer interface {
-	Refresh(ctx context.Context, subject string, margin time.Duration) (credentialsJSON string, err error)
+	Refresh(ctx context.Context, subject string, margin time.Duration, rejected string) (credentialsJSON string, err error)
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"log"
 	"math"
 	"sync"
@@ -28,6 +29,13 @@ type K8sStoreOptions struct {
 	Now func() time.Time
 	// Logf receives the soft-failure log lines; defaults to log.Printf.
 	Logf func(format string, args ...any)
+	// RunLive, when set, reports whether a write-back grant's owning AgentRun
+	// (an ownerReference on the grant's Secret, in Namespace) is still
+	// running. A grant whose run is live keeps resolving past expiresAt: a
+	// Remote Control run has no lifetime the engine knows at launch, and the
+	// egress proxy renews its login with the grant for as long as it runs.
+	// Nil: expiresAt alone decides, as for a grant no run adopted.
+	RunLive func(ctx context.Context, owner metav1.OwnerReference) (bool, error)
 }
 
 // K8sSecretStore is the Kubernetes-Secret-backed Store and Enumerator
@@ -182,7 +190,7 @@ func (s *K8sSecretStore) ListSubjects(ctx context.Context, kind Kind) ([]string,
 }
 
 // Set implements Store; a failure is logged and ignored, as in the TS store.
-// Callers that must know (the renewer, the write-back route) read back.
+// Callers that must know (the renewer) read back.
 func (s *K8sSecretStore) Set(ctx context.Context, subject string, record Record) error {
 	if err := s.set(ctx, subject, record); err != nil {
 		s.logf("K8sSecretClaudeTokenStore.set failed (ignored): %v", err)
@@ -292,13 +300,15 @@ func (s *K8sSecretStore) CreateWritebackToken(ctx context.Context, subject strin
 // write-back grant whose window ended more than grace ago, and returns how
 // many it deleted.
 //
-// The collector of last resort. A grant is meant to be reclaimed with its
-// AgentRun (the secretName CreateWritebackToken returns, handed to the run as
-// an owner target), but a grant whose run never launched has no owner, and
-// one whose owner was never attached lingers forever: Kubernetes has no TTL
-// on a Secret. Anything past expiresAt already resolves to nothing, so
-// deleting it changes no behaviour; grace only keeps clock skew between
-// replicas from racing a run's last write-back.
+// The grants' only collector. A grant adopted by its AgentRun (the
+// secretName CreateWritebackToken returns, handed to the run as an owner
+// target) goes with the run only if the run is deleted, which a finished run
+// is not; a grant whose run never launched has no owner at all. Kubernetes
+// has no TTL on a Secret, so without this sweep both linger forever. An
+// expired grant is kept only while its run is live (RunLive); anything else
+// past expiresAt already resolves to nothing, so deleting it changes no
+// behaviour. grace only keeps clock skew between replicas from racing a
+// run's last write-back.
 //
 // A grant without a parseable expiresAt is left alone rather than guessed at:
 // ResolveWritebackToken treats it as unexpired, so deleting it could revoke a
@@ -316,6 +326,22 @@ func (s *K8sSecretStore) SweepExpiredWritebackTokens(ctx context.Context, now ti
 		if !ok || expiresAt.After(cutoff) {
 			continue
 		}
+		// An expired grant whose run is still live keeps authorizing it
+		// (RunLive), so it stays. Once the run is over it is swept like any
+		// other: a finished AgentRun is not deleted (the engine deletes only
+		// a run it gave up on), so garbage collection would never reclaim it.
+		// A run that cannot be read leaves the grant for the next sweep
+		// rather than revoking a login a live run may still be using.
+		if owner := agentRunOwner(r.Owners); s.opts.RunLive != nil && owner != nil {
+			live, err := s.opts.RunLive(ctx, *owner)
+			if err != nil {
+				s.logf("K8sSecretClaudeTokenStore.sweepExpiredWritebackTokens: cannot read AgentRun %s (keeping its grant): %v", owner.Name, err)
+				continue
+			}
+			if live {
+				continue
+			}
+		}
 		if err := s.grants.Delete(ctx, r.Key); err != nil {
 			return deleted, err
 		}
@@ -330,22 +356,49 @@ func (s *K8sSecretStore) ResolveWritebackToken(ctx context.Context, token string
 	if token == "" {
 		return "", nil
 	}
-	fields, err := s.grants.Get(ctx, hashToken(token))
+	rec, err := s.grants.GetRecord(ctx, hashToken(token))
 	if err != nil {
 		s.logf("K8sSecretClaudeTokenStore.resolveWritebackToken failed (treating as invalid): %v", err)
 		return "", nil
 	}
-	if fields == nil || fields["subject"] == "" {
+	if rec == nil || rec.Fields["subject"] == "" {
 		return "", nil
 	}
+	fields := rec.Fields
 	// Expiry is enforced HERE, not by the store: Kubernetes has no TTL on a
 	// Secret, so a grant whose object outlives its window (the owning
 	// AgentRun not yet swept, or never created because the launch failed)
 	// must still stop authorizing write-backs at the time it was minted for.
-	if exp, ok := parseISO(fields["expiresAt"]); ok && !exp.After(s.opts.Now()) {
+	if exp, ok := parseISO(fields["expiresAt"]); ok && !exp.After(s.opts.Now()) && !s.runLive(ctx, rec.Owners) {
 		return "", nil
 	}
 	return fields["subject"], nil
+}
+
+// runLive: whether an expired grant's owning AgentRun is still running, so
+// the grant lasts as long as its run. False without RunLive, without an
+// AgentRun owner, or when the run cannot be read.
+func (s *K8sSecretStore) runLive(ctx context.Context, owners []metav1.OwnerReference) bool {
+	owner := agentRunOwner(owners)
+	if s.opts.RunLive == nil || owner == nil {
+		return false
+	}
+	live, err := s.opts.RunLive(ctx, *owner)
+	if err != nil {
+		s.logf("K8sSecretClaudeTokenStore.resolveWritebackToken: cannot read AgentRun %s (treating the expired grant as invalid): %v", owner.Name, err)
+		return false
+	}
+	return live
+}
+
+// agentRunOwner is the AgentRun among a grant Secret's owners, if any.
+func agentRunOwner(owners []metav1.OwnerReference) *metav1.OwnerReference {
+	for i := range owners {
+		if owners[i].Kind == "AgentRun" {
+			return &owners[i]
+		}
+	}
+	return nil
 }
 
 // WaitForCompletion implements Store; a failure reads as a timeout.

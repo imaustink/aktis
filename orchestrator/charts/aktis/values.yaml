@@ -376,7 +376,10 @@ egress:
   # and credential Secrets) live: the engine's catalog namespace. Empty:
   # temporal-engine.catalog.namespace, else the release namespace. Set it
   # only when the engine is deployed separately; it must match the namespace
-  # the engine creates AgentRuns in.
+  # the engine creates AgentRuns in. With integration-gateway.identityLink
+  # enabled it must also be the release namespace (the chart refuses
+  # otherwise): a run owns its credential grant, which the gateway keeps in
+  # the release namespace, and an ownerReference cannot cross namespaces.
   runNamespace: ""
   resources:
     requests:
@@ -405,6 +408,16 @@ egress:
   secretCacheTTL: 30s
   # Also require each request to come from its run's pod IP.
   verifySourceIP: true
+  # Secrets (in runNamespace) holding a static Claude Code login that an
+  # EgressPolicy's claudeOAuth.secretKeyRef names: the proxy renews such a
+  # login itself and writes the rotated tokens back, so it needs `update` on
+  # them. Linked logins (claudeOAuth.identityProvider) need nothing here.
+  writableSecrets: []
+  # Where the proxy asks integration-gateway for a renewed linked Claude login
+  # (POST /claude-auth/api/credential with the run's grant). Empty: this
+  # release's integration-gateway Service when integration-gateway.enabled,
+  # otherwise the URL in the run's grant (the gateway's public URL).
+  claudeCredentialURL: ""
   # NetworkPolicy peers for agent pods. dnsPodLabels select the cluster DNS
   # pods in any namespace (empty: port 53 to anywhere). callback.podLabels
   # select the engine gateway's callback listener (empty: any pod in the
@@ -419,6 +432,18 @@ egress:
   # always there). Anything listed bypasses the proxy, so the NetworkPolicy
   # must allow it some other way.
   noProxy: []
+  # ServiceAccounts in runNamespace the proxy may mint tokens for, for
+  # EgressPolicy auth.serviceAccountToken (agent pods mount no token; the
+  # proxy sets one for the pod's own ServiceAccount on requests to the API
+  # server). The default is the community coding runtimes' (clusterRead).
+  # runNamespace often holds the engine's own ServiceAccounts too, so the
+  # list is never widened implicitly: empty grants no token minting at all.
+  # Add your own runtimes' ServiceAccounts here, and a community runtime's
+  # renamed serviceAccountName (community-components fails to render one with
+  # clusterRead until its clusterRead.tokenServiceAccountListed says it is).
+  tokenServiceAccounts:
+    - claude-code-swe-agent
+    - opencode-swe-agent
   # Extra roots the proxy trusts upstream (a private registry's CA, ...): a
   # ConfigMap key in the release namespace.
   upstreamCA:

@@ -4,15 +4,15 @@ package claudeauth
 // gateway, rather than leaving it to whatever run happens to pick it up next.
 //
 // Why this has to exist at all. Anthropic ROTATES the refresh token on every
-// refresh, and until the gateway refreshed, the only thing that ever did was a
-// run's own in-pod CLI. That gave the stored credential two ways to die, and
-// the store was a passive bystander for both:
+// refresh. Runs no longer refresh (the egress proxy holds a Remote Control
+// run's login, the pod a placeholder copy that never expires, and the proxy
+// asks this gateway for a renewed one: docs/adr/0065 §5), so the gateway is
+// the only party that spends a stored refresh token. Before that, a run's
+// in-pod CLI refreshed it, which gave the stored credential two ways to die:
 //
 //  1. a refresh the pod failed to report back killed the stored copy (its
-//     refresh token had been spent) -- narrowed by the continuous write-back
-//     in claude-code-swe-agent's credentialsWriteback.ts, but still only
-//     narrowed, because two concurrent runs for one subject can each refresh
-//     from the same stored token and invalidate the other;
+//     refresh token had been spent), and two concurrent runs for one subject
+//     could each refresh from the same stored token and invalidate the other;
 //  2. nothing refreshed it between runs, so a link nobody exercised aged out
 //     on its own. The CLI itself knows this failure has a name --
 //     `refresh_token_expired` and `refresh_token_expires_in` are both strings
@@ -43,6 +43,9 @@ package claudeauth
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -112,6 +115,19 @@ func (o *orderedObject) set(k string, v json.RawMessage) {
 		o.keys = append(o.keys, k)
 	}
 	o.values[k] = v
+}
+
+func (o *orderedObject) del(k string) {
+	if _, ok := o.values[k]; !ok {
+		return
+	}
+	delete(o.values, k)
+	for i, key := range o.keys {
+		if key == k {
+			o.keys = append(o.keys[:i:i], o.keys[i+1:]...)
+			break
+		}
+	}
 }
 
 func (o *orderedObject) clone() *orderedObject {
@@ -241,6 +257,7 @@ func jsNumber(raw json.RawMessage) float64 {
 }
 
 type oauthFields struct {
+	accessToken  string
 	refreshToken string
 	expiresAt    float64
 	hasExpiry    bool
@@ -268,7 +285,46 @@ func fieldsOf(inner *orderedObject) oauthFields {
 			f.refreshToken = s
 		}
 	}
+	if raw, ok := inner.get("accessToken"); ok {
+		var s string
+		if json.Unmarshal(raw, &s) == nil && len(raw) > 0 && raw[0] == '"' {
+			f.accessToken = s
+		}
+	}
 	return f
+}
+
+// HoldsAccessToken reports whether the blob's access token is token, in
+// constant time. "" never matches.
+func HoldsAccessToken(blob, token string) bool {
+	parsed, ok := readOauth(blob)
+	if !ok || token == "" {
+		return false
+	}
+	have := fieldsOf(parsed.inner).accessToken
+	return have != "" && subtle.ConstantTimeCompare([]byte(have), []byte(token)) == 1
+}
+
+// AccessTokenFingerprint is a one-way digest (hex SHA-256) of an access
+// token: what a refresh workflow carries in place of the token itself, since
+// its input lands in workflow history. "" for "".
+func AccessTokenFingerprint(token string) string {
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// HoldsAccessTokenFingerprint is HoldsAccessToken for a fingerprint
+// (AccessTokenFingerprint). "" never matches.
+func HoldsAccessTokenFingerprint(blob, fingerprint string) bool {
+	parsed, ok := readOauth(blob)
+	if !ok || fingerprint == "" {
+		return false
+	}
+	have := fieldsOf(parsed.inner).accessToken
+	return have != "" && subtle.ConstantTimeCompare([]byte(AccessTokenFingerprint(have)), []byte(fingerprint)) == 1
 }
 
 func isoMillis(ms float64) string {
@@ -307,6 +363,17 @@ func NeedsRefresh(blob string, margin time.Duration, now time.Time) bool {
 	return f.expiresAt-float64(now.UnixMilli()) <= float64(margin.Milliseconds())
 }
 
+// HasExpired reports whether the blob states an expiry that has passed. A
+// blob with no expiry has not (unlike NeedsRefresh, which refreshes it).
+func HasExpired(blob string, now time.Time) bool {
+	parsed, ok := readOauth(blob)
+	if !ok {
+		return false
+	}
+	f := fieldsOf(parsed.inner)
+	return f.hasExpiry && f.expiresAt <= float64(now.UnixMilli())
+}
+
 // IsRefreshable reports whether the blob carries a refresh token at all. A
 // blob without one can never be refreshed, so a due one is served as it is
 // without asking Temporal to serialize a refresh that cannot happen.
@@ -333,6 +400,24 @@ func mergeRefreshed(parsed oauthBlob, accessToken, refreshToken string, expiresA
 	}
 	// Keep the nesting the file actually had.
 	if parsed.nested {
+		root := parsed.root.clone()
+		root.set("claudeAiOauth", json.RawMessage(inner.marshal()))
+		return root.marshal()
+	}
+	return inner.marshal()
+}
+
+// withoutRefreshToken is blob with refreshToken removed (under claudeAiOauth
+// or flat) and every other field kept, for a reader that may use the login
+// but must never spend it. A blob that doesn't parse yields "".
+func withoutRefreshToken(blob string) string {
+	parsed, ok := readOauth(blob)
+	if !ok {
+		return ""
+	}
+	inner := parsed.inner.clone()
+	inner.del("refreshToken")
+	if parsed.nested && parsed.inner != parsed.root {
 		root := parsed.root.clone()
 		root.set("claudeAiOauth", json.RawMessage(inner.marshal()))
 		return root.marshal()

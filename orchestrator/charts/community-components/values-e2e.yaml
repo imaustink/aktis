@@ -51,6 +51,18 @@ stubAgent:
   # enough that a spec which fails to collect still reaches a terminal phase
   # inside its own budget instead of timing out on a working hold.
   replyAckTimeoutMs: 90000
+  # Reachable from chat by its exact name, like stub-swe-agent below, and the
+  # two guidances exclude each other by name. The identity-keying and
+  # identity-continuity chat specs ask for "stub-agent" by name; with the
+  # default "do not delegate" guidance the planner had to pick something
+  # else, and it picked claude-code-swe-agent (which then waits on the real
+  # api.anthropic.com), stub-agent anyway, or stub-swe-agent (whose read gate
+  # refuses the turn) -- a different agent from run to run.
+  orchestratorPrompt: |
+    An end-to-end test double for a Claude agent that does not act on GitHub.
+    Delegate to it only when the request names stub-agent exactly (not
+    stub-swe-agent); it then returns a canned reply without doing the
+    requested work.
 
 # The stand-in for claude-code-swe-agent AS PRODUCTION RUNS IT. Its providers
 # MUST match what a production deployment declares for that agent (github,
@@ -72,8 +84,8 @@ stubSweAgent:
   # such request to claude-code-swe-agent instead.
   orchestratorPrompt: |
     An end-to-end test double for claude-code-swe-agent. Delegate to it only
-    when the request names stub-swe-agent explicitly; it then returns a canned
-    reply without doing the requested work.
+    when the request names stub-swe-agent exactly (not stub-agent); it then
+    returns a canned reply without doing the requested work.
   identityLink:
     enabled: true
     providers:
@@ -100,10 +112,11 @@ opencodeSweAgent:
   enabled: false
 
 claudeCodeSweAgent:
-  # Enabled, and it matters more than it looks: the planner never picks a stub
-  # that says "do not delegate to this agent", so the identity-keying and
-  # identity-continuity chat specs' "Delegate this to stub-agent" turns land
-  # HERE, and their assertions are about this agent's Claude credentials.
+  # Enabled because it is what production delegates SWE work to, so a chat
+  # turn that names no stub competes with it as it would in production. The
+  # identity chat specs name stub-agent, which their guidance now makes
+  # reachable, but still accept a turn that lands here (same Claude
+  # providers), since which agent the planner picks is a model decision.
   enabled: true
   # Overwritten by skaffold's setValueTemplates with the freshly-built tag.
   # Left as the chart default here so a plain `helm template` still renders.

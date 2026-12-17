@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/audit"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/catalog"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/messaging"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/toolrun"
 )
 
@@ -43,7 +45,11 @@ type LaunchSpec struct {
 	RevisionRef string
 	// Goal is the initial prompt, sets spec.goal.
 	Goal string
-	// CallbackURL is the run's agent channel (AKTIS_CALLBACK_URL in the pod).
+	// WorkflowID is the workflow the run talks to: with Name, the run
+	// identity its callback key is derived from (messaging.DeriveRunKey).
+	WorkflowID string
+	// CallbackURL is the run's agent channel (AKTIS_CALLBACK_URL in the pod),
+	// <base>/callback/<WorkflowID>/<Name>.
 	CallbackURL    string
 	TimeoutSeconds int32
 	// SecretEnv carries caller-scoped credentials by REFERENCE. Values live in
@@ -97,16 +103,30 @@ var secretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 type K8sLauncher struct {
 	client    dynamic.Interface
 	namespace string
-	secretRef toolrun.SecretRef
+	// masterKey is the gateway's callback master key (AGENT_CALLBACK_SECRET).
+	// Only the key derived from it for each run is written anywhere, unless
+	// IssueMasterKey is set.
+	masterKey string
+	// IssueMasterKey writes the master key itself into each run's Secret,
+	// for the first rollout of an upgrade from before per-run keys, while
+	// old gateway pods may still serve /callback (messaging.IssueRunKey).
+	IssueMasterKey bool
 }
 
-func NewK8sLauncher(client dynamic.Interface, namespace string, secretRef toolrun.SecretRef) *K8sLauncher {
-	return &K8sLauncher{client: client, namespace: namespace, secretRef: secretRef}
+// NewK8sLauncher launches AgentRuns in namespace. Each run's pod signs its
+// channel requests with a key derived from masterKey for that run alone,
+// written into the run's own callback Secret (toolrun.EnsureCallbackSecret).
+func NewK8sLauncher(client dynamic.Interface, namespace, masterKey string) *K8sLauncher {
+	return &K8sLauncher{client: client, namespace: namespace, masterKey: masterKey}
 }
 
 func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
-	if spec.Name == "" || spec.AgentRef == "" || spec.RevisionRef == "" || spec.Goal == "" || spec.CallbackURL == "" {
-		return fmt.Errorf("launch spec requires name, agentRef, revisionRef, goal, and callbackURL")
+	if spec.Name == "" || spec.AgentRef == "" || spec.RevisionRef == "" || spec.Goal == "" || spec.CallbackURL == "" || spec.WorkflowID == "" {
+		return fmt.Errorf("launch spec requires name, agentRef, revisionRef, goal, workflowID, and callbackURL")
+	}
+	key := messaging.IssueRunKey(l.masterKey, l.IssueMasterKey, messaging.AgentRunKey, spec.WorkflowID, spec.Name)
+	if key == "" {
+		return fmt.Errorf("launch %s: no callback master key configured", spec.Name)
 	}
 
 	crSpec := map[string]any{
@@ -116,8 +136,8 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 		"callback": map[string]any{
 			"url": spec.CallbackURL,
 			"secretRef": map[string]any{
-				"name": l.secretRef.Name,
-				"key":  l.secretRef.Key,
+				"name": toolrun.NewCallbackSecretName(spec.Name),
+				"key":  toolrun.CallbackSecretKey,
 			},
 		},
 	}
@@ -179,47 +199,68 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 		"spec": crSpec,
 	}}
 
-	created, err := l.client.Resource(GVR).Namespace(l.namespace).Create(ctx, run, metav1.CreateOptions{})
+	runs := l.client.Resource(GVR).Namespace(l.namespace)
+	created, err := runs.Create(ctx, run, metav1.CreateOptions{})
+	fresh := err == nil
 	if errors.IsAlreadyExists(err) {
 		// An activity retry after a successful create. The earlier attempt
-		// may have failed before adopting, so adopt again: it is idempotent.
-		if len(spec.OwnedSecretNames) > 0 {
-			existing, getErr := l.client.Resource(GVR).Namespace(l.namespace).Get(ctx, spec.Name, metav1.GetOptions{})
-			if getErr != nil {
-				log.Printf("[agentrun] read AgentRun %s to adopt its secrets: %v (not adopted)", spec.Name, getErr)
-				return nil
-			}
-			l.adoptSecrets(ctx, existing, spec.OwnedSecretNames)
+		// may have failed before writing the callback Secret or adopting, so
+		// do both again: they are idempotent.
+		created, err = runs.Get(ctx, spec.Name, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("read AgentRun %s for its callback secret: %w", spec.Name, err)
 		}
-		return nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return fmt.Errorf("create AgentRun %s (agent %s): %w", spec.Name, spec.AgentRef, err)
 	}
-	l.adoptSecrets(ctx, created, spec.OwnedSecretNames)
+	// Required: without its key the pod cannot reach its workflow at all.
+	// A failure deletes a run this attempt created and fails the activity,
+	// whose retry creates it afresh; a run nobody can call back from is not
+	// left holding its credentials. A run an earlier attempt created may
+	// already be running, so it is kept and the retry repeats the write.
+	if err := toolrun.EnsureCallbackSecretOrDiscard(ctx, l.client, GVR, created, key, fresh); err != nil {
+		return err
+	}
+	// Required too: a write-back grant stays valid past its expiry only while
+	// its AgentRun owner is live (claudeauth.K8sSecretStore.runLive), so an
+	// unadopted grant would stop the run's claude.ai login renewing partway
+	// through a long run. Discard a run this attempt created and let the
+	// retry create it afresh; keep one found already (it may be running
+	// fine) and let the retry repeat the idempotent adoption.
+	if adopted, err := l.adoptSecrets(ctx, created, spec.OwnedSecretNames); err != nil {
+		if !fresh {
+			return err
+		}
+		// Release the grants adopted so far first: otherwise the garbage
+		// collector deletes them with the discarded run, and the retry
+		// would find nothing to adopt and launch with a dead grant.
+		l.releaseSecrets(ctx, created, adopted)
+		return toolrun.DiscardRun(ctx, l.client, GVR, created, err)
+	}
 	return nil
 }
 
 // adoptSecrets adds a (non-controller) ownerReference to the AgentRun on each
-// named Secret, so the garbage collector deletes them with the run.
+// named Secret, so the garbage collector deletes them with the run and the
+// gateway keeps a grant valid for as long as the run is live.
 //
-// Best effort, and deliberately so: the AgentRun already exists, and failing
-// the launch here would fail the workflow while the run goes on without it.
-// A Secret that was not adopted is still bounded by the gateway, which deletes
-// expired grants. A Secret that is not there (already swept, or written to
-// another namespace) is skipped: an ownerReference can only name an owner in
-// the dependent's own namespace.
+// A failed patch is an error, which the caller turns into a discarded run and
+// a retried activity. A Secret that is not there (already swept, or written
+// to another namespace) is skipped: there is nothing to renew, and an
+// ownerReference can only name an owner in the dependent's own namespace.
 //
 // A strategic merge patch keyed by uid: it adds this owner without reading the
 // Secret's data, keeps any other owners, and repeats harmlessly on a retry.
-func (l *K8sLauncher) adoptSecrets(ctx context.Context, run *unstructured.Unstructured, names []string) {
+// It returns the Secrets it did adopt, for releaseSecrets on a failure.
+func (l *K8sLauncher) adoptSecrets(ctx context.Context, run *unstructured.Unstructured, names []string) ([]string, error) {
 	if len(names) == 0 || run == nil {
-		return
+		return nil, nil
 	}
 	uid := run.GetUID()
 	if uid == "" {
+		// Only a fake client leaves uid empty; the API server always sets it.
 		log.Printf("[agentrun] AgentRun %s has no uid; %d secret(s) not adopted", run.GetName(), len(names))
-		return
+		return nil, nil
 	}
 	patch, err := json.Marshal(map[string]any{
 		"metadata": map[string]any{
@@ -232,9 +273,9 @@ func (l *K8sLauncher) adoptSecrets(ctx context.Context, run *unstructured.Unstru
 		},
 	})
 	if err != nil {
-		log.Printf("[agentrun] build owner patch for AgentRun %s: %v (secrets not adopted)", run.GetName(), err)
-		return
+		return nil, fmt.Errorf("build owner patch for AgentRun %s: %w", run.GetName(), err)
 	}
+	var adopted []string
 	seen := map[string]bool{}
 	for _, name := range names {
 		if name == "" || seen[name] {
@@ -246,7 +287,35 @@ func (l *K8sLauncher) adoptSecrets(ctx context.Context, run *unstructured.Unstru
 		case errors.IsNotFound(err):
 			log.Printf("[agentrun] secret %s for AgentRun %s not found in %s; not adopted", name, run.GetName(), l.namespace)
 		case err != nil:
-			log.Printf("[agentrun] adopt secret %s for AgentRun %s: %v (not adopted)", name, run.GetName(), err)
+			return adopted, fmt.Errorf("adopt secret %s for AgentRun %s: %w", name, run.GetName(), err)
+		default:
+			adopted = append(adopted, name)
+		}
+	}
+	return adopted, nil
+}
+
+// releaseSecrets removes run's ownerReference (by uid) from each named
+// Secret, so discarding run does not take them with it. Best effort: a
+// Secret it cannot release is logged, and at worst is collected with the
+// run, after which the retried launch skips it as not found.
+func (l *K8sLauncher) releaseSecrets(ctx context.Context, run *unstructured.Unstructured, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	patch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{
+			"ownerReferences": []any{map[string]any{"$patch": "delete", "uid": string(run.GetUID())}},
+		},
+	})
+	if err != nil {
+		log.Printf("[agentrun] build release patch for AgentRun %s: %v", run.GetName(), err)
+		return
+	}
+	for _, name := range names {
+		_, err := l.client.Resource(secretGVR).Namespace(l.namespace).Patch(ctx, name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
+		if err != nil && !errors.IsNotFound(err) {
+			log.Printf("[agentrun] release secret %s from discarded AgentRun %s: %v", name, run.GetName(), err)
 		}
 	}
 }
@@ -264,7 +333,7 @@ func (l *K8sLauncher) GetStatus(ctx context.Context, name string) (toolrun.Statu
 	jobName, _, _ := unstructured.NestedString(obj.Object, "status", "jobName")
 	status := toolrun.Status{Phase: phase, Message: message, JobName: jobName}
 	if !terminalPhase(phase) {
-		status.Starting = l.podStarting(ctx, jobName)
+		status.Starting = l.podStarting(ctx, jobName, toolrun.CallbackSecretNameOf(obj))
 	}
 	return status, nil
 }
@@ -279,7 +348,12 @@ func (l *K8sLauncher) GetStatus(ctx context.Context, name string) (toolrun.Statu
 // Any doubt answers false, which keeps the caller's old behaviour: an unread
 // pod list (RBAC, API error) or a Job not created yet is not evidence that the
 // pod is still starting.
-func (l *K8sLauncher) podStarting(ctx context.Context, jobName string) bool {
+//
+// callbackSecret is the run's own callback Secret. Launch writes it just
+// after creating the run, so the pod can be created first and wait on it in
+// CreateContainerConfigError; that pod is still starting (the kubelet retries
+// until the Secret lands), not stuck.
+func (l *K8sLauncher) podStarting(ctx context.Context, jobName, callbackSecret string) bool {
 	if jobName == "" {
 		return false
 	}
@@ -294,7 +368,7 @@ func (l *K8sLauncher) podStarting(ctx context.Context, jobName string) bool {
 		if phase, _, _ := unstructured.NestedString(pod.Object, "status", "phase"); phase != "Pending" {
 			return false
 		}
-		if podStuck(pod.Object) {
+		if podStuck(pod.Object, callbackSecret) {
 			return false
 		}
 	}
@@ -306,14 +380,24 @@ func (l *K8sLauncher) podStarting(ctx context.Context, jobName string) bool {
 // Secret, or a crash-looping init container. Such a pod is not "starting" --
 // it must still fail on the agent's ready window rather than wait out the
 // startup cap.
-func podStuck(pod map[string]any) bool {
+//
+// The exception is a CreateContainerConfigError about callbackSecret, the
+// run's own callback Secret: Launch writes it right after the run, and fails
+// (and discards the run) if it cannot, so its absence is a race the kubelet
+// resolves on its next retry, bounded by the startup cap.
+func podStuck(pod map[string]any, callbackSecret string) bool {
 	for _, field := range []string{"initContainerStatuses", "containerStatuses"} {
 		statuses, _, _ := unstructured.NestedSlice(pod, "status", field)
 		for _, s := range statuses {
 			cs, _ := s.(map[string]any)
 			reason, _, _ := unstructured.NestedString(cs, "state", "waiting", "reason")
 			switch reason {
-			case "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError", "CreateContainerError", "CrashLoopBackOff":
+			case "CreateContainerConfigError":
+				message, _, _ := unstructured.NestedString(cs, "state", "waiting", "message")
+				if callbackSecret == "" || !strings.Contains(message, `"`+callbackSecret+`"`) {
+					return true
+				}
+			case "ImagePullBackOff", "InvalidImageName", "CreateContainerError", "CrashLoopBackOff":
 				return true
 			}
 		}

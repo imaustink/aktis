@@ -10,7 +10,9 @@ import (
 )
 
 // writeBackGrantSeconds sizes a launch's write-back grant (the value the
-// retired step-tool workflow used for its step Jobs, kept unchanged).
+// retired step-tool workflow used for its step Jobs, kept unchanged). It is
+// only the floor: once the AgentRun adopts the grant, integration-gateway
+// keeps it valid for as long as that run is running.
 const writeBackGrantSeconds = 1800
 
 // credentials is a resolved credential REFERENCE: the Secret the pre-flight
@@ -181,8 +183,8 @@ func authorizeAgent(
 		SenderLogin:       in.SenderLogin,
 		Flow:              flow,
 		WaitForLink:       in.Live,
-		// Sizes the write-back grant only: it must outlive the run that may
-		// refresh a credential mid-flight.
+		// Sizes the credential grant only: it must outlive a run that may
+		// need its login renewed mid-flight (by the egress proxy).
 		RunTimeoutSeconds: writeBackGrantSeconds,
 		// Carried in only on a resume: it is what lets Authorize re-check the
 		// flow this conversation already started instead of starting a

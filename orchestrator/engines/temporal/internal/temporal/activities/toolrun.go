@@ -65,6 +65,7 @@ func (a *ToolRunActivities) LaunchToolRun(ctx context.Context, in LaunchToolRunI
 
 	return a.Launcher.Launch(ctx, toolrun.LaunchSpec{
 		Name:           in.JobID,
+		WorkflowID:     in.WorkflowID,
 		ToolRef:        in.ToolRef,
 		Args:           in.Args,
 		CallbackURL:    callbackURL,

@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -37,6 +38,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -167,6 +170,12 @@ const (
 	egressCAKey        = "ca.crt"
 	egressBundleKey    = "bundle.crt"
 	egressProxyURLKey  = "proxy-url"
+	// The kubeconfig of a run whose policies give the API server
+	// auth.serviceAccountToken: a key of the run's egress Secret, mounted
+	// alone at egressKubeconfigMountDir/config.
+	egressKubeconfigKey        = "kubeconfig"
+	egressKubeconfigVolumeName = "aktis-egress-kubeconfig"
+	egressKubeconfigMountDir   = "/etc/aktis/kube"
 )
 
 // egressPod is what buildRunJob adds to an agent pod in egress mode.
@@ -185,6 +194,23 @@ type egressPod struct {
 	// extraEnv are placeholders the pod gets even without a secretEnv entry
 	// (the ModelConfig credential). They win over secretEnv of the same name.
 	extraEnv []aktisv1alpha2.EnvVar
+	// kubeServer is the first policy origin whose default auth is
+	// serviceAccountToken (the cluster's API server, as the proxy reaches
+	// it). When set, the pod gets a kubeconfig for it, in proxySecret.
+	kubeServer string
+}
+
+// automountServiceAccountToken is the pod's setting: false in egress mode, so
+// the pod holds no ServiceAccount token. The pod still runs as its
+// ServiceAccount (the kubelet still pulls with its imagePullSecrets), and
+// reaches the API server, if a policy allows it, through the proxy with
+// auth.serviceAccountToken. Nil (the cluster default) outside egress mode,
+// where the pod holds its real credentials anyway.
+func (e *egressPod) automountServiceAccountToken() *bool {
+	if e == nil {
+		return nil
+	}
+	return ptr.To(false)
 }
 
 // egressEnvNames are set by egress mode and dropped from the workload's own env.
@@ -193,6 +219,12 @@ var egressEnvNames = map[string]bool{
 	"NO_PROXY": true, "no_proxy": true, "ALL_PROXY": true, "all_proxy": true,
 	"NODE_USE_ENV_PROXY": true, "NODE_EXTRA_CA_CERTS": true, "SSL_CERT_FILE": true,
 	"GIT_SSL_CAINFO": true, "REQUESTS_CA_BUNDLE": true, "CURL_CA_BUNDLE": true, "AKTIS_EGRESS": true,
+	// A claude.ai login and the engine's grant to fetch one are the proxy's
+	// alone in egress mode: the pod gets a placeholder file through a
+	// claudeOAuth auth (egress_claudeoauth.go), or nothing.
+	aktisv1alpha2.ClaudeCredentialsEnv:         true,
+	aktisv1alpha2.ClaudeCredentialGrantEnvs[0]: true,
+	aktisv1alpha2.ClaudeCredentialGrantEnvs[1]: true,
 }
 
 // apply rewrites a container's env for egress mode: placeholders for the
@@ -201,6 +233,9 @@ func (e *egressPod) apply(staticEnv []aktisv1alpha2.EnvVar, secretEnv []aktisv1a
 	override := map[string]bool{}
 	for _, x := range e.extraEnv {
 		override[x.Name] = true
+	}
+	if e.kubeServer != "" {
+		override["KUBECONFIG"] = true
 	}
 	var static []aktisv1alpha2.EnvVar
 	for _, s := range staticEnv {
@@ -244,19 +279,79 @@ func (e *egressPod) apply(staticEnv []aktisv1alpha2.EnvVar, secretEnv []aktisv1a
 		// Tells runtimes their credentials are placeholders (framework/swe).
 		{Name: "AKTIS_EGRESS", Value: "proxy"},
 	}
+	if e.kubeServer != "" {
+		tail = append(tail, corev1.EnvVar{Name: "KUBECONFIG", Value: egressKubeconfigMountDir + "/config"})
+	}
 	return static, secrets, tail
 }
 
-func (e *egressPod) volume() corev1.Volume {
-	return corev1.Volume{Name: egressCAVolumeName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+func (e *egressPod) volumes() []corev1.Volume {
+	vols := []corev1.Volume{{Name: egressCAVolumeName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 		LocalObjectReference: corev1.LocalObjectReference{Name: e.caConfigMap},
 		Items:                []corev1.KeyToPath{{Key: egressCAKey, Path: egressCAKey}, {Key: egressBundleKey, Path: egressBundleKey}},
 		DefaultMode:          ptr.To(int32(0o444)),
-	}}}
+	}}}}
+	if e.kubeServer != "" {
+		vols = append(vols, corev1.Volume{Name: egressKubeconfigVolumeName, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName:  e.proxySecret,
+			Items:       []corev1.KeyToPath{{Key: egressKubeconfigKey, Path: "config"}},
+			DefaultMode: ptr.To(int32(0o444)),
+		}}})
+	}
+	return vols
 }
 
-func (e *egressPod) mount() corev1.VolumeMount {
-	return corev1.VolumeMount{Name: egressCAVolumeName, MountPath: egressCAMountDir, ReadOnly: true}
+func (e *egressPod) mounts() []corev1.VolumeMount {
+	m := []corev1.VolumeMount{{Name: egressCAVolumeName, MountPath: egressCAMountDir, ReadOnly: true}}
+	if e.kubeServer != "" {
+		m = append(m, corev1.VolumeMount{Name: egressKubeconfigVolumeName, MountPath: egressKubeconfigMountDir, ReadOnly: true})
+	}
+	return m
+}
+
+// egressKubeconfig is the kubeconfig of a pod whose API server access goes
+// through the proxy: server the policy's origin, the proxy's CA (the proxy
+// presents its own leaf for it), the proxy itself as proxy-url (so NO_PROXY
+// can't send kubectl around it), the run's namespace, and no credentials:
+// the proxy sets the ServiceAccount token.
+func egressKubeconfig(server, proxyURL, namespace string) ([]byte, error) {
+	cfg := clientcmdapi.NewConfig()
+	cfg.Clusters["cluster"] = &clientcmdapi.Cluster{
+		Server:               server,
+		CertificateAuthority: egressCAMountDir + "/" + egressCAKey,
+		ProxyURL:             proxyURL,
+	}
+	cfg.AuthInfos["egress-proxy"] = &clientcmdapi.AuthInfo{}
+	cfg.Contexts["cluster"] = &clientcmdapi.Context{Cluster: "cluster", AuthInfo: "egress-proxy", Namespace: namespace}
+	cfg.CurrentContext = "cluster"
+	return clientcmd.Write(*cfg)
+}
+
+// noProxyCovers reports whether a NO_PROXY entry would send a request to
+// host around the proxy, as Go clients (kubectl) read it: "*", the host
+// itself (any port), a CIDR holding it, or a domain it is in.
+func noProxyCovers(entry, host string) bool {
+	entry = strings.ToLower(strings.TrimSpace(entry))
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if entry == "*" {
+		return true
+	}
+	if _, cidr, err := net.ParseCIDR(entry); err == nil {
+		ip := net.ParseIP(host)
+		return ip != nil && cidr.Contains(ip)
+	}
+	if h, _, err := net.SplitHostPort(entry); err == nil {
+		entry = h
+	}
+	entry = strings.Trim(entry, "[]")
+	if ip := net.ParseIP(entry); ip != nil {
+		return ip.Equal(net.ParseIP(host))
+	}
+	if net.ParseIP(host) != nil {
+		return false
+	}
+	entry = strings.TrimPrefix(strings.TrimPrefix(entry, "*"), ".")
+	return entry != "" && (host == entry || strings.HasSuffix(host, "."+entry))
 }
 
 // egressNotReady means a prerequisite the proxy creates (its CA ConfigMap
@@ -314,23 +409,57 @@ func (r *AgentRunReconciler) prepareEgress(ctx context.Context, run *aktisv1alph
 		return nil, fmt.Errorf("egress proxy key Secret %s/%s: key %q is missing or shorter than 32 bytes", cfg.ProxyNamespace, cfg.KeySecret, cfg.KeySecretKey)
 	}
 	proxyURL := (&url.URL{Scheme: "http", User: url.UserPassword(run.Name, EgressRunToken(k, run.Namespace, run.Name)), Host: cfg.ProxyHost}).String()
-	secretName := egressSecretName(run.Name)
-	if err := r.ensureOwnedSecret(ctx, run, secretName, map[string][]byte{egressProxyURLKey: []byte(proxyURL)}); err != nil {
-		return nil, err
-	}
-
-	if err := r.ensureRunNetworkPolicy(ctx, run, callback); err != nil {
-		return nil, err
-	}
-
 	pod := &egressPod{
-		proxySecret: secretName,
-		noProxy:     strings.Join(append([]string{"localhost", "127.0.0.1", "::1", callback.Hostname()}, cfg.NoProxy...), ","),
+		proxySecret: egressSecretName(run.Name),
 		caConfigMap: cfg.CAConfigMap,
 		byEnv:       map[string]string{},
 		bySecret:    map[string]string{},
 	}
 	if err := r.egressPlaceholders(ctx, run, rev, pod); err != nil {
+		return nil, err
+	}
+
+	data := map[string][]byte{egressProxyURLKey: []byte(proxyURL)}
+	if pod.kubeServer != "" {
+		kc, err := egressKubeconfig(pod.kubeServer, proxyURL, run.Namespace)
+		if err != nil {
+			return nil, err
+		}
+		data[egressKubeconfigKey] = kc
+		// NO_PROXY stays as configured: it holds other in-cluster services,
+		// often as a CIDR that also holds the API server. kubectl and every
+		// client-go client use the kubeconfig's proxy-url whatever NO_PROXY
+		// says. A client that ignores the kubeconfig and reads NO_PROXY
+		// would go around the proxy without a token, and the NetworkPolicy
+		// refuses it: worth a log line, not a broken noProxy.
+		apiHost := ""
+		if u, err := url.Parse(pod.kubeServer); err == nil {
+			apiHost = u.Hostname()
+		}
+		for _, e := range cfg.NoProxy {
+			if noProxyCovers(e, apiHost) {
+				logf.FromContext(ctx).Info("a NO_PROXY entry covers the API server; clients that use the kubeconfig still go through the proxy", "entry", e, "server", pod.kubeServer)
+			}
+		}
+	}
+	pod.noProxy = strings.Join(append([]string{"localhost", "127.0.0.1", "::1", callback.Hostname()}, cfg.NoProxy...), ",")
+	stored, err := r.ensureOwnedSecret(ctx, run, pod.proxySecret, data, egressProxyURLKey)
+	if err != nil {
+		return nil, err
+	}
+	// The Secret as first written wins. A retried createJob after an
+	// EgressPolicy changed (a serviceAccountToken destination added, removed
+	// or moved) keeps the kubeconfig the Secret holds, or its absence: the
+	// pod mounts what is there, rather than the run failing over content the
+	// controller would now write differently.
+	pod.kubeServer = ""
+	if kc := stored[egressKubeconfigKey]; len(kc) > 0 {
+		if pod.kubeServer, err = kubeconfigServer(kc); err != nil {
+			return nil, &egressUnsupported{fmt.Sprintf("Secret %s/%s holds a kubeconfig that does not load: %v", run.Namespace, pod.proxySecret, err)}
+		}
+	}
+
+	if err := r.ensureRunNetworkPolicy(ctx, run, callback); err != nil {
 		return nil, err
 	}
 	return pod, nil
@@ -346,9 +475,13 @@ func (r *AgentRunReconciler) apiReader() client.Reader {
 
 // egressPlaceholders works out which env vars stand for credentials the proxy
 // injects for this run: every auth source of the revision's EgressPolicies
-// (a Secret key, an IdentityProvider's envVar, a GitHub App's private key),
-// and the ModelConfig credential. Anything else in secretEnv stays a real
-// value: it is something the runtime must hold in-process.
+// (a Secret key, an IdentityProvider's envVar, a GitHub App's private key, a
+// claude.ai login's placeholder file, a Pocket ID passkey), and the
+// ModelConfig credential.
+// Anything else in secretEnv stays a real value: it is something the runtime
+// must hold in-process. It also finds the API server origin, if any (the
+// first destination whose auth is serviceAccountToken), for the pod's
+// kubeconfig.
 func (r *AgentRunReconciler) egressPlaceholders(ctx context.Context, run *aktisv1alpha2.AgentRun, rev *aktisv1alpha2.AgentRevision, pod *egressPod) error {
 	log := logf.FromContext(ctx)
 	idpEnv := func(name string) (string, error) {
@@ -376,6 +509,17 @@ func (r *AgentRunReconciler) egressPlaceholders(ctx context.Context, run *aktisv
 			}
 		case a.GitHubApp != nil && ns == run.Namespace:
 			pod.bySecret[a.GitHubApp.PrivateKeySecretKeyRef.Name+"/"+a.GitHubApp.PrivateKeySecretKeyRef.Key] = placeholder
+		case a.ClaudeOAuth != nil:
+			return r.claudeOAuthPlaceholder(ctx, run, rev, ns, *a.ClaudeOAuth, idpEnv, pod)
+		case a.PocketIDPasskey != nil && ns != run.Namespace:
+			// The proxy reads Secrets only in the run's namespace: every
+			// sign-in on that origin would 502. Fail the run now instead.
+			ref := a.PocketIDPasskey.SecretKeyRef
+			return &egressUnsupported{fmt.Sprintf("pocketIDPasskey Secret %s/%s is in namespace %q, but the egress proxy only reads Secrets in the run's namespace %q: put the EgressPolicy (and its Secret) in %q, or turn egress off", ns, ref.Name, ns, run.Namespace, run.Namespace)}
+		case a.PocketIDPasskey != nil:
+			// The pod needs nothing for it; this only keeps the passkey out
+			// should a secretEnv entry still reference it.
+			pod.bySecret[a.PocketIDPasskey.SecretKeyRef.Name+"/"+a.PocketIDPasskey.SecretKeyRef.Key] = placeholder
 		}
 		return nil
 	}
@@ -390,6 +534,9 @@ func (r *AgentRunReconciler) egressPlaceholders(ctx context.Context, run *aktisv
 			return err
 		}
 		for _, d := range pol.Spec.Destinations {
+			if d.Auth != nil && d.Auth.ServiceAccountToken != nil && pod.kubeServer == "" && strings.HasPrefix(d.Origin, "https://") && !strings.Contains(d.Origin, "*") {
+				pod.kubeServer = d.Origin
+			}
 			if d.Auth != nil {
 				if err := addAuth(pol.Namespace, *d.Auth); err != nil {
 					return err
@@ -403,33 +550,39 @@ func (r *AgentRunReconciler) egressPlaceholders(ctx context.Context, run *aktisv
 		}
 	}
 
-	// The ModelConfig credential: an implied destination with auth, so the
-	// pod always gets the env var its CLI reads, as a placeholder.
-	if m := rev.Spec.Model; m != nil && m.Credential != nil {
-		ns := m.ConfigRef.Namespace
-		if ns == "" {
-			ns = run.Namespace
+	return r.modelPlaceholder(run, rev, idpEnv, pod)
+}
+
+// modelPlaceholder: the ModelConfig credential is an implied destination with
+// auth, so the pod always gets the env var its CLI reads, as a placeholder.
+func (r *AgentRunReconciler) modelPlaceholder(run *aktisv1alpha2.AgentRun, rev *aktisv1alpha2.AgentRevision, idpEnv func(string) (string, error), pod *egressPod) error {
+	m := rev.Spec.Model
+	if m == nil || m.Credential == nil {
+		return nil
+	}
+	ns := m.ConfigRef.Namespace
+	if ns == "" {
+		ns = run.Namespace
+	}
+	switch {
+	case m.Credential.SecretKeyRef != nil && ns != run.Namespace:
+		// The proxy reads Secrets only in the runs' namespace (its Role
+		// there): it would answer every model call with a 502. Fail the
+		// run now, saying why, instead.
+		return &egressUnsupported{fmt.Sprintf("the model credential of ModelConfig %s/%s is in namespace %q, but the egress proxy only reads Secrets in the run's namespace %q: put the ModelConfig (and its Secret) in %q, or turn egress off", ns, m.ConfigRef.Name, ns, run.Namespace, run.Namespace)}
+	case m.Credential.SecretKeyRef != nil:
+		env := "OPENAI_API_KEY"
+		if m.Provider == aktisv1alpha2.ModelProviderAnthropic {
+			env = "ANTHROPIC_API_KEY"
 		}
-		switch {
-		case m.Credential.SecretKeyRef != nil && ns != run.Namespace:
-			// The proxy reads Secrets only in the runs' namespace (its Role
-			// there): it would answer every model call with a 502. Fail the
-			// run now, saying why, instead.
-			return &egressUnsupported{fmt.Sprintf("the model credential of ModelConfig %s/%s is in namespace %q, but the egress proxy only reads Secrets in the run's namespace %q: put the ModelConfig (and its Secret) in %q, or turn egress off", ns, m.ConfigRef.Name, ns, run.Namespace, run.Namespace)}
-		case m.Credential.SecretKeyRef != nil:
-			env := "OPENAI_API_KEY"
-			if m.Provider == aktisv1alpha2.ModelProviderAnthropic {
-				env = "ANTHROPIC_API_KEY"
-			}
-			pod.extraEnv = append(pod.extraEnv, aktisv1alpha2.EnvVar{Name: env, Value: aktisv1alpha2.SecretKeyPlaceholder(ns, m.Credential.SecretKeyRef.Name, m.Credential.SecretKeyRef.Key)})
-		case m.Credential.IdentityProvider != "":
-			env, err := idpEnv(m.Credential.IdentityProvider)
-			if err != nil {
-				return err
-			}
-			if env != "" {
-				pod.extraEnv = append(pod.extraEnv, aktisv1alpha2.EnvVar{Name: env, Value: aktisv1alpha2.IdentityProviderPlaceholder(m.Credential.IdentityProvider)})
-			}
+		pod.extraEnv = append(pod.extraEnv, aktisv1alpha2.EnvVar{Name: env, Value: aktisv1alpha2.SecretKeyPlaceholder(ns, m.Credential.SecretKeyRef.Name, m.Credential.SecretKeyRef.Key)})
+	case m.Credential.IdentityProvider != "":
+		env, err := idpEnv(m.Credential.IdentityProvider)
+		if err != nil {
+			return err
+		}
+		if env != "" {
+			pod.extraEnv = append(pod.extraEnv, aktisv1alpha2.EnvVar{Name: env, Value: aktisv1alpha2.IdentityProviderPlaceholder(m.Credential.IdentityProvider)})
 		}
 	}
 	return nil
@@ -454,7 +607,25 @@ func egressSecretName(run string) string {
 	return strings.TrimRight(run[:253-len(suffix)-11], "-.") + "-" + hex.EncodeToString(sum[:])[:10] + suffix
 }
 
-func (r *AgentRunReconciler) ensureOwnedSecret(ctx context.Context, run *aktisv1alpha2.AgentRun, name string, data map[string][]byte) error {
+// kubeconfigServer is the server of an egress kubeconfig's current context.
+func kubeconfigServer(kc []byte) (string, error) {
+	cfg, err := clientcmd.Load(kc)
+	if err != nil {
+		return "", err
+	}
+	if c := cfg.Contexts[cfg.CurrentContext]; c != nil {
+		if cl := cfg.Clusters[c.Cluster]; cl != nil && cl.Server != "" {
+			return cl.Server, nil
+		}
+	}
+	return "", errors.New("no server for its current context")
+}
+
+// ensureOwnedSecret creates the run's Secret with data, or, on a retried
+// reconcile, checks that the existing one is the run's and holds the same
+// value under each of the keys in fixed. It returns the data the Secret
+// holds, which the caller follows for every other key.
+func (r *AgentRunReconciler) ensureOwnedSecret(ctx context.Context, run *aktisv1alpha2.AgentRun, name string, data map[string][]byte, fixed ...string) (map[string][]byte, error) {
 	s := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -465,29 +636,33 @@ func (r *AgentRunReconciler) ensureOwnedSecret(ctx context.Context, run *aktisv1
 		Data: data,
 	}
 	if err := setOwner(run, s, r.Scheme); err != nil {
-		return err
+		return nil, err
 	}
 	err := r.Create(ctx, s)
-	if !apierrors.IsAlreadyExists(err) {
-		return err
+	if err == nil {
+		return data, nil
 	}
-	// A retried reconcile: the content is deterministic, so what's there is
-	// what we'd write. Checked rather than overwritten, so the controller
+	if !apierrors.IsAlreadyExists(err) {
+		return nil, err
+	}
+	// A retried reconcile. Checked rather than overwritten, so the controller
 	// needs no cluster-wide `update` on Secrets, and a Secret of that name the
-	// run doesn't own is refused instead of taken over.
+	// run doesn't own is refused instead of taken over. Only the fixed keys
+	// are compared: they change only with the proxy's key, while the rest
+	// (the kubeconfig) follows EgressPolicies that may have changed since.
 	var existing corev1.Secret
 	if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(s), &existing); err != nil {
-		return err
+		return nil, err
 	}
 	if !metav1.IsControlledBy(&existing, run) {
-		return &egressUnsupported{fmt.Sprintf("Secret %s/%s already exists and is not owned by AgentRun %s", s.Namespace, s.Name, run.Name)}
+		return nil, &egressUnsupported{fmt.Sprintf("Secret %s/%s already exists and is not owned by AgentRun %s", s.Namespace, s.Name, run.Name)}
 	}
-	for k, v := range data {
-		if !bytes.Equal(existing.Data[k], v) {
-			return &egressUnsupported{fmt.Sprintf("Secret %s/%s has stale content: the egress proxy key changed after this run started", s.Namespace, s.Name)}
+	for _, k := range fixed {
+		if !bytes.Equal(existing.Data[k], data[k]) {
+			return nil, &egressUnsupported{fmt.Sprintf("Secret %s/%s has stale content: the egress proxy key changed after this run started", s.Namespace, s.Name)}
 		}
 	}
-	return nil
+	return existing.Data, nil
 }
 
 func (r *AgentRunReconciler) copyCAConfigMap(ctx context.Context, src *corev1.ConfigMap, namespace string) error {

@@ -5,9 +5,11 @@ import {
   agentRunSecretEnvNames,
   agentRunsSince,
   cleanupAgentRunsSince,
+  runLaunchedDuring,
   waitFor,
   withPortForward,
   runsMark,
+  type LaunchedRun,
 } from "../support/k8s.js";
 import { ANY_LINK_PROMPT, chatSubject, chatTurn } from "../support/chat.js";
 import { identityLinkLogin, identityLinkTokenStatus } from "../support/gateway-api.js";
@@ -287,11 +289,18 @@ describe("chat and triage converge on one credential (ADR 0031)", () => {
    * credentials under test, so a planner mis-pick names itself rather than
    * surfacing as a missing-env-var failure.
    */
-  async function expectCredentialAgent(startedAt: Date, what: string): Promise<{ name: string }> {
-    const run = await waitFor(what, async () => (await agentRunsSince(startedAt))[0], { timeoutMs: 420_000 });
-    const ref = await agentRunAgentRef(run.name);
-    expect(CREDENTIAL_AGENTS, `planner selected ${ref}`).toContain(ref);
-    return run;
+  //
+  // The launch is watched for WHILE `turn` runs (runLaunchedDuring): a
+  // claude-code-swe-agent run the engine gives up on is deleted before the
+  // turn returns, so the run is read as first seen.
+  async function expectCredentialAgent<T>(
+    startedAt: Date,
+    what: string,
+    turn: () => Promise<T>,
+  ): Promise<{ run: LaunchedRun; result: T }> {
+    const launched = await runLaunchedDuring(startedAt, what, turn, { timeoutMs: 420_000 });
+    expect(CREDENTIAL_AGENTS, `planner selected ${launched.run.agentRef}`).toContain(launched.run.agentRef);
+    return launched;
   }
 
   beforeAll(() => {
@@ -315,10 +324,12 @@ describe("chat and triage converge on one credential (ADR 0031)", () => {
     await seedAllClaudeCredentials(CANONICAL);
     const startedAt = await runsMark();
 
-    await chatTurn(CHAT_USER, REQUEST, { sessionId: session("principal-not-openwebui-subject") });
-
-    const run = await expectCredentialAgent(startedAt, "a chat-driven AgentRun to launch using the canonically-keyed credentials");
-    const envNames = await agentRunSecretEnvNames(run.name);
+    const { run } = await expectCredentialAgent(
+      startedAt,
+      "a chat-driven AgentRun to launch using the canonically-keyed credentials",
+      () => chatTurn(CHAT_USER, REQUEST, { sessionId: session("principal-not-openwebui-subject") }),
+    );
+    const envNames = run.secretEnvNames;
     expect(envNames).toContain("CLAUDE_CODE_OAUTH_TOKEN");
     expect(envNames).toContain("CLAUDE_LOGIN_CREDENTIALS_JSON");
     // The mapping stayed a mapping: the principal step is link-only, so no
@@ -335,12 +346,12 @@ describe("chat and triage converge on one credential (ADR 0031)", () => {
     await seedAllClaudeCredentials(CHAT_SUBJECT);
     const startedAt = await runsMark();
 
-    await chatTurn(CHAT_USER, REQUEST, { sessionId: session("adopts-pre-principal") });
-
-    await expectCredentialAgent(startedAt, "the adopted credential to carry a launch with no re-authorization");
+    await expectCredentialAgent(startedAt, "the adopted credential to carry a launch with no re-authorization", () =>
+      chatTurn(CHAT_USER, REQUEST, { sessionId: session("adopts-pre-principal") }),
+    );
 
     // Moved, not copied. A leftover copy is the failure mode that matters: the
-    // claude-remote write-back only ever writes the new key, so the old one
+    // gateway only ever refreshes and renews the new key, so the old one
     // would rot and then fail whichever flow still read it.
     for (const kind of ["setup-token", "login"] as const) {
       const subjects = await claudeCredentialSubjects(kind);
@@ -393,13 +404,14 @@ describe("chat and triage converge on one credential (ADR 0031)", () => {
     await seedAllClaudeCredentials(CANONICAL);
     const startedAt = await runsMark();
 
-    const turn = await chatTurn(CHAT_USER, REQUEST, { sessionId: session("expired-link-no-reprompt") });
-
-    expect(turn.text).not.toMatch(/link your GitHub account/i);
-    // And it still converged: an expired token does not unprove which account
+    // It still converges: an expired token does not unprove which account
     // this caller controls, so the principal resolves and the credentials at it
     // carry the launch.
-    await expectCredentialAgent(startedAt, "an AgentRun launched from a stale-link caller's principal");
+    const { result: turn } = await expectCredentialAgent(startedAt, "an AgentRun launched from a stale-link caller's principal", () =>
+      chatTurn(CHAT_USER, REQUEST, { sessionId: session("expired-link-no-reprompt") }),
+    );
+
+    expect(turn.text).not.toMatch(/link your GitHub account/i);
   });
 
   // Pins the engine's resume fix: re-check the SAME flow, poll on resume.
@@ -438,14 +450,14 @@ describe("chat and triage converge on one credential (ADR 0031)", () => {
     expect(first.text).toMatch(/link your GitHub account/i);
     expect(first.text).toMatch(/enter code/i);
 
-    await chatTurn(CHAT_USER, "done", { sessionId, allowPark: true, timeoutMs: 120_000, identityLinkFlow: "device" });
+    await expectCredentialAgent(startedAt, "a launch once the resume actually redeemed the device code", () =>
+      chatTurn(CHAT_USER, "done", { sessionId, allowPark: true, timeoutMs: 120_000, identityLinkFlow: "device" }),
+    );
 
     const deviceCodeStarts = (await fakeGithubRequests()).filter(
       (r) => r.method === "POST" && r.path === "/login/device/code",
     );
     expect(deviceCodeStarts, "the resume must re-check the SAME flow, never starting a second one").toHaveLength(1);
-
-    await expectCredentialAgent(startedAt, "a launch once the resume actually redeemed the device code");
   });
 
   it("DOES prompt a caller who has no link at all, and launches nothing", async () => {

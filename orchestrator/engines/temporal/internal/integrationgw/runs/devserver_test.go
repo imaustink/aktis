@@ -461,7 +461,7 @@ func TestLiveClaudeRefreshOneRefreshForEveryReplica(t *testing.T) {
 	results := make(chan error, 2)
 	for _, r := range []*TemporalClaudeCredentials{replica(), replica()} {
 		go func() {
-			blob, err := r.Refresh(ctx, "github:alice", time.Hour)
+			blob, err := r.Refresh(ctx, "github:alice", time.Hour, "")
 			if err == nil && blob != "" {
 				err = fmt.Errorf("a persisted refresh hands back %q", blob)
 			}
@@ -477,9 +477,44 @@ func TestLiveClaudeRefreshOneRefreshForEveryReplica(t *testing.T) {
 	require.NotContains(t, payloads(t, c, ClaudeCredentialRefreshID(queue, "github:alice")), "rt-2", "a persisted refresh's tokens are not in history at all")
 
 	// A later refresh is a fresh run.
-	_, err := replica().Refresh(ctx, "github:alice", time.Hour)
+	_, err := replica().Refresh(ctx, "github:alice", time.Hour, "")
 	require.NoError(t, err)
 	require.Len(t, renewer.Renews(), 2)
+}
+
+// A forced caller that attaches to an unforced refresh already running never
+// had its refused token checked: once that run is over it starts its own.
+func TestLiveClaudeRefreshForcedCallerRetriesAfterAnUnforcedRun(t *testing.T) {
+	c := devServerClient(t)
+	key := newKey(t)
+	gate := make(chan struct{})
+	renewer := &fakeRenewer{renew: func(ctx context.Context, subject string) (claudeauth.RenewResult, error) {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+		}
+		return claudeauth.RenewResult{Status: claudeauth.StatusNotNeeded}, nil
+	}}
+	queue := uniqueQueue()
+	startLive(t, c, queue, fastSettings(), &ClaudeActivities{Renewer: renewer, Key: key}, nil)
+	creds := &TemporalClaudeCredentials{Client: c, TaskQueue: queue, Key: key, Wait: 10 * time.Second, Logf: t.Logf}
+
+	ctx := context.Background()
+	unforced, forced := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := creds.Refresh(ctx, "github:alice", time.Hour, ""); unforced <- err }()
+	eventually(t, func() bool { return len(renewer.Renews()) == 1 }, "the unforced refresh started")
+	go func() { _, err := creds.Refresh(ctx, "github:alice", time.Hour, "fp-old"); forced <- err }()
+	time.Sleep(300 * time.Millisecond)
+	require.Len(t, renewer.Renews(), 1, "the forced caller attached to the running refresh")
+	close(gate)
+	require.NoError(t, <-unforced)
+	require.NoError(t, <-forced)
+	require.Equal(t, []string{"github:alice 1h0m0s", "github:alice 1h0m0s rejected=fp-old"}, renewer.Renews())
+
+	// A forced run that checked the caller's own token is not repeated.
+	_, err := creds.Refresh(ctx, "github:alice", time.Hour, "fp-old")
+	require.NoError(t, err)
+	require.Len(t, renewer.Renews(), 3)
 }
 
 func TestLiveClaudeRefreshHandsOverAnUnpersistedBlobSealed(t *testing.T) {
@@ -493,7 +528,7 @@ func TestLiveClaudeRefreshHandsOverAnUnpersistedBlobSealed(t *testing.T) {
 	queue := uniqueQueue()
 	startLive(t, c, queue, fastSettings(), &ClaudeActivities{Renewer: renewer, Key: key}, nil)
 	creds := &TemporalClaudeCredentials{Client: c, TaskQueue: queue, Key: key, Logf: t.Logf}
-	got, err := creds.Refresh(context.Background(), "github:alice", time.Hour)
+	got, err := creds.Refresh(context.Background(), "github:alice", time.Hour, "")
 	require.NoError(t, err)
 	require.Equal(t, blob, got)
 	history := payloads(t, c, ClaudeCredentialRefreshID(queue, "github:alice"))
@@ -517,10 +552,10 @@ func TestLiveClaudeRefreshFailures(t *testing.T) {
 	queue := uniqueQueue()
 	startLive(t, c, queue, fastSettings(), &ClaudeActivities{Renewer: renewer, Key: key}, nil)
 	creds := &TemporalClaudeCredentials{Client: c, TaskQueue: queue, Key: key, Wait: 300 * time.Millisecond, Logf: t.Logf}
-	_, err := creds.Refresh(context.Background(), "slow", time.Hour)
+	_, err := creds.Refresh(context.Background(), "slow", time.Hour, "")
 	require.EqualError(t, err, "the refresh did not finish within 300ms", "the stored credential is served instead")
 	creds.Wait = 10 * time.Second
-	_, err = creds.Refresh(context.Background(), "broken", time.Hour)
+	_, err = creds.Refresh(context.Background(), "broken", time.Hour, "")
 	require.EqualError(t, err, "the refresh failed: store unreachable")
 }
 
@@ -751,7 +786,7 @@ func TestCaptureHistories(t *testing.T) {
 		creds := &TemporalClaudeCredentials{Client: c, TaskQueue: q, Wait: 20 * time.Second, Logf: t.Logf}
 		// bob's refresh is already running when the sweep reaches him.
 		bob := make(chan error, 1)
-		go func() { _, err := creds.Refresh(ctx, "github:bob", time.Hour); bob <- err }()
+		go func() { _, err := creds.Refresh(ctx, "github:bob", time.Hour, ""); bob <- err }()
 		eventually(t, func() bool { return len(renewer.Renews()) == 1 }, "bob's refresh is running")
 		creds.EnsureSweep(ctx, 100*time.Millisecond)
 		id := ClaudeCredentialSweepID(q)
@@ -772,7 +807,7 @@ func TestCaptureHistories(t *testing.T) {
 		}}
 		startLive(t, c, q, fastSettings(), &ClaudeActivities{Renewer: renewer}, nil)
 		creds := &TemporalClaudeCredentials{Client: c, TaskQueue: q, Logf: t.Logf}
-		_, err := creds.Refresh(ctx, "github:carol", time.Hour)
+		_, err := creds.Refresh(ctx, "github:carol", time.Hour, "")
 		require.EqualError(t, err, "the refresh failed: store unreachable")
 		writeHistory(t, c, ClaudeCredentialRefreshID(q, "github:carol"), "claude-credential-refresh-failed.json")
 	})

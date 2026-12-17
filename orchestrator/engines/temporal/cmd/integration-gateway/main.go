@@ -398,11 +398,19 @@ func run() error {
 		// A due `login` credential is refreshed by the subject's one Temporal
 		// workflow, shared by every replica.
 		claudeCredentials = &runs.TemporalClaudeCredentials{Client: temporalClient, TaskQueue: cfg.TemporalTaskQueue, Key: claudeKey}
-		_, clientset, err := cluster.get()
+		restConfig, clientset, err := cluster.get()
 		if err != nil {
 			return fmt.Errorf("claude credential store: %w", err)
 		}
-		if claudeStore, err = claudeauth.NewK8sSecretStore(claudeKey, claudeauth.K8sStoreOptions{Client: clientset.CoreV1(), Namespace: cfg.CredentialNamespace}); err != nil {
+		dynamicClient, err := dynamic.NewForConfig(restConfig)
+		if err != nil {
+			return fmt.Errorf("claude credential store: build dynamic client: %w", err)
+		}
+		if claudeStore, err = claudeauth.NewK8sSecretStore(claudeKey, claudeauth.K8sStoreOptions{
+			Client: clientset.CoreV1(), Namespace: cfg.CredentialNamespace,
+			// A run's grant lasts as long as the AgentRun that adopted it.
+			RunLive: claudeauth.AgentRunLiveness(dynamicClient, cfg.CredentialNamespace, cfg.CRDGroup, nil),
+		}); err != nil {
 			return fmt.Errorf("claude credential store: %w", err)
 		}
 		// Both flows need the same `claude` CLI in this image and the same
@@ -477,6 +485,13 @@ func run() error {
 	opts.RunEventMaxSegments = cfg.RunEventMaxSegments
 	opts.ClaudeCredentialRefreshDisabled = !cfg.ClaudeCredentialRefreshEnabled
 	opts.ClaudeCredentialRefreshMargin = cfg.ClaudeCredentialRefreshMargin
+	opts.ClaudeAcceptLegacyRefresh = cfg.ClaudeAcceptLegacyRefresh
+	if !cfg.ClaudeCredentialRefreshEnabled && opts.ClaudeLoginFlows != nil {
+		log.Printf("WARNING: claude-auth credential refresh is off (GATEWAY_CLAUDE_CREDENTIAL_REFRESH=false). The gateway is the only thing that renews a Remote Control login, so a linked login expires mid-run and its requests fail until the human links again")
+	}
+	if cfg.ClaudeAcceptLegacyRefresh && opts.ClaudeLoginFlows != nil {
+		log.Printf("claude-auth also accepts in-pod login write-backs at /claude-auth/api/refresh (GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH); turn this off once Remote Control runs launched before the upgrade have finished")
+	}
 	srv := server.New(opts)
 
 	claudeActivities := &runs.ClaudeActivities{

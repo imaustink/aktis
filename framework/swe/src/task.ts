@@ -3,6 +3,7 @@ import { Ajv2019 } from "ajv/dist/2019.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { AgentFailure, type AgentReply, type AgentSession } from "@aktis/agent-runtime";
 import type { CodingAgent } from "./codingAgent.js";
+import { trustEgressCAForChromium } from "./browserTrust.js";
 import { ensureDir } from "./git.js";
 import { isReadOnly } from "./guardrails.js";
 import { clip } from "./security/redact.js";
@@ -35,6 +36,7 @@ export async function runTaskWorkflow(
   const workdir = opts.workdir ?? process.env.SWE_WORKDIR ?? "/tmp/work";
   await ensureDir(homeDir);
   await ensureDir(workdir);
+  await trustEgressCAForChromium({ homeDir });
   const readOnly = isReadOnly(session);
   await agent.prepare?.({ homeDir, workdir, readOnly });
 

@@ -430,6 +430,9 @@ profiles:
               integration-gateway.image.tag: "{{.IMAGE_TAG_integration_gateway}}{{if .IMAGE_DIGEST_integration_gateway}}@{{.IMAGE_DIGEST_integration_gateway}}{{end}}"
               egress.image.repository: "{{.IMAGE_REPO_egress_proxy}}"
               egress.image.tag: "{{.IMAGE_TAG_egress_proxy}}{{if .IMAGE_DIGEST_egress_proxy}}@{{.IMAGE_DIGEST_egress_proxy}}{{end}}"
+              # On unless the cluster rewrites pod source addresses (e2e/scripts/up.sh
+              # sets AKTIS_EGRESS_VERIFY_SOURCE_IP=false on ferry, and says why).
+              egress.verifySourceIP: "{{if .AKTIS_EGRESS_VERIFY_SOURCE_IP}}{{.AKTIS_EGRESS_VERIFY_SOURCE_IP}}{{else}}true{{end}}"
               connection-broker.image.repository: "{{.IMAGE_REPO_connection_broker}}"
               connection-broker.image.tag: "{{.IMAGE_TAG_connection_broker}}{{if .IMAGE_DIGEST_connection_broker}}@{{.IMAGE_DIGEST_connection_broker}}{{end}}"
               # The chart defaults connection-broker to pullPolicy Always (its

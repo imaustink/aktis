@@ -40,7 +40,11 @@ type LaunchSpec struct {
 	ToolRef string
 	// Args are appended after the Tool's static args.
 	Args []string
-	// CallbackURL is where the Job posts its HMAC-signed event stream.
+	// WorkflowID is the workflow the run reports to: with Name, the run
+	// identity its callback key is derived from (messaging.DeriveRunKey).
+	WorkflowID string
+	// CallbackURL is where the Job posts its HMAC-signed event stream,
+	// <base>/callback/<WorkflowID>/<Name>.
 	CallbackURL string
 	// TimeoutSeconds bounds the Job's activeDeadlineSeconds (0 = controller default).
 	TimeoutSeconds int32
@@ -72,8 +76,9 @@ type Status struct {
 // Launcher is the port; K8sLauncher is the real implementation, FakeLauncher
 // the cluster-less dev stand-in.
 type Launcher interface {
-	// Launch creates the ToolRun. Idempotent: an AlreadyExists on retry is
-	// success (the workflow generates the name once).
+	// Launch creates the ToolRun and its callback Secret. Idempotent: an
+	// AlreadyExists on retry is success (the workflow generates the name
+	// once), and the Secret is ensured again.
 	Launch(ctx context.Context, spec LaunchSpec) error
 	// GetStatus reads the CR's mirrored Job status — the crash backstop when
 	// no terminal callback ever arrives.

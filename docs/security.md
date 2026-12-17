@@ -140,8 +140,49 @@ A pod agent's two-way channel uses the same URL and secret
 ([messaging.md](messaging.md#agents-in-a-cluster)), and there the secret is
 required: the gateway refuses an unsigned or mis-signed `up` or `down` with
 401, so knowing a run's id is not enough to speak for its agent or read its
-prompts and tool results. The secret is the gateway's one callback secret,
-shared by every run it launches, not a per-run key.
+prompts and tool results.
+
+`AKTIS_CALLBACK_SECRET` is a **per-run key**, so a pod that reads its own env
+(an agent pod runs model-driven shell, so assume it does) can sign only for
+its own run:
+
+- The engine holds one master key (`AGENT_CALLBACK_SECRET`, gateway and
+  worker only). For each run the worker derives
+  `HMAC-SHA256(master, kind ‖ workflowId ‖ runId)`, with `kind` `agentrun` or
+  `toolrun` and the IDs its callback URL `<base>/callback/<workflowId>/<runId>`
+  carries ([runkey.go](../orchestrator/engines/temporal/internal/messaging/runkey.go)).
+- It writes that key into a Secret `<run>-callback-<random>` owned by the AgentRun or
+  ToolRun (garbage-collected with it) and names it in `spec.callback.secretRef`;
+  core-controller passes it to the pod by `secretKeyRef`.
+- The gateway derives the key again from the request path and verifies with
+  it. A signature made with another run's key, with the same run ID under
+  another workflow, with a tool run's key on an agent route (or the reverse),
+  or with the master key itself is refused with 401. The workflow ID is part
+  of the key because a `down` poll reads that workflow's outbox. A `down`
+  answer is signed with the same run key.
+- **Upgrading.** Runs launched before per-run keys (agent pods and tool Jobs
+  still running at upgrade time) hold the master key and sign with it. The
+  gateway refuses that with 401 unless temporal-engine
+  `callback.acceptMasterKey` (`CALLBACK_ACCEPT_MASTER_KEY`) is true. It is
+  true by default for this one release, so a plain upgrade lets those runs
+  finish, and goes false in the next. The gateway logs and counts each
+  acceptance, and answers their `down` polls with the master key. Set it to
+  false once those runs have finished (the log line stops), or right away on
+  a fresh install: while it is on, a pod holding the master key can sign for
+  any run.
+  Helm rolls the worker and gateway together, and an old gateway refuses the
+  run keys a new worker hands out, so the worker issues them only once told
+  to: temporal-engine `callback.issueRunKeys` (`CALLBACK_ISSUE_RUN_KEYS`).
+  While it is false (the default in this release) each run's Secret holds
+  the master key, as before; the chart refuses that combined with
+  `acceptMasterKey: false`. Upgrade with it false, then set it to true once
+  every gateway pod is new. A fresh install sets it to true right away.
+
+With `issueRunKeys` on, the master key never reaches a run's pod. Anyone who can create an AgentRun
+or ToolRun can still point `spec.callback.secretRef` at any Secret in its
+namespace. Keep CR creation to the engine, and where you can, keep the
+master's Secret out of the run namespace (temporal-engine `catalog.namespace`,
+which defaults to the release namespace, where the master lives).
 
 See [docs/messaging.md](messaging.md#http-callback-security) for the full
 callback contract.
@@ -375,27 +416,124 @@ bounds what that buys an attacker:
   stolen placeholder is useless outside its run. Tunnelled destinations
   (no `auth`) are not intercepted. A request that already carries a real
   (non-placeholder) credential in `Authorization` or the destination's auth
-  header keeps it and gets nothing added: Remote Control's own claude.ai
-  login reaches `api.anthropic.com` as itself. An allowed `http://` origin
+  header keeps it and gets nothing added (Remote Control's session JWTs, for
+  instance, reach the Anthropic origins as themselves). An allowed `http://` origin
   may also be reached through a CONNECT tunnel (Node's `fetch` behind
   `HTTPS_PROXY` does this); with `auth`, the tunnel is served as plain HTTP
   and the credential injected the same way.
 - **What still reaches the pod.** `secretEnv` entries no policy injects
   (e.g. a preview environment's test identity), the App ID and installation
-  ID (not secrets), the ServiceAccount token, and for Claude Remote Control
-  the claude.ai login (`CLAUDE_LOGIN_CREDENTIALS_JSON`), whose refresh token
-  rotates in-pod. Inject these through an EgressPolicy where the protocol
+  ID (not secrets). Inject these through an EgressPolicy where the protocol
   allows it.
-- **The proxy itself** holds the HMAC key and can read every Secret in the
-  run namespace (`get` only, no list/watch). It creates the key Secret on
-  first start, like its CA (Helm never renders it, so a GitOps sync can't
-  rotate it); core-controller holds runs until it exists. It logs decisions
-  and counts (`/metrics`), never header values. It is on the critical path of
-  every run: two replicas, a PDB and anti-affinity by default, and a stopping
-  replica drains its open tunnels (`egress.terminationGracePeriodSeconds`).
-  A ModelConfig `secretKeyRef` outside the run namespace can't be read by it:
-  such a run fails with `EgressUnsupported` instead of starting.
-- **Limits.** Credentials are scoped per destination, not per path: a run
+- **Claude Remote Control.** The claude.ai login (access and rotating refresh
+  token) stays with the proxy (`auth.claudeOAuth`, ADR 0065 §5 "as built").
+  The pod gets a placeholder `~/.claude/.credentials.json` that never
+  expires; the proxy swaps the access-token placeholder for the real token on
+  the Anthropic origins Remote Control uses (WebSocket upgrades included),
+  answers the CLI's own refresh with placeholders, refuses placeholders in
+  URLs, and redacts the real token from response headers and bodies,
+  streamed (`text/event-stream`) ones included. WebSocket frames are not
+  redacted: after the upgrade the proxy relays the raw connection, so a token
+  an Anthropic origin echoed inside a frame would reach the pod. Parsing
+  frames (and permessage-deflate) to close that gap waits on the route
+  allowlist below. It never injects the login into a request that would mint a
+  credential the pod could keep: any path naming an API key (Claude Code's
+  `/api/oauth/claude_cli/create_api_key`, say), and OAuth grant endpoints
+  (`/v1/oauth/*`, `/oauth/*`, `/api/oauth/token`, `/api/oauth/authorize`)
+  get a 403. That list is a denylist, matched on the decoded, cleaned path;
+  an allowlist of the routes Remote Control and inference use waits on a
+  live run's route list. A static login in the run's namespace is kept out
+  of the pod under any `secretEnv` name: an entry naming its Secret key gets
+  the placeholder file. A linked login is renewed by integration-gateway
+  only, which the proxy asks with the run's grant. After a 401 the proxy
+  sends the refused access token (`rejectedAccessToken`), and the gateway
+  refreshes the login before it is due, but only while that token is still
+  the stored one, so a caller that doesn't hold the current token forces
+  nothing, and runs refused with one token cause one refresh between them.
+  A 401 on the token a forced refresh produced forces nothing more. The grant lasts as long as its run: past
+  its `expiresAt`, integration-gateway reads the AgentRun that adopted it
+  (an ownerReference, so the grant must be in the run's namespace) and keeps
+  it valid while that run is Running (bounded by its Job's
+  `activeDeadlineSeconds`), or is Pending or has no phase yet and was created
+  less than an hour ago, so a run whose Job never starts does not keep its
+  grant forever. A grant no run
+  adopted ends at `expiresAt`. A static one the proxy renews itself
+  under a Secret lease and writes back. Remote Control therefore needs
+  gateway refresh on (`GATEWAY_CLAUDE_CREDENTIAL_REFRESH`, the default): with
+  it off, a linked login expires mid-run, the gateway warns at startup and
+  answers the proxy 503, and the run's Claude requests fail until the human
+  links again. Remote Control does not run without the egress proxy. Remote Control's own session tokens (derived, short-lived
+  JWTs the service hands the CLI) do reach the pod, as they must.
+- **Upgrading Remote Control.** Runs launched before this still hold the real
+  login in the pod, refresh it there, and POST the rotated file to
+  `/claude-auth/api/refresh` with their grant. integration-gateway keeps that
+  route while `claudeAuth.acceptLegacyRefresh`
+  (`GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH`) is true, the default for this
+  release, and logs each write-back it takes. Without it the stored refresh
+  token would be dead and the next run would ask the user to link again. Set
+  it to false once those runs have finished: while it is on, a grant can
+  still overwrite its own subject's stored login.
+- **Pocket ID sign-in.** A runtime that tests an app behind Pocket ID (a
+  preview environment's OIDC login) does not hold the test user's passkey.
+  The proxy does (`auth.pocketIDPasskey` on the Pocket ID origin): it runs
+  the WebAuthn login itself (an ES256 assertion for Pocket ID's challenge
+  and origin), caches the session until shortly before its JWT expires or
+  Pocket ID answers 401, one login at a time per passkey, and sets the
+  `__Host-access_token` cookie only on `GET`/`POST /authorize`,
+  `GET /api/users/me`, `GET /api/oidc/interactions/<id>` and `POST /api/oidc/interactions/<id>/complete`
+  (Pocket ID v2.19's sign-in calls no other session API). That
+  allow list is built in: a session on any other path (passkey enrolment
+  under `/api/webauthn/register/*`, `/api/api-keys`) would let the run give
+  itself a credential that outlives it. On every request to that origin the
+  proxy drops the pod's own Pocket ID session cookies, and on every answer
+  their `Set-Cookie`, so the browser in the pod never holds a session. The
+  proxy terminates TLS for that origin, so the runtime adds its CA to
+  Chromium's NSS database at start (Chromium ignores `SSL_CERT_FILE`). The
+  proxy does not check which client a sign-in is for: `/authorize` gets the
+  session whatever `client_id` it names, and the interaction `complete` call
+  carries none. So while it runs, the run can finish a sign-in as that user
+  to **every** OIDC client on that Pocket ID instance the user may use, not
+  only the preview app, and receive the code at that client's redirect. The
+  passkey's user is the boundary: give it access (Pocket ID's allowed user
+  groups) to the preview clients only, and keep it off any other instance's
+  clients.
+- **No ServiceAccount token.** An agent pod in egress mode sets
+  `automountServiceAccountToken: false`: it still runs as its
+  ServiceAccount (the kubelet pulls with its imagePullSecrets), but holds no
+  token to copy out and replay. A runtime that needs the Kubernetes API (the
+  SWE agent's `clusterRead`) lists the API server in an EgressPolicy with
+  `auth.serviceAccountToken`: the proxy mints a 30-minute token for the
+  pod's own ServiceAccount (TokenRequest, bound to the pod, so it dies with
+  the pod; refreshed 10 minutes before expiry), verifies the upstream with
+  the cluster CA only (the token never goes to any other host), and sets
+  `Authorization`. The controller gives such a pod a kubeconfig with the
+  origin, the proxy CA, the proxy as `proxy-url` and no credentials;
+  client-go uses `proxy-url` whatever `NO_PROXY` says. A client that
+  ignores the kubeconfig and goes around the proxy has no token, and the
+  NetworkPolicy refuses it. RBAC on the ServiceAccount
+  still decides what the run can do. Tool pods (ToolRuns) are unchanged: a
+  tool that calls the API uses its own mounted token.
+- **The proxy itself** holds the HMAC key, can read every Secret in the
+  run namespace (`get` only, no list/watch), `update` only the Secrets
+  listed in `egress.writableSecrets` (static Claude logins it renews), and
+  mint tokens for the ServiceAccounts named in `egress.tokenServiceAccounts`
+  (`serviceaccounts/token` create; by default the community coding
+  runtimes', and none when the list is empty, since the run namespace can
+  hold the engine's own ServiceAccounts; a community runtime whose
+  `serviceAccountName` is renamed has to be added, and community-components
+  refuses to render its `clusterRead` until
+  `clusterRead.tokenServiceAccountListed` says it is). It mints one only for the
+  ServiceAccount of an authenticated run's own pod, bound to that pod. It
+  creates the key Secret on first start, like its CA (Helm never renders it,
+  so a GitOps sync can't rotate it); core-controller holds runs until it
+  exists. It logs decisions and counts (`/metrics`), never header values. It
+  is on the critical path of every run: two replicas, a PDB and
+  anti-affinity by default, and a stopping replica drains its open tunnels
+  (`egress.terminationGracePeriodSeconds`). A ModelConfig `secretKeyRef`
+  outside the run namespace can't be read by it: such a run fails with
+  `EgressUnsupported` instead of starting.
+- **Limits.** Credentials are scoped per destination, not per path (the
+  Pocket ID session is the exception, above): a run
   allowed `api.github.com` with the App can do anything the App's token
   allows on that host (repo-scoped to the run's target repository when it
   has one, read-only on a read-only run). A continuation is pinned by the

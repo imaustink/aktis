@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -86,7 +87,7 @@ func RunWatch(ctx context.Context, client dynamic.Interface, namespace, kbNamesp
 			func(ctx context.Context, obj *unstructured.Unstructured) error {
 				tool, err := DecodeTool(obj)
 				if err != nil {
-					return err
+					return permanent(err)
 				}
 				return ix.UpsertTool(ctx, tool)
 			},
@@ -105,7 +106,7 @@ func RunWatch(ctx context.Context, client dynamic.Interface, namespace, kbNamesp
 					return ix.DeleteSkill(ctx, obj.GetName())
 				}
 				if err != nil {
-					return err
+					return permanent(err)
 				}
 				return ix.UpsertSkill(ctx, skill)
 			},
@@ -123,7 +124,7 @@ func RunWatch(ctx context.Context, client dynamic.Interface, namespace, kbNamesp
 				func(ctx context.Context, obj *unstructured.Unstructured) error {
 					conn, err := DecodeCorpus(obj)
 					if err != nil {
-						return err
+						return permanent(err)
 					}
 					return ix.UpsertCorpus(ctx, conn)
 				},
@@ -133,7 +134,7 @@ func RunWatch(ctx context.Context, client dynamic.Interface, namespace, kbNamesp
 				func(ctx context.Context, obj *unstructured.Unstructured) error {
 					kb, err := DecodeKnowledgeBase(obj)
 					if err != nil {
-						return err
+						return permanent(err)
 					}
 					return ix.UpsertKnowledgeBase(ctx, kb)
 				},
@@ -163,7 +164,7 @@ func RunWatch(ctx context.Context, client dynamic.Interface, namespace, kbNamesp
 		factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(client, resyncPeriod, g.namespace, nil)
 		for _, w := range g.watches {
 			informer := factory.ForResource(w.gvr).Informer()
-			reg, err := informer.AddEventHandler(eventHandler(ctx, w.gvr, w.upsert, w.delete))
+			reg, err := informer.AddEventHandler(eventHandler(ctx, w.gvr, informer.GetStore(), w.upsert, w.delete))
 			if err != nil {
 				return fmt.Errorf("add %s event handler: %w", w.gvr.Resource, err)
 			}
@@ -230,7 +231,7 @@ func RunEventTriggerWatchNotify(ctx context.Context, client dynamic.Interface, n
 	factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(client, resyncPeriod, namespace, nil)
 
 	informer := factory.ForResource(EventTriggerGVR).Informer()
-	handler := eventHandler(ctx, EventTriggerGVR,
+	handler := eventHandler(ctx, EventTriggerGVR, informer.GetStore(),
 		func(_ context.Context, obj *unstructured.Unstructured) error {
 			trigger, err := DecodeEventTrigger(obj)
 			if err != nil {
@@ -239,7 +240,7 @@ func RunEventTriggerWatchNotify(ctx context.Context, client dynamic.Interface, n
 				// that", and a stale trigger matching events is worse than a
 				// missing one, which is a clean no-op.
 				reg.Delete(obj.GetName())
-				return err
+				return permanent(err)
 			}
 			// A trigger whose CEL does not compile is upserted anyway, as a
 			// descriptor that never matches — for the same reason.
@@ -289,43 +290,185 @@ func waitForCacheSync(ctx context.Context, synced map[schema.GroupVersionResourc
 	return nil
 }
 
+// Bounds of the backoff between retries of a failed upsert or delete.
+var (
+	retryMinDelay = time.Second
+	retryMaxDelay = time.Minute
+)
+
+// errPermanent marks a failure that retrying the same object cannot fix: a
+// spec that does not decode, a revision that is not Ready. The object
+// changing is what fixes it, and that arrives as a new event.
+var errPermanent = errors.New("permanent")
+
+// permanent marks err so eventHandler does not retry it.
+func permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w (%w)", err, errPermanent)
+}
+
+// eventHandler applies informer events to the catalog, and retries one that
+// fails (unless permanently) until it succeeds or a newer event for the same
+// object supersedes it.
+//
+// A failure is usually the vector store being unreachable for a moment: it
+// restarts in the same rollout as this process. Logging and moving on left
+// the object out of the catalog until the next resync, ten minutes later, so
+// an Agent whose revision turned Ready in that window was "not visible" to
+// every caller meanwhile. A retry re-reads the object from the informer's
+// store, so it applies the latest state, and a delete is retried only while
+// the object is still gone.
+//
+// Applies of one key are serialized, from the store read through the
+// upsert or delete, and an apply a newer event has superseded does nothing.
+// Otherwise a slow retry (the vector store is what makes retries happen)
+// could read v1, lose the race to the delete that followed, and then write
+// v1 back after it: a resync never re-delivers a deleted object, so it would
+// stay in the catalog.
 func eventHandler(
 	ctx context.Context,
 	gvr schema.GroupVersionResource,
+	store cache.Store,
 	upsert func(context.Context, *unstructured.Unstructured) error,
 	del func(context.Context, string) error,
 ) cache.ResourceEventHandler {
-	handleUpsert := func(obj any) {
+	r := &retrier{ctx: ctx, gen: map[string]uint64{}, locks: map[string]*keyLock{}}
+
+	var apply func(key string, gen uint64, delay time.Duration)
+	apply = func(key string, gen uint64, delay time.Duration) {
+		unlock := r.lock(key)
+		defer unlock()
+		if !r.current(key, gen) {
+			return // a newer event applies the latest state itself
+		}
+		obj, exists, err := store.GetByKey(key)
+		if err != nil {
+			log.Printf("%s watch: read %s from cache failed: %v", gvr.Resource, key, err)
+			return
+		}
+		name := key
+		if _, n, err := cache.SplitMetaNamespaceKey(key); err == nil {
+			name = n
+		}
+		if !exists {
+			if err := del(ctx, name); err != nil {
+				r.failed(gvr, "delete", name, key, gen, delay, err, apply)
+				return
+			}
+			log.Printf("%s watch: removed %s", gvr.Resource, name)
+			r.forget(key, gen)
+			return
+		}
 		u, ok := obj.(*unstructured.Unstructured)
 		if !ok {
 			log.Printf("%s watch: unexpected object type %T", gvr.Resource, obj)
 			return
 		}
 		if err := upsert(ctx, u); err != nil {
-			log.Printf("%s watch: upsert %s failed: %v", gvr.Resource, u.GetName(), err)
+			r.failed(gvr, "upsert", name, key, gen, delay, err, apply)
 			return
 		}
-		log.Printf("%s watch: indexed %s", gvr.Resource, u.GetName())
+		log.Printf("%s watch: indexed %s", gvr.Resource, name)
+	}
+	handle := func(obj any) {
+		key, err := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)
+		if err != nil {
+			log.Printf("%s watch: unexpected object type %T", gvr.Resource, obj)
+			return
+		}
+		apply(key, r.bump(key), retryMinDelay)
 	}
 	return cache.ResourceEventHandlerFuncs{
-		AddFunc: handleUpsert,
-		UpdateFunc: func(_, newObj any) {
-			handleUpsert(newObj)
-		},
-		DeleteFunc: func(obj any) {
-			if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-				obj = tombstone.Obj
-			}
-			u, ok := obj.(*unstructured.Unstructured)
-			if !ok {
-				log.Printf("%s watch: unexpected delete object type %T", gvr.Resource, obj)
-				return
-			}
-			if err := del(ctx, u.GetName()); err != nil {
-				log.Printf("%s watch: delete %s failed: %v", gvr.Resource, u.GetName(), err)
-				return
-			}
-			log.Printf("%s watch: removed %s", gvr.Resource, u.GetName())
-		},
+		AddFunc:    handle,
+		UpdateFunc: func(_, newObj any) { handle(newObj) },
+		DeleteFunc: handle,
 	}
+}
+
+// retrier schedules retries of one key, dropping any that a newer event for
+// the key has superseded.
+type retrier struct {
+	ctx   context.Context
+	mu    sync.Mutex
+	gen   map[string]uint64
+	locks map[string]*keyLock
+}
+
+// keyLock serializes one key's applies; refs counts its holders and
+// waiters, so the map holds only keys being applied.
+type keyLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes key's apply lock and returns its release.
+func (r *retrier) lock(key string) func() {
+	r.mu.Lock()
+	l := r.locks[key]
+	if l == nil {
+		l = &keyLock{}
+		r.locks[key] = l
+	}
+	l.refs++
+	r.mu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		r.mu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(r.locks, key)
+		}
+		r.mu.Unlock()
+	}
+}
+
+// bump records a new event for key and returns its generation.
+func (r *retrier) bump(key string) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gen[key]++
+	return r.gen[key]
+}
+
+// forget drops a deleted key's generation, unless a newer event arrived.
+func (r *retrier) forget(key string, gen uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gen[key] == gen {
+		delete(r.gen, key)
+	}
+}
+
+func (r *retrier) current(key string, gen uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gen[key] == gen
+}
+
+// failed logs a failed apply and, unless it is permanent, retries it after
+// delay, doubling the delay each time up to retryMaxDelay.
+func (r *retrier) failed(
+	gvr schema.GroupVersionResource, op, name, key string, gen uint64, delay time.Duration, err error,
+	apply func(string, uint64, time.Duration),
+) {
+	if errors.Is(err, errPermanent) {
+		log.Printf("%s watch: %s %s failed: %v", gvr.Resource, op, name, err)
+		return
+	}
+	log.Printf("%s watch: %s %s failed, retrying in %s: %v", gvr.Resource, op, name, delay, err)
+	next := min(delay*2, retryMaxDelay)
+	go func() {
+		t := time.NewTimer(delay)
+		defer t.Stop()
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-t.C:
+		}
+		if r.current(key, gen) {
+			apply(key, gen, next)
+		}
+	}()
 }

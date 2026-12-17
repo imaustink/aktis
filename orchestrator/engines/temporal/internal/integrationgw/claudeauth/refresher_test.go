@@ -263,7 +263,7 @@ func quiet(string, ...any) {}
 func TestRenewRefreshesAndPersistsBeforeReturning(t *testing.T) {
 	store := newFakeStore(expiringIn(time.Minute))
 	r := NewRenewer(RenewerOptions{Store: store, HTTPClient: newTokens().client(), Logf: quiet})
-	res, err := r.Renew(context.Background(), "github:alice", margin)
+	res, err := r.Renew(context.Background(), "github:alice", margin, "")
 	require.NoError(t, err)
 	assert.Equal(t, StatusRefreshed, res.Status)
 	require.NotNil(t, res.Persisted)
@@ -282,7 +282,7 @@ func TestRenewReReadsTheStoreAndLeavesARefreshedCredentialAlone(t *testing.T) {
 	store := newFakeStore(expiringIn(8 * time.Hour))
 	f := newTokens()
 	r := NewRenewer(RenewerOptions{Store: store, HTTPClient: f.client(), Logf: quiet})
-	res, err := r.Renew(context.Background(), "github:alice", margin)
+	res, err := r.Renew(context.Background(), "github:alice", margin, "")
 	require.NoError(t, err)
 	assert.Equal(t, RenewResult{Status: StatusNotNeeded}, res)
 	assert.Zero(t, f.calls.Load())
@@ -300,7 +300,7 @@ func TestRenewNeverOverlapsTwoRefreshesOfOneSubject(t *testing.T) {
 	results := make(chan RenewResult, 2)
 	for i := 0; i < 2; i++ {
 		go func() {
-			res, _ := r.Renew(context.Background(), "github:alice", margin)
+			res, _ := r.Renew(context.Background(), "github:alice", margin, "")
 			results <- res
 		}()
 	}
@@ -312,10 +312,51 @@ func TestRenewNeverOverlapsTwoRefreshesOfOneSubject(t *testing.T) {
 	assert.ElementsMatch(t, []RefreshStatus{StatusRefreshed, StatusNotNeeded}, []RefreshStatus{a.Status, b.Status})
 }
 
+// Callers refused with one access token (several runs of one subject, or
+// several proxy replicas) each queue a forced refresh. The check that the
+// stored token is still the refused one happens inside the serialization, so
+// the queued ones find it replaced and the login rotates once.
+func TestRenewForcedByOneRefusedTokenRotatesOnce(t *testing.T) {
+	store := newFakeStore(expiringIn(8 * time.Hour))
+	release := make(chan struct{})
+	f := &fetcher{fn: func(*http.Request) (*http.Response, error) {
+		<-release
+		return resp(200, `{"access_token":"at-new","refresh_token":"rt-new","expires_in":28800}`), nil
+	}}
+	r := NewRenewer(RenewerOptions{Store: store, HTTPClient: f.client(), Logf: quiet})
+	rejected := AccessTokenFingerprint("at-old")
+	results := make(chan RenewResult, 3)
+	for i := 0; i < 3; i++ {
+		go func() {
+			res, _ := r.Renew(context.Background(), "github:alice", margin, rejected)
+			results <- res
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	got := []RefreshStatus{(<-results).Status, (<-results).Status, (<-results).Status}
+	assert.Equal(t, int32(1), f.calls.Load())
+	assert.ElementsMatch(t, []RefreshStatus{StatusRefreshed, StatusNotNeeded, StatusNotNeeded}, got)
+
+	// A fingerprint of any other token forces nothing.
+	res, _ := r.Renew(context.Background(), "github:alice", margin, AccessTokenFingerprint("at-guess"))
+	assert.Equal(t, StatusNotNeeded, res.Status)
+	assert.Equal(t, int32(1), f.calls.Load())
+}
+
+func TestHoldsAccessTokenFingerprint(t *testing.T) {
+	blob := blobWith(nil)
+	assert.True(t, HoldsAccessTokenFingerprint(blob, AccessTokenFingerprint("at-old")))
+	assert.False(t, HoldsAccessTokenFingerprint(blob, AccessTokenFingerprint("at-new")))
+	assert.False(t, HoldsAccessTokenFingerprint(blob, ""))
+	assert.False(t, HoldsAccessTokenFingerprint(blob, "at-old"))
+	assert.Empty(t, AccessTokenFingerprint(""))
+}
+
 func TestRenewLeavesTheStoredCredentialUnchangedWhenARefreshFails(t *testing.T) {
 	store := newFakeStore(expiringIn(time.Minute))
 	r := NewRenewer(RenewerOptions{Store: store, HTTPClient: respond(503, "").client(), Logf: quiet})
-	res, _ := r.Renew(context.Background(), "github:alice", margin)
+	res, _ := r.Renew(context.Background(), "github:alice", margin, "")
 	assert.Equal(t, StatusTransient, res.Status)
 	assert.Zero(t, store.setCount())
 }
@@ -327,7 +368,7 @@ func TestRenewDoesNotDeleteARejectedCredential(t *testing.T) {
 	store := newFakeStore(expiringIn(-time.Hour))
 	sink := &logSink{}
 	r := NewRenewer(RenewerOptions{Store: store, HTTPClient: respond(400, `{"error":"invalid_grant"}`).client(), Logf: sink.logf})
-	res, _ := r.Renew(context.Background(), "github:alice", margin)
+	res, _ := r.Renew(context.Background(), "github:alice", margin, "")
 	assert.Equal(t, StatusRejected, res.Status)
 	rec, _ := store.Get(context.Background(), "github:alice", KindLogin)
 	assert.NotNil(t, rec)
@@ -342,7 +383,7 @@ func TestRenewShoutsAndStillReturnsTheLiveBlobWhenItWillNotPersist(t *testing.T)
 	store.setFn = func(string, Record) error { return nil } // silently drops it
 	sink := &logSink{}
 	r := NewRenewer(RenewerOptions{Store: store, HTTPClient: newTokens().client(), Logf: sink.logf})
-	res, _ := r.Renew(context.Background(), "github:alice", margin)
+	res, _ := r.Renew(context.Background(), "github:alice", margin, "")
 	assert.Equal(t, StatusRefreshed, res.Status)
 	require.NotNil(t, res.Persisted)
 	assert.False(t, *res.Persisted)
@@ -358,7 +399,7 @@ func TestRenewStillReturnsTheLiveBlobWhenPersistingFails(t *testing.T) {
 	store.setFn = func(string, Record) error { return errors.New("API server unreachable") }
 	sink := &logSink{}
 	r := NewRenewer(RenewerOptions{Store: store, HTTPClient: newTokens().client(), Logf: sink.logf})
-	res, _ := r.Renew(context.Background(), "github:alice", margin)
+	res, _ := r.Renew(context.Background(), "github:alice", margin, "")
 	assert.Equal(t, StatusRefreshed, res.Status)
 	require.NotNil(t, res.Persisted)
 	assert.False(t, *res.Persisted)
@@ -369,11 +410,11 @@ func TestRenewStillReturnsTheLiveBlobWhenPersistingFails(t *testing.T) {
 func TestRenewIsInertWhenDisabledAndForAMissingSubject(t *testing.T) {
 	f := newTokens()
 	off := NewRenewer(RenewerOptions{Store: newFakeStore(expiringIn(-time.Hour)), Disabled: true, HTTPClient: f.client(), Logf: quiet})
-	res, _ := off.Renew(context.Background(), "github:alice", margin)
+	res, _ := off.Renew(context.Background(), "github:alice", margin, "")
 	assert.Equal(t, RenewResult{Status: StatusDisabled}, res)
 
 	empty := NewRenewer(RenewerOptions{Store: newFakeStore(""), HTTPClient: f.client(), Logf: quiet})
-	res, _ = empty.Renew(context.Background(), "github:nobody", margin)
+	res, _ = empty.Renew(context.Background(), "github:nobody", margin, "")
 	assert.Equal(t, RenewResult{Status: StatusMissing}, res)
 	assert.Zero(t, f.calls.Load())
 }
@@ -416,16 +457,18 @@ func TestDueStandsDownWhenTheStoreCannotEnumerateOrRefreshIsOff(t *testing.T) {
 // subject's Temporal workflow).
 
 type fakeSerializer struct {
-	calls   atomic.Int32
-	margins []time.Duration
-	mu      sync.Mutex
-	fn      func() (string, error)
+	calls    atomic.Int32
+	margins  []time.Duration
+	rejected []string
+	mu       sync.Mutex
+	fn       func() (string, error)
 }
 
-func (s *fakeSerializer) Refresh(_ context.Context, _ string, m time.Duration) (string, error) {
+func (s *fakeSerializer) Refresh(_ context.Context, _ string, m time.Duration, rejected string) (string, error) {
 	s.calls.Add(1)
 	s.mu.Lock()
 	s.margins = append(s.margins, m)
+	s.rejected = append(s.rejected, rejected)
 	s.mu.Unlock()
 	if s.fn == nil {
 		return "", nil
@@ -525,4 +568,40 @@ func TestEnsureFreshIsInertWhenDisabledAndForAMissingSubject(t *testing.T) {
 	got, _ = empty.EnsureFresh(context.Background(), "github:nobody")
 	assert.Empty(t, got)
 	assert.Zero(t, s.calls.Load())
+}
+
+// A refused access token forces a refresh only while it is the stored one;
+// a caller that doesn't know it (or knows an older one) forces nothing.
+func TestForceFreshRefreshesOnlyTheStoredRefusedToken(t *testing.T) {
+	store := newFakeStore(expiringIn(8 * time.Hour))
+	fresh := blobWith(map[string]any{"accessToken": "at-new"})
+	s := &fakeSerializer{fn: func() (string, error) {
+		store.put("github:alice", fresh)
+		return "", nil
+	}}
+	f := NewRefresher(RefresherOptions{Store: store, Serializer: s, Margin: margin, Logf: quiet})
+
+	for _, rejected := range []string{"", "at-guess", "at-ol"} {
+		got, err := f.ForceFresh(context.Background(), "github:alice", rejected)
+		require.NoError(t, err)
+		assert.Contains(t, got, `"at-old"`, rejected)
+	}
+	assert.Zero(t, s.calls.Load())
+
+	got, err := f.ForceFresh(context.Background(), "github:alice", "at-old")
+	require.NoError(t, err)
+	assert.Equal(t, fresh, got)
+	require.Equal(t, []time.Duration{margin}, s.margins)
+	require.Equal(t, []string{AccessTokenFingerprint("at-old")}, s.rejected)
+
+	// Another caller refused with the same, now replaced, token gets the new
+	// one without a second refresh.
+	got, _ = f.ForceFresh(context.Background(), "github:alice", "at-old")
+	assert.Equal(t, fresh, got)
+	assert.EqualValues(t, 1, s.calls.Load())
+
+	// Refresh off: nothing is forced.
+	off := NewRefresher(RefresherOptions{Store: store, Serializer: s, Disabled: true, Logf: quiet})
+	_, _ = off.ForceFresh(context.Background(), "github:alice", "at-new")
+	assert.EqualValues(t, 1, s.calls.Load())
 }

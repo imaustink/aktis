@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -28,9 +29,22 @@ type WorkflowSignaler interface {
 // and carries the pod-agent channel (agentchannel.go). It listens on its own
 // port so operators can keep it cluster-internal while exposing the chat
 // facade more broadly (Aktis ADR 0006's two-listener split, preserved).
+//
+// Every request is verified with the key of the run its path names
+// (messaging.DeriveRunKey over the path's workflow and run IDs), never with
+// the master key itself: a pod holds only its own run's key, so it cannot
+// sign for any other run. A master-key signature verifies only while
+// acceptMaster is on (WithMasterKeyFallback), for runs launched before the
+// upgrade to run keys, whose pods hold the master key.
 type CallbackServer struct {
 	signaler WorkflowSignaler
-	secret   string
+	// master is the key run keys derive from. It stays in the engine.
+	master string
+	// acceptMaster lets a request signed with master itself through when its
+	// run key fails; masterAccepted counts those, so operators can see when
+	// the last pre-upgrade run is gone.
+	acceptMaster   bool
+	masterAccepted atomic.Int64
 
 	// downs answers the agent channel's down poll; nil when the signaler
 	// cannot query workflows (then the poll answers 501).
@@ -39,13 +53,13 @@ type CallbackServer struct {
 	downPollInterval time.Duration
 }
 
-// NewCallbackServer serves callbacks signed with secret. When signaler can
-// also query workflows (a client.Client can), the agent channel's down poll
-// is served too.
-func NewCallbackServer(signaler WorkflowSignaler, secret string) *CallbackServer {
+// NewCallbackServer serves callbacks signed with run keys derived from
+// master. When signaler can also query workflows (a client.Client can), the
+// agent channel's down poll is served too.
+func NewCallbackServer(signaler WorkflowSignaler, master string) *CallbackServer {
 	s := &CallbackServer{
 		signaler:         signaler,
-		secret:           secret,
+		master:           master,
 		downWait:         defaultDownWait,
 		downPollInterval: defaultDownPollInterval,
 	}
@@ -60,6 +74,35 @@ func NewCallbackServer(signaler WorkflowSignaler, secret string) *CallbackServer
 func (s *CallbackServer) WithDownTiming(wait, interval time.Duration) *CallbackServer {
 	s.downWait, s.downPollInterval = wait, interval
 	return s
+}
+
+// WithMasterKeyFallback, when on, also accepts a request signed with the
+// master key (a run launched before run keys, whose pod still holds it),
+// logging and counting each one. Turn it off once those runs have finished:
+// while it is on, a pod that holds the master key can sign for any run.
+func (s *CallbackServer) WithMasterKeyFallback(on bool) *CallbackServer {
+	s.acceptMaster = on
+	return s
+}
+
+// MasterKeyAcceptances is how many requests the master-key fallback let
+// through since start.
+func (s *CallbackServer) MasterKeyAcceptances() int64 { return s.masterAccepted.Load() }
+
+// verifyRun checks raw's signature with the run key for (kind, workflowID,
+// runID), then, with the fallback on, with the master key. It returns the
+// key that verified, which signs anything sent back to that pod.
+func (s *CallbackServer) verifyRun(kind messaging.RunKind, workflowID, runID string, raw []byte, sig string) (string, bool) {
+	key := messaging.DeriveRunKey(s.master, kind, workflowID, runID)
+	if messaging.Verify(key, raw, sig) == nil {
+		return key, true
+	}
+	if s.acceptMaster && messaging.Verify(s.master, raw, sig) == nil {
+		n := s.masterAccepted.Add(1)
+		log.Printf("[callback] accepted a master-key signature for %s %s/%s (pre-upgrade run; %d since start). Set CALLBACK_ACCEPT_MASTER_KEY=false once none remain", kind, workflowID, runID, n)
+		return s.master, true
+	}
+	return "", false
 }
 
 func (s *CallbackServer) Handler() http.Handler {
@@ -86,8 +129,9 @@ func (s *CallbackServer) handleCallback(c *gin.Context) {
 		return
 	}
 
-	// Signature over the exact raw body, before any parsing.
-	if err := messaging.Verify(s.secret, raw, c.GetHeader(messaging.SignatureHeader)); err != nil {
+	// Signature over the exact raw body, before any parsing, with the key of
+	// the tool run the path names.
+	if _, ok := s.verifyRun(messaging.ToolRunKey, workflowID, jobID, raw, c.GetHeader(messaging.SignatureHeader)); !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "signature verification failed"})
 		return
 	}

@@ -319,14 +319,15 @@ func main() {
 			ContentCeiling: os.Getenv("AGENT_TRACE_CONTENT_CEILING"),
 			// docs/adr/0050 §3c: runs export to the same collector.
 			OTLPEndpoint: os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
-			Launcher: agentrun.NewK8sLauncher(
-				dynamicClient,
-				getenv("TOOLRUN_NAMESPACE", "controller-agent"),
-				toolrun.SecretRef{
-					Name: getenv("CALLBACK_SECRET_NAME", "durable-agents-callback"),
-					Key:  getenv("CALLBACK_SECRET_KEY", "AGENT_CALLBACK_SECRET"),
-				},
-			),
+			Launcher: func() *agentrun.K8sLauncher {
+				l := agentrun.NewK8sLauncher(
+					dynamicClient,
+					getenv("TOOLRUN_NAMESPACE", "controller-agent"),
+					callbackMasterKey(),
+				)
+				l.IssueMasterKey = issueMasterKey()
+				return l
+			}(),
 			CallbackBaseURL: callbackBaseURL,
 		}
 		w.RegisterActivityWithOptions(agentRuns.LaunchAgentRun, activity.RegisterOptions{Name: activities.LaunchAgentRunActivityName})
@@ -364,14 +365,13 @@ func main() {
 			if err != nil {
 				log.Fatalf("build dynamic client: %v", err)
 			}
-			launcher = toolrun.NewK8sLauncher(
+			l := toolrun.NewK8sLauncher(
 				dynamicClient,
 				getenv("TOOLRUN_NAMESPACE", "controller-agent"),
-				toolrun.SecretRef{
-					Name: getenv("CALLBACK_SECRET_NAME", "durable-agents-callback"),
-					Key:  getenv("CALLBACK_SECRET_KEY", "AGENT_CALLBACK_SECRET"),
-				},
+				callbackMasterKey(),
 			)
+			l.IssueMasterKey = issueMasterKey()
+			launcher = l
 		} else {
 			launcher = toolrun.NewFakeLauncher()
 		}
@@ -419,6 +419,31 @@ func main() {
 	if err := w.Run(worker.InterruptCh()); err != nil {
 		log.Fatalf("worker exited: %v", err)
 	}
+}
+
+// callbackMasterKey is the gateway's callback master key, the same
+// AGENT_CALLBACK_SECRET the gateway verifies with. The worker derives each
+// run's own key from it and writes only that into the run's Secret; the
+// master never reaches a run pod. Launching without it would give every pod
+// a key the gateway rejects, so refuse to start instead.
+func callbackMasterKey() string {
+	key := os.Getenv("AGENT_CALLBACK_SECRET")
+	if key == "" {
+		log.Fatal("AGENT_CALLBACK_SECRET is required to launch AgentRuns or ToolRuns (it must match the gateway's)")
+	}
+	return key
+}
+
+// issueMasterKey reports CALLBACK_ISSUE_RUN_KEYS=false: hand each run the
+// master key instead of its own derived key, for the first rollout of an
+// upgrade from before per-run keys (messaging.IssueRunKey). Unset issues
+// run keys.
+func issueMasterKey() bool {
+	if os.Getenv("CALLBACK_ISSUE_RUN_KEYS") != "false" {
+		return false
+	}
+	log.Printf("CALLBACK_ISSUE_RUN_KEYS=false: run pods get the callback master key, not a per-run key; set callback.issueRunKeys: true once every gateway pod is upgraded")
+	return true
 }
 
 func getenv(key, fallback string) string {

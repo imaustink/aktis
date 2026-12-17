@@ -2,6 +2,7 @@ package agentrun_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 
 	"github.com/aktisai/orchestrator/engines/temporal/internal/agentrun"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/audit"
+	"github.com/aktisai/orchestrator/engines/temporal/internal/messaging"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/toolrun"
 )
 
@@ -37,11 +39,11 @@ func TestLaunchCarriesReadOnlyAndParams(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 				map[schema.GroupVersionResource]string{agentrun.GVR: "AgentRunList"})
-			launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+			launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
 			require.NoError(t, launcher.Launch(context.Background(), agentrun.LaunchSpec{
 				Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-1", Goal: "Review acme/widgets#42",
-				CallbackURL: "http://gw/callback/w/agentrun-swe-1",
-				ReadOnly:    tc.readOnly, Params: tc.params,
+				WorkflowID: "w", CallbackURL: "http://gw/callback/w/agentrun-swe-1",
+				ReadOnly: tc.readOnly, Params: tc.params,
 			}))
 
 			obj, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
@@ -63,11 +65,11 @@ func TestLaunchCarriesOutcome(t *testing.T) {
 	for _, outcome := range []string{"coordination", ""} {
 		client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 			map[schema.GroupVersionResource]string{agentrun.GVR: "AgentRunList"})
-		launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+		launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
 		require.NoError(t, launcher.Launch(context.Background(), agentrun.LaunchSpec{
 			Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-1", Goal: "Coordinate acme/widgets#5",
-			CallbackURL: "http://gw/callback/w/agentrun-swe-1",
-			ReadOnly:    true, Outcome: outcome,
+			WorkflowID: "w", CallbackURL: "http://gw/callback/w/agentrun-swe-1",
+			ReadOnly: true, Outcome: outcome,
 		}))
 		obj, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
 		require.NoError(t, err)
@@ -84,10 +86,10 @@ func TestLaunchCarriesIdentityModeAndLaunchRecord(t *testing.T) {
 	for _, withLaunch := range []bool{true, false} {
 		client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 			map[schema.GroupVersionResource]string{agentrun.GVR: "AgentRunList"})
-		launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+		launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
 		spec := agentrun.LaunchSpec{
 			Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-1", Goal: "fix the bug",
-			CallbackURL: "http://gw/callback/w/agentrun-swe-1",
+			WorkflowID: "w", CallbackURL: "http://gw/callback/w/agentrun-swe-1",
 		}
 		if withLaunch {
 			spec.Launch = audit.Launch{
@@ -126,8 +128,8 @@ func TestLaunchCarriesTelemetryTargetAndContentCapture(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 			map[schema.GroupVersionResource]string{agentrun.GVR: "AgentRunList"})
-		launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
-		spec := agentrun.LaunchSpec{Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-1", Goal: "g", CallbackURL: "http://gw/cb"}
+		launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
+		spec := agentrun.LaunchSpec{Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-1", Goal: "g", WorkflowID: "w", CallbackURL: "http://gw/cb"}
 		if on {
 			spec.OTLPEndpoint = "http://t-otel-collector:4318"
 			spec.ContentCapture = "metadata"
@@ -160,7 +162,9 @@ func ownerFixture(t *testing.T, secrets ...*unstructured.Unstructured) *dynamicf
 		map[schema.GroupVersionResource]string{agentrun.GVR: "AgentRunList"}, objs...)
 	client.PrependReactor("patch", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		patch := action.(k8stesting.PatchAction)
-		require.Equal(t, types.StrategicMergePatchType, patch.GetPatchType())
+		if patch.GetPatchType() != types.StrategicMergePatchType {
+			return false, nil, nil // the callback Secret's merge patch: the fake applies it
+		}
 		current, err := client.Tracker().Get(secretsGVR, patch.GetNamespace(), patch.GetName())
 		if err != nil {
 			return true, nil, err
@@ -210,7 +214,7 @@ func setUID(client *dynamicfake.FakeDynamicClient, uid types.UID) {
 func ownedSpec(names ...string) agentrun.LaunchSpec {
 	return agentrun.LaunchSpec{
 		Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-1", Goal: "g",
-		CallbackURL: "http://gw/callback/w/agentrun-swe-1", OwnedSecretNames: names,
+		WorkflowID: "w", CallbackURL: "http://gw/callback/w/agentrun-swe-1", OwnedSecretNames: names,
 	}
 }
 
@@ -220,7 +224,7 @@ func TestLaunchAdoptsOwnedSecrets(t *testing.T) {
 	other := metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "other-uid"}
 	client := ownerFixture(t, grantSecret("claude-writeback-grant-a"), grantSecret("claude-writeback-grant-b", other))
 	setUID(client, "run-uid")
-	launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+	launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
 
 	require.NoError(t, launcher.Launch(context.Background(),
 		ownedSpec("claude-writeback-grant-a", "claude-writeback-grant-b", "claude-writeback-grant-a")))
@@ -239,7 +243,7 @@ func TestLaunchAdoptsOwnedSecrets(t *testing.T) {
 func TestLaunchRetryAdoptsOwnedSecrets(t *testing.T) {
 	client := ownerFixture(t, grantSecret("grant"))
 	setUID(client, "run-uid")
-	launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+	launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
 
 	require.NoError(t, launcher.Launch(context.Background(), ownedSpec()))
 	require.Empty(t, ownersOf(t, client, "grant"))
@@ -251,34 +255,125 @@ func TestLaunchRetryAdoptsOwnedSecrets(t *testing.T) {
 	require.Equal(t, types.UID("run-uid"), owners[0].UID)
 }
 
-// Adoption is best effort: the AgentRun exists, so a grant that cannot be
-// adopted (already swept by the gateway, or the patch refused) never fails
-// the launch, and the rest are still adopted.
-func TestLaunchAdoptionFailureDoesNotFailLaunch(t *testing.T) {
+// A grant that is not there (already swept by the gateway) is skipped and
+// the rest are adopted. A refused patch fails the launch and discards the
+// run: an unadopted grant would expire partway through the run, so the
+// activity's retry creates the run afresh instead.
+func TestLaunchAdoptionFailureDiscardsRun(t *testing.T) {
 	client := ownerFixture(t, grantSecret("refused"), grantSecret("ok"))
 	setUID(client, "run-uid")
+	refuse := true
 	client.PrependReactor("patch", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if action.(k8stesting.PatchAction).GetName() == "refused" {
+		if refuse && action.(k8stesting.PatchAction).GetName() == "refused" {
 			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "refused", nil)
 		}
 		return false, nil, nil
 	})
-	launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+	launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
 
-	require.NoError(t, launcher.Launch(context.Background(), ownedSpec("missing", "refused", "ok")))
-	require.Empty(t, ownersOf(t, client, "refused"))
+	err := launcher.Launch(context.Background(), ownedSpec("missing", "ok", "refused"))
+	require.ErrorContains(t, err, "adopt secret refused")
+	_, err = client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "the run whose grant was not adopted is discarded")
+	require.Empty(t, ownersOf(t, client, "ok"), "a grant adopted before the failure is released, not collected with the run")
+
+	refuse = false
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec("missing", "ok", "refused")))
+	require.Len(t, ownersOf(t, client, "refused"), 1)
 	require.Len(t, ownersOf(t, client, "ok"), 1)
-	_, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
-	require.NoError(t, err)
+}
+
+// A retry that finds the run already created (an earlier attempt's
+// completion was lost) must not delete it over a failed patch: the run may
+// be running fine. The error is returned, the run and its pod stay, and the
+// next retry repeats the idempotent adoption and Secret write.
+func TestLaunchRetryFailureKeepsTheExistingRun(t *testing.T) {
+	client := ownerFixture(t, grantSecret("grant"))
+	setUID(client, "run-uid")
+	launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec()))
+
+	refuse := true
+	client.PrependReactor("patch", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if refuse {
+			return true, nil, apierrors.NewServiceUnavailable("blip")
+		}
+		return false, nil, nil
+	})
+	require.ErrorContains(t, launcher.Launch(context.Background(), ownedSpec("grant")), "blip")
+	run, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
+	require.NoError(t, err, "a run an earlier attempt created is kept")
+	require.Equal(t, types.UID("run-uid"), run.GetUID())
+
+	refuse = false
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec("grant")))
+	require.Len(t, ownersOf(t, client, "grant"), 1)
 }
 
 // No uid, no reference: an ownerReference without one is rejected by the API
 // server, and one with a wrong uid would have the grant collected at once.
 func TestLaunchWithoutUIDAdoptsNothing(t *testing.T) {
 	client := ownerFixture(t, grantSecret("grant"))
-	launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
+	launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
 	require.NoError(t, launcher.Launch(context.Background(), ownedSpec("grant")))
 	require.Empty(t, ownersOf(t, client, "grant"))
+}
+
+const testMaster = "master-key"
+
+// The pod's AKTIS_CALLBACK_SECRET comes from a Secret of the run's own,
+// holding the key derived for (agentrun, workflow, run) -- never the master,
+// which would let the pod sign for every other run. The run owns the Secret.
+func TestLaunchWritesARunScopedCallbackSecret(t *testing.T) {
+	client := ownerFixture(t)
+	setUID(client, "run-uid")
+	launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec()))
+
+	run, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
+	require.NoError(t, err)
+	ref, _, _ := unstructured.NestedStringMap(run.Object, "spec", "callback", "secretRef")
+	require.Regexp(t, `^agentrun-swe-1-callback-[0-9a-f]{10}$`, ref["name"])
+	require.Equal(t, toolrun.CallbackSecretKey, ref["key"])
+	secretName := ref["name"]
+
+	secret, err := client.Resource(secretsGVR).Namespace("ns").Get(context.Background(), secretName, metav1.GetOptions{})
+	require.NoError(t, err)
+	encoded, _, _ := unstructured.NestedString(secret.Object, "data", toolrun.CallbackSecretKey)
+	key, err := base64.StdEncoding.DecodeString(encoded)
+	require.NoError(t, err)
+	require.Equal(t, messaging.DeriveRunKey(testMaster, messaging.AgentRunKey, "w", "agentrun-swe-1"), string(key))
+	require.NotEqual(t, testMaster, string(key))
+	require.Equal(t, []metav1.OwnerReference{{
+		APIVersion: "core.aktis.ai/v1alpha2", Kind: "AgentRun", Name: "agentrun-swe-1", UID: "run-uid",
+	}}, secret.GetOwnerReferences())
+
+	// A retried activity writes the same key again.
+	require.NoError(t, launcher.Launch(context.Background(), ownedSpec()))
+	again, err := client.Resource(secretsGVR).Namespace("ns").Get(context.Background(), secretName, metav1.GetOptions{})
+	require.NoError(t, err)
+	encodedAgain, _, _ := unstructured.NestedString(again.Object, "data", toolrun.CallbackSecretKey)
+	require.Equal(t, encoded, encodedAgain)
+}
+
+// Without its key the pod cannot reach its workflow, so a Secret that
+// cannot be written fails the launch (and the activity retries it), and the
+// AgentRun just created is deleted rather than left to start a pod nobody
+// can hear from.
+func TestLaunchFailsWhenTheCallbackSecretCannotBeWritten(t *testing.T) {
+	client := ownerFixture(t)
+	client.PrependReactor("create", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "x", nil)
+	})
+	launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
+	require.ErrorContains(t, launcher.Launch(context.Background(), ownedSpec()), "callback secret")
+	_, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "the AgentRun was left behind: %v", err)
+
+	spec := ownedSpec()
+	spec.WorkflowID = ""
+	require.Error(t, agentrun.NewK8sLauncher(ownerFixture(t), "ns", testMaster).Launch(context.Background(), spec))
+	require.ErrorContains(t, agentrun.NewK8sLauncher(ownerFixture(t), "ns", "").Launch(context.Background(), ownedSpec()), "master key")
 }
 
 // docs/adr/0065 §2: a run starts on the revision the engine offered
@@ -286,8 +381,8 @@ func TestLaunchWithoutUIDAdoptsNothing(t *testing.T) {
 func TestLaunchPinsTheRevision(t *testing.T) {
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{agentrun.GVR: "AgentRunList"})
-	launcher := agentrun.NewK8sLauncher(client, "ns", toolrun.SecretRef{Name: "cb", Key: "k"})
-	spec := agentrun.LaunchSpec{Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-7f3a", Goal: "g", CallbackURL: "http://gw/cb"}
+	launcher := agentrun.NewK8sLauncher(client, "ns", testMaster)
+	spec := agentrun.LaunchSpec{Name: "agentrun-swe-1", AgentRef: "swe", RevisionRef: "swe-7f3a", Goal: "g", WorkflowID: "w", CallbackURL: "http://gw/cb"}
 	require.NoError(t, launcher.Launch(context.Background(), spec))
 	obj, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
 	require.NoError(t, err)

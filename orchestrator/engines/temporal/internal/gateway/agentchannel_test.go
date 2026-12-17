@@ -195,20 +195,54 @@ func TestAgentDownWithNothingToSendIsAnEmptyList(t *testing.T) {
 }
 
 // A down answer carries the run's config (its write gate among it), so it is
-// signed over the exact body the agent receives, empty answers included.
+// signed over the exact body the agent receives, empty answers included, with
+// the run's own key (the only one its pod holds).
 func TestAgentDownAnswersAreSigned(t *testing.T) {
 	wf := &fakeAgentWorkflow{outbox: []agentrun.DownMessage{
 		{AgentRunID: "agentrun-swe-1", Seq: 1, TS: "t", Type: agentrun.DownPrompt, Message: "first"},
 	}}
 	rec := post(t, channel(wf), agentPath+"/down", []byte(`{"after":0}`), true)
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.NoError(t, messaging.Verify(testSecret, rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)))
+	runKey := runKeyFor(t, agentPath+"/down")
+	require.NoError(t, messaging.Verify(runKey, rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)))
+	require.Error(t, messaging.Verify(testSecret, rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)), "not the master key")
 	require.Error(t, messaging.Verify("wrong-secret", rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)))
 
 	rec = post(t, channel(&fakeAgentWorkflow{}), agentPath+"/down", []byte(`{"after":0}`), true)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Empty(t, decodeDown(t, rec.Body.Bytes()))
-	require.NoError(t, messaging.Verify(testSecret, rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)))
+	require.NoError(t, messaging.Verify(runKey, rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)))
+}
+
+// A pod launched before run keys holds the master key. With the fallback on,
+// its requests are accepted (and counted) and its down answers are signed
+// with the master key it can verify; with it off, it gets 401. A run-key
+// request is accepted either way and answered with the run key.
+func TestAgentChannelMasterKeyFallback(t *testing.T) {
+	up := []byte(`{"agent_run_id":"agentrun-swe-1","seq":1,"ts":"t","type":"reply","message":"done","final":true}`)
+	newServer := func(on bool) *gateway.CallbackServer {
+		return gateway.NewCallbackServer(&fakeAgentWorkflow{outbox: []agentrun.DownMessage{
+			{AgentRunID: "agentrun-swe-1", Seq: 1, TS: "t", Type: agentrun.DownPrompt, Message: "first"},
+		}}, testSecret).WithDownTiming(300*time.Millisecond, 20*time.Millisecond).WithMasterKeyFallback(on)
+	}
+
+	on := newServer(true)
+	require.Equal(t, http.StatusAccepted, postSignedWith(on.Handler(), agentPath+"/up", testSecret, up).Code)
+	rec := postSignedWith(on.Handler(), agentPath+"/down", testSecret, []byte(`{"after":0}`))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, messaging.Verify(testSecret, rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)), "answered with the key the pod holds")
+	require.EqualValues(t, 2, on.MasterKeyAcceptances())
+
+	rec = post(t, on.Handler(), agentPath+"/down", []byte(`{"after":0}`), true)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, messaging.Verify(runKeyFor(t, agentPath+"/down"), rec.Body.Bytes(), rec.Header().Get(messaging.SignatureHeader)))
+	require.EqualValues(t, 2, on.MasterKeyAcceptances(), "a run-key request is not a fallback")
+
+	off := newServer(false)
+	require.Equal(t, http.StatusUnauthorized, postSignedWith(off.Handler(), agentPath+"/up", testSecret, up).Code)
+	require.Equal(t, http.StatusUnauthorized, postSignedWith(off.Handler(), agentPath+"/down", testSecret, []byte(`{"after":0}`)).Code)
+	require.Equal(t, http.StatusAccepted, post(t, off.Handler(), agentPath+"/up", up, true).Code)
+	require.Zero(t, off.MasterKeyAcceptances())
 }
 
 func TestAgentDownOfAClosedOrMissingWorkflowIs410(t *testing.T) {
@@ -223,6 +257,34 @@ func TestAgentDownRejectsABadSignatureOrBody(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, post(t, channel(wf), agentPath+"/down", []byte(`{"after":0}`), false).Code)
 	require.Equal(t, http.StatusBadRequest, post(t, channel(wf), agentPath+"/down", []byte(`nope`), true).Code)
 	require.Zero(t, wf.queries)
+}
+
+// An agent pod holds only its own run's key, so it can neither post up for
+// another run nor read another workflow's outbox; nor does the master key,
+// or a tool run's key for the same IDs, open the channel.
+func TestAgentChannelRejectsOtherRunsKeys(t *testing.T) {
+	const victim = "/callback/wf-victim/agentrun-victim"
+	attacker := messaging.DeriveRunKey(testSecret, messaging.AgentRunKey, "wf-attacker", "agentrun-attacker")
+	for name, key := range map[string]string{
+		"another run's key":           attacker,
+		"same run ID, other workflow": messaging.DeriveRunKey(testSecret, messaging.AgentRunKey, "wf-attacker", "agentrun-victim"),
+		"tool key for the same IDs":   messaging.DeriveRunKey(testSecret, messaging.ToolRunKey, "wf-victim", "agentrun-victim"),
+		"the master key":              testSecret,
+	} {
+		t.Run(name, func(t *testing.T) {
+			wf := &fakeAgentWorkflow{}
+			up := postSignedWith(channel(wf), victim+"/up", key, []byte(`{"agent_run_id":"agentrun-victim","seq":1,"ts":"t","type":"ready"}`))
+			require.Equal(t, http.StatusUnauthorized, up.Code)
+			down := postSignedWith(channel(wf), victim+"/down", key, []byte(`{"after":0}`))
+			require.Equal(t, http.StatusUnauthorized, down.Code)
+			require.Empty(t, wf.names)
+			require.Zero(t, wf.queries)
+		})
+	}
+	// The attacker's own key still works on its own path.
+	own := postSignedWith(channel(&fakeAgentWorkflow{}), "/callback/wf-attacker/agentrun-attacker/up", attacker,
+		[]byte(`{"agent_run_id":"agentrun-attacker","seq":1,"ts":"t","type":"ready"}`))
+	require.Equal(t, http.StatusAccepted, own.Code)
 }
 
 // A signaler that cannot query (a test double, not a real client) leaves the

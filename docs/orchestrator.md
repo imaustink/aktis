@@ -164,8 +164,10 @@ Which tools even show up as retrieval candidates depends on **who is asking**:
   non-root, no privilege-escalation). This is the **only** place a Job is
   created, so the orchestrator needs no `batch/jobs` RBAC.
 - The `ToolRun` carries the per-call args and a result-callback URL; the HMAC
-  callback secret travels by `secretRef` (never plaintext in the CR) and is
-  wired into the Job by the controller. The tool container reports back over
+  callback key travels by `secretRef` (never plaintext in the CR) and is
+  wired into the Job by the controller. The key is the run's own, derived by
+  the engine from its master key and written into a Secret the ToolRun owns,
+  so a tool can sign only for its own run ([security.md](security.md)). The tool container reports back over
   the existing [`@aktis/messaging`](../framework/messaging/) callback
   protocol ([messaging.md](messaging.md)) — the orchestrator reuses that
   channel rather than adding a new one.

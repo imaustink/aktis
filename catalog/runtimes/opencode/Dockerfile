@@ -97,6 +97,10 @@ RUN apt-get update \
      # sane default font so rendered text isn't tofu. Drive it via the
      # `screenshot` helper below (it sets the flags the hardened Job needs).
      chromium fonts-liberation \
+     # certutil: in egress mode the run adds the egress proxy's CA to
+     # Chromium's NSS database ($HOME/.pki/nssdb), the only trust store
+     # Chromium on Linux reads (@aktis/swe browserTrust.ts).
+     libnss3-tools \
   # GitHub CLI -- installed from the official release tarball for a hermetic build.
   # curl retries transient network resets (common on flaky CI runners) instead
   # of failing the whole build on a single dropped connection. Arch is

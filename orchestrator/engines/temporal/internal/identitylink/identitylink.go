@@ -76,9 +76,11 @@ const (
 	PollDenied   = "denied"
 )
 
-// WritebackGrant lets a run persist a credential its own CLI refreshed in
-// place. Without it, a `claude-remote` credential dies the first time the run
-// rotates it and every later run reports "Login expired" (upstream ADR 0034).
+// WritebackGrant is a run's credential grant: it lets the egress proxy read
+// a renewed copy of the run's `claude-remote` login from the gateway
+// (POST /claude-auth/api/credential) when the one the run started with nears
+// expiry. The pod never holds it or the login (docs/adr/0065 §5); the name is
+// historical (it once let the pod write back a login its CLI refreshed).
 type WritebackGrant struct {
 	URL   string `json:"url"`
 	Token string `json:"token"`
@@ -150,8 +152,9 @@ type Port interface {
 	// Never call it with a subject several people resolve to.
 	Rekey(ctx context.Context, provider, fromSubject, toSubject string) (bool, error)
 
-	// WritebackGrant mints a grant for a run to persist a refreshed
-	// credential. Best-effort: nil means no write-back, not an error.
+	// WritebackGrant mints a run's credential grant (see WritebackGrant).
+	// Best-effort: nil means the proxy serves the login the run started with
+	// until it expires, not an error.
 	WritebackGrant(ctx context.Context, provider, subject string, ttl time.Duration) (*WritebackGrant, error)
 }
 

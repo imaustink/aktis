@@ -204,6 +204,11 @@ type ConflictSweepInput struct {
 type ClaudeCredentialRefreshInput struct {
 	Subject  string `json:"subject"`
 	MarginMs int64  `json:"marginMs"`
+	// RejectedAccessTokenSHA256 is set by a caller whose access token was
+	// refused upstream: claudeauth.AccessTokenFingerprint of that token (never
+	// the token). The refresh runs, due or not, while the stored credential
+	// still holds it.
+	RejectedAccessTokenSHA256 string `json:"rejectedAccessTokenSha256,omitempty"`
 }
 
 // RefreshFailed is ClaudeCredentialRefreshResult.Status for a refresh whose
@@ -222,6 +227,11 @@ type ClaudeCredentialRefreshResult struct {
 	// attached to this workflow may be on another replica). Absent otherwise
 	// -- the store has the blob to serve.
 	SealedCredentialsJSON string `json:"sealedCredentialsJson,omitempty"`
+	// RejectedAccessTokenSHA256 echoes the run's input: the refused token it
+	// checked the store against, "" for an unforced run. A forced caller that
+	// attached to a run checking some other token (or none) knows from this
+	// that its own token was never checked.
+	RejectedAccessTokenSHA256 string `json:"rejectedAccessTokenSha256,omitempty"`
 }
 
 // ClaudeCredentialSweepPlan is one sweep's listing plus the interval to wait

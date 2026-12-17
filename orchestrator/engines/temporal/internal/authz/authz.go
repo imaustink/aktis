@@ -100,14 +100,17 @@ var ProviderEnvVar = map[string]string{
 // failure is removed by construction rather than debugged.
 const ActorLoginEnv = "AGENT_ACTOR_LOGIN"
 
-// Writeback env vars let a run persist a credential its own CLI rotated.
+// The run's credential grant (identitylink.WritebackGrant): the egress proxy
+// reads it from the run's credential Secret to fetch a renewed claude-remote
+// login; with egress on, core-controller keeps both out of the pod. The names
+// are historical.
 const (
 	WritebackURLEnv   = "CLAUDE_CREDENTIALS_WRITEBACK_URL"
 	WritebackTokenEnv = "CLAUDE_CREDENTIALS_WRITEBACK_TOKEN"
 )
 
-// writebackGrantMargin outlives the run itself, so a credential refreshed in
-// the run's final moments can still be persisted.
+// writebackGrantMargin outlives the run itself, so the proxy can still renew
+// the login in the run's final moments.
 const writebackGrantMargin = 15 * time.Minute
 
 // startAttempts is deliberately small, with no backoff growth.
@@ -241,11 +244,11 @@ type Request struct {
 // own token (gateRepository, before this), so the caller's read access is
 // still what decided whether the run launches.
 //
-// What stays: model credentials (Claude) and the claude-remote write-back
-// grant. The grant writes to the identity-link store, not to a repository —
-// it only persists a token the CLI itself rotated — and withholding it would
-// break the next run's Claude credential (one-strike rotation) without
-// making this one any less able to write code.
+// What stays: model credentials (Claude) and the claude-remote credential
+// grant. The grant only reads the caller's own Claude login (for the egress
+// proxy, never the pod), not a repository, and withholding it would cut a
+// long Remote Control run off when its login expires without making it any
+// less able to write code.
 //
 // Deletion rather than a never-add flag: one place, after every provider has
 // settled, so no later path can re-add the token past it. Fail closed.

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { AgentFailure, type AgentReply, type AgentSession } from "@aktis/agent-runtime";
 import type { CodingAgent } from "./codingAgent.js";
 import { parseAwsProfiles, writeAwsConfig } from "./awsConfig.js";
+import { trustEgressCAForChromium } from "./browserTrust.js";
 import { closingLine, ensureClosingReference, parseClosesIssue } from "./closingRef.js";
 import { extractContinuationToken } from "./continuation.js";
 import { GH_READ_TOKEN_ENV, GH_WRITE_TOKEN_ENV, installGhShim } from "./ghShim.js";
@@ -79,6 +80,7 @@ export async function runSweWorkflow(
 
   await ensureDir(settings.homeDir);
   await ensureDir(settings.workdir);
+  await trustEgressCAForChromium({ homeDir: settings.homeDir, log });
   const awsProfiles = parseAwsProfiles(settings.awsProfiles);
   if (awsProfiles.rejected.length > 0) {
     log(`ignoring invalid AWS profile names: ${JSON.stringify(awsProfiles.rejected)}`);

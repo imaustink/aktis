@@ -1,9 +1,12 @@
 package claudeauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -47,6 +50,12 @@ type FreshBlobSource interface {
 	EnsureFresh(ctx context.Context, subject string) (string, error)
 }
 
+// forcedBlobSource is a FreshBlobSource that can also refresh a login whose
+// access token was refused before it is due (*Refresher).
+type forcedBlobSource interface {
+	ForceFresh(ctx context.Context, subject, rejected string) (string, error)
+}
+
 // APIOptions configures API.
 type APIOptions struct {
 	// SetupToken serves the default mode. Required.
@@ -63,8 +72,14 @@ type APIOptions struct {
 	// Refresher refreshes a stored `login` credential at or near expiry
 	// before it is handed out. Optional: nil serves the stored blob verbatim.
 	Refresher FreshBlobSource
-	Now       func() time.Time
-	Logf      func(format string, args ...any)
+	// AcceptLegacyRefresh keeps POST /claude-auth/api/refresh for one
+	// release (GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH): Remote Control runs
+	// launched before the egress proxy held their login still refresh it
+	// in-pod and write the rotated file back there, with the grant they were
+	// given. Turn it off once those runs have finished.
+	AcceptLegacyRefresh bool
+	Now                 func() time.Time
+	Logf                func(format string, args ...any)
 }
 
 // API is the two-layer HTTP API for the per-user Claude Code OAuth flows
@@ -80,11 +95,11 @@ type APIOptions struct {
 //     must dispatch it BEFORE Handle.
 //   - Handle (/claude-auth/api/:action) requires
 //     `Authorization: Bearer <GATEWAY_IDENTITY_LINK_TOKEN>` and 401s
-//     without it, EXCEPT POST /claude-auth/api/refresh, which authenticates
-//     with the narrow, expiring write-back grant minted for one AgentRun's
-//     subject and 401s on a bad one. The master bearer could read and mint
-//     credentials for every subject and therefore never enters a run's
-//     environment.
+//     without it, EXCEPT POST /claude-auth/api/credential, which
+//     authenticates with the narrow, expiring grant minted for one AgentRun's
+//     subject (read by the egress proxy, never by the pod) and 401s on a bad
+//     one. The master bearer could read and mint credentials for every
+//     subject and therefore never enters a run's environment.
 //
 // server.ts order: connections, identity-link callback, HandlePage, Handle,
 // identity-link API.
@@ -124,10 +139,23 @@ func (a *API) flowsFor(mode Kind) Flows {
 // the stored value if the refresher yields nothing, so a refresher fault can
 // never turn an existing link into a 404.
 func (a *API) freshLoginBlob(ctx context.Context, subject, stored string) string {
+	return a.freshLoginBlobFor(ctx, subject, stored, "")
+}
+
+// freshLoginBlobFor is freshLoginBlob for a caller whose access token
+// rejected was refused upstream: when the stored login still holds it, it is
+// refreshed even though it isn't due.
+func (a *API) freshLoginBlobFor(ctx context.Context, subject, stored, rejected string) string {
 	if a.o.Refresher == nil {
 		return stored
 	}
-	blob, err := a.o.Refresher.EnsureFresh(ctx, subject)
+	var blob string
+	var err error
+	if f, ok := a.o.Refresher.(forcedBlobSource); ok && rejected != "" {
+		blob, err = f.ForceFresh(ctx, subject, rejected)
+	} else {
+		blob, err = a.o.Refresher.EnsureFresh(ctx, subject)
+	}
 	if err != nil || blob == "" {
 		return stored
 	}
@@ -302,12 +330,37 @@ func (a *API) Handle(w http.ResponseWriter, r *http.Request) bool {
 	}
 	action := segments[2]
 
-	// Dispatched BEFORE the master-bearer gate: this is the one route an
-	// individual AgentRun calls, and it authenticates with the narrow,
-	// expiring write-back grant minted for that run's subject. handleRefresh
-	// itself 401s on a bad grant.
-	if r.Method == http.MethodPost && action == "refresh" {
-		a.handleRefresh(w, r)
+	// Dispatched BEFORE the master-bearer gate: this is the one route called
+	// on behalf of an individual AgentRun (by the egress proxy), and it
+	// authenticates with the narrow, expiring grant minted for that run's
+	// subject. handleCredential itself 401s on a bad grant.
+	if r.Method == http.MethodPost && action == "credential" {
+		// A runtime image from before the egress proxy was given this URL as
+		// its write-back URL and POSTs the login it refreshed in-pod here,
+		// having already spent the stored refresh token. Answering that with
+		// a read would drop the rotated login and ask the human to link
+		// again, so route it to the legacy write-back (or refuse it out loud
+		// once that is off). The proxy's own reads send `{}`.
+		raw, tooLarge := idlink.ReadBody(r)
+		if tooLarge {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return true
+		}
+		if _, isWriteback := idlink.ParseJSONObject(raw)["credentialsJson"]; isWriteback {
+			if !a.o.AcceptLegacyRefresh {
+				idlink.WriteJSON(w, http.StatusGone, idlink.ErrorBody{Error: "Writing a refreshed login back is no longer accepted: the gateway renews linked logins itself"})
+				return true
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			a.handleLegacyRefresh(w, r)
+			return true
+		}
+		a.handleCredential(w, r, raw)
+		return true
+	}
+	// Likewise grant-authenticated, and only while AcceptLegacyRefresh is on.
+	if r.Method == http.MethodPost && action == "refresh" && a.o.AcceptLegacyRefresh {
+		a.handleLegacyRefresh(w, r)
 		return true
 	}
 
@@ -375,25 +428,18 @@ func (a *API) handleWritebackToken(w http.ResponseWriter, r *http.Request) {
 		// as an object until it is swept, having already stopped authorizing
 		// anything at expiresAt.
 		SecretName string `json:"secretName"`
-	}{token, a.publicURL("/claude-auth/api/refresh"), ttlSeconds, secretName})
+	}{token, a.publicURL("/claude-auth/api/credential"), ttlSeconds, secretName})
 }
 
-// handleRefresh persists a credentialsJson blob that a run's own Claude Code
-// CLI refreshed in-pod, replacing the stored `login` record for the subject
-// the presented grant was minted for.
-//
-// Why this route has to exist: the stored blob is copied into each run's
-// ephemeral HOME (an emptyDir), the CLI refreshes its access token there, and
-// Anthropic ROTATES the refresh token when it does -- so the stored copy is
-// dead as soon as the first run refreshes, and every later run fails with
-// "Login expired · Please run /login" even though the human linked their
-// account only hours earlier. Writing the refreshed blob back is what makes
-// the link survive.
+// handleLegacyRefresh persists a credentialsJson blob that a pre-upgrade
+// Remote Control run's own CLI refreshed in-pod, replacing the stored `login`
+// record for the subject the presented grant was minted for. Anthropic
+// rotates the refresh token when the CLI refreshes, so dropping this write
+// would leave the stored login dead and ask the human to link again.
 //
 // The subject comes from the grant, NEVER from the request body: a run can
-// only ever overwrite its own subject's credential, so a leaked or misused
-// grant can't clobber someone else's link.
-func (a *API) handleRefresh(w http.ResponseWriter, r *http.Request) {
+// only ever overwrite its own subject's credential.
+func (a *API) handleLegacyRefresh(w http.ResponseWriter, r *http.Request) {
 	presented, _ := idlink.BearerToken(r)
 	presented = strings.TrimSpace(presented)
 	subject := ""
@@ -414,9 +460,7 @@ func (a *API) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		idlink.WriteJSON(w, http.StatusBadRequest, idlink.ErrorBody{Error: "Request body must be JSON with a non-empty string `credentialsJson` field"})
 		return
 	}
-	// Reject anything that isn't a credentials FILE. Without this a run could
-	// replace a working link with junk it happened to read, and the damage
-	// would only show up on the next run as a fresh re-link prompt.
+	// A credentials FILE only: junk would replace a working link.
 	if !json.Valid([]byte(credentialsJSON)) {
 		idlink.WriteJSON(w, http.StatusBadRequest, idlink.ErrorBody{Error: "`credentialsJson` must be the JSON contents of a ~/.claude/.credentials.json file"})
 		return
@@ -426,11 +470,8 @@ func (a *API) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, "refresh", err)
 		return
 	}
-	// Set swallows its own storage errors (by design -- a failed link write
-	// must not crash a login page), which would make a silently-dropped
-	// refresh indistinguishable from a stored one and put us right back at the
-	// stale-credential failure this route exists to fix. Read back and say so
-	// explicitly instead.
+	// Set swallows its own storage errors: read back so a dropped write is
+	// not reported as stored.
 	stored, err := a.o.Store.Get(ctx, subject, KindLogin)
 	if err != nil {
 		a.fail(w, "refresh", err)
@@ -440,7 +481,80 @@ func (a *API) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		idlink.WriteJSON(w, http.StatusBadGateway, idlink.ErrorBody{Error: "The refreshed credentials could not be persisted"})
 		return
 	}
+	a.o.Logf("[claude-auth] stored a login written back by a pre-upgrade run (legacy /refresh). Set GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH=false once none remain")
 	idlink.WriteJSON(w, http.StatusOK, statusBody{"ok"})
+}
+
+// handleCredential answers the freshest `login` blob for the subject the
+// presented grant was minted for: `{"credentialsJson": ...}`, refreshed
+// first when it is at or near expiry (freshLoginBlob, serialized per subject
+// by the claudeCredentialRefresh workflow).
+//
+// Its caller is the egress proxy (docs/adr/0065 §5), which holds a Remote
+// Control run's login so the agent pod never does, and asks here for a
+// renewed copy when the one the run started with nears expiry. The gateway
+// stays the only party that ever spends the stored refresh token: neither
+// the proxy nor the pod refreshes a linked login itself, so the rotation race
+// a pod-side refresh had (two runs spending one token) cannot happen. The
+// answer therefore carries no refreshToken: the proxy needs only the access
+// token, its expiry and scopes, and whoever holds a grant can't spend it.
+//
+// The body may name `rejectedAccessToken`, the access token Anthropic just
+// refused (the proxy sends it after a 401). When the stored login still
+// holds that token it is refreshed even though it isn't due; otherwise
+// (another run's ask already replaced it, or the caller doesn't know the
+// stored token) it changes nothing.
+//
+// The subject comes from the grant, NEVER from the request: a grant reads
+// exactly one subject's login, and only until it expires (the run's timeout
+// plus a margin).
+func (a *API) handleCredential(w http.ResponseWriter, r *http.Request, body []byte) {
+	presented, _ := idlink.BearerToken(r)
+	presented = strings.TrimSpace(presented)
+	subject := ""
+	if presented != "" {
+		var err error
+		if subject, err = a.o.Store.ResolveWritebackToken(r.Context(), presented); err != nil {
+			a.fail(w, "credential", err)
+			return
+		}
+	}
+	if subject == "" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	ctx := r.Context()
+	record, err := a.o.Store.Get(ctx, subject, KindLogin)
+	if err != nil {
+		a.fail(w, "credential", err)
+		return
+	}
+	if record == nil || record.CredentialsJSON == "" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	rejected, _ := idlink.StringField(idlink.ParseJSONObject(body), "rejectedAccessToken")
+	fresh := a.freshLoginBlobFor(ctx, subject, record.CredentialsJSON, rejected)
+	// The gateway is the only thing that renews a linked login (the proxy
+	// and the pod never do), so one it could not renew is a failure, said
+	// out loud here and counted by the proxy, not a stale 200.
+	if HasExpired(fresh, a.o.Now()) {
+		why := "the refresh failed"
+		if a.o.Refresher == nil {
+			why = "no refresher is wired"
+		}
+		a.o.Logf("[claude-auth] credential: the stored login has expired and %s; the run's Remote Control requests will fail until the human links again (or GATEWAY_CLAUDE_CREDENTIAL_REFRESH is turned back on)", why)
+		idlink.WriteJSON(w, http.StatusServiceUnavailable, idlink.ErrorBody{Error: "The stored login has expired and could not be refreshed"})
+		return
+	}
+	blob := withoutRefreshToken(fresh)
+	if blob == "" {
+		a.fail(w, "credential", errors.New("stored login is not a credentials file"))
+		return
+	}
+	idlink.WriteJSON(w, http.StatusOK, struct {
+		CredentialsJSON string `json:"credentialsJson"`
+	}{blob})
 }
 
 type statusBody struct {

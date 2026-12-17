@@ -250,6 +250,8 @@ spec:
             {{- if .Values.claudeAuth.enabled }}
             - name: GATEWAY_CLAUDE_AUTH_ENABLED
               value: "true"
+            - name: GATEWAY_CLAUDE_ACCEPT_LEGACY_REFRESH
+              value: {{ .Values.claudeAuth.acceptLegacyRefresh | quote }}
             {{- end }}
             {{- if .Values.connections.enabled }}
             - name: GATEWAY_CONNECTIONS_OIDC_ISSUER

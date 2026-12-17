@@ -42,6 +42,10 @@ const (
 	// only on those paths, which no history from before the change takes, so
 	// a loop already running picks the change up on its first such path.
 	versionIndexVersion = "corpus-sync-index-version"
+	// versionRecreated gates starting over for a Corpus deleted and created
+	// again under the same name (a new uid). Called only on that path, which
+	// no history from before the change takes: those read no uid.
+	versionRecreated = "corpus-sync-recreated"
 )
 
 // settingsOptions: reading a Corpus is cheap, and retried for a few minutes
@@ -110,6 +114,8 @@ func CorpusSyncWorkflow(ctx workflow.Context, in Input) error {
 	// hammer a source that is down. The interval's full passes, and each
 	// resource's next fetch, finish the job.
 	reindexRequestedFor := in.ReindexRequestedFor
+	// The uid of the Corpus this loop is scheduling (see Input.CorpusUID).
+	corpusUID := in.CorpusUID
 	// A RecheckSignal not yet acted on.
 	recheck := false
 
@@ -176,12 +182,29 @@ func CorpusSyncWorkflow(ctx workflow.Context, in Input) error {
 		fullRequested = true
 		logger.Info(fmt.Sprintf("sync %s: indexed under %q, now %q: re-indexing", corpus, target.IndexedVersion, target.IndexVersion))
 	}
+	// startOver forgets what this loop knew about a Corpus that was deleted
+	// and created again under its name while the loop waited: the old one's
+	// last full pass would hold the new one's first pass back a whole
+	// interval, and its forced re-index would refuse the new one's.
+	startOver := func(target *TargetInfo) {
+		if target == nil || target.UID == "" {
+			return
+		}
+		if corpusUID != "" && corpusUID != target.UID &&
+			workflow.GetVersion(ctx, versionRecreated, workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+			logger.Info(fmt.Sprintf("sync %s: the Corpus was created again (uid %s, was %s): starting over", corpus, target.UID, corpusUID))
+			lastFullPassAt = target.LastReconcileAt
+			reindexRequestedFor = ""
+		}
+		corpusUID = target.UID
+	}
 	readTarget := func() (*TargetInfo, error) {
 		var target *TargetInfo
 		err := workflow.ExecuteActivity(settingsCtx, SyncTargetActivityName, corpus).Get(ctx, &target)
 		if err == nil {
 			// Whatever asked for a re-read has had it.
 			recheck = false
+			startOver(target)
 			requestReindex(target)
 		}
 		return target, err
@@ -215,6 +238,7 @@ func CorpusSyncWorkflow(ctx workflow.Context, in Input) error {
 				PendingSourceIDs:    pending,
 				FullRequested:       fullRequested,
 				ReindexRequestedFor: reindexRequestedFor,
+				CorpusUID:           corpusUID,
 			})
 		}
 
