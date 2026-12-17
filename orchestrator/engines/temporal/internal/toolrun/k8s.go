@@ -49,7 +49,7 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 		"callback": map[string]any{
 			"url": spec.CallbackURL,
 			"secretRef": map[string]any{
-				"name": CallbackSecretName(spec.Name),
+				"name": NewCallbackSecretName(spec.Name),
 				"key":  CallbackSecretKey,
 			},
 		},

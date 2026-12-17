@@ -288,7 +288,7 @@ Where the implementation refines or departs from the bullets above:
   (`AGENT_CALLBACK_SECRET`) over the run's kind (`agentrun`/`toolrun`),
   workflow ID and run ID, the IDs its callback URL
   `<base>/callback/<workflowId>/<runId>` carries. The engine's worker writes
-  it into a Secret `<run>-callback`, owned by the run, and names that Secret
+  it into a Secret `<run>-callback-<random>`, owned by the run, and names that Secret
   in `spec.callback.secretRef`; the gateway derives the key again from the
   request path and verifies with it. A pod that reads its env can sign only
   for its own run: not another run's events, `up` messages or `down` polls,

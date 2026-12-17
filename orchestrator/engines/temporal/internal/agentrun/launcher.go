@@ -130,7 +130,7 @@ func (l *K8sLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
 		"callback": map[string]any{
 			"url": spec.CallbackURL,
 			"secretRef": map[string]any{
-				"name": toolrun.CallbackSecretName(spec.Name),
+				"name": toolrun.NewCallbackSecretName(spec.Name),
 				"key":  toolrun.CallbackSecretKey,
 			},
 		},

@@ -45,16 +45,14 @@ rules:
   # object's NAME, so nothing a workflow can see holds credential material. The
   # launcher references the Secret and the kubelet is the only reader.
   #
-  # The same grant writes each run's callback Secret (<run>-callback): the key
-  # derived from the callback master for that run alone, owned by the run.
-  # delete: a callback Secret still owned by an earlier run of the same name
-  # (one a launcher discarded, not yet garbage-collected) is deleted and
-  # created again rather than adopted (internal/toolrun/callbacksecret.go).
-  # The delete is preconditioned on that Secret's uid and only ever reached
-  # for a Secret labelled core.aktis.ai/callback-key=true.
+  # The same grant writes each run's callback Secret (<run>-callback-<random>):
+  # the key derived from the callback master for that run alone, owned by the
+  # run. The name is new for each run object, so a run created again under an
+  # old name never meets its predecessor's Secret and no delete is needed: the
+  # garbage collector removes that Secret with its run.
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["create", "get", "update", "patch", "delete"]
+    verbs: ["create", "get", "update", "patch"]
   # An agent-identity Tool or MCPServer (docs/adr/0049 step 5) presents its
   # providers' IdentityProvider.spec.agentCredential: the worker reads the
   # IdentityProvider, then the Secret it names (with the `get` above), only

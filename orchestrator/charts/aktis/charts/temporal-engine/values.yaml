@@ -47,7 +47,7 @@ toolrun:
 callback:
   # Secret (in the release namespace) holding the callback master key. The
   # gateway verifies with keys derived from it, and the worker derives each
-  # run's own key and writes it into a per-run Secret (<run>-callback) in
+  # run's own key and writes it into a per-run Secret (<run>-callback-<random>) in
   # catalog.namespace for that run's pod. No run pod ever gets the master,
   # and no copy is needed in catalog.namespace.
   secretName: agent-controller-callback

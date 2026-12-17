@@ -109,7 +109,7 @@ kubectl -n $NS create secret generic durable-agents-secrets \
 
 # Callback master key, release namespace only: the gateway verifies with
 # per-run keys derived from it, and the worker writes each run's own key into
-# a Secret <run>-callback in $CATALOG_NS for that run's pod.
+# a Secret <run>-callback-<random> in $CATALOG_NS for that run's pod.
 kubectl -n $NS create secret generic durable-agents-callback \
   --from-literal=AGENT_CALLBACK_SECRET="$(openssl rand -hex 32)"
 ```

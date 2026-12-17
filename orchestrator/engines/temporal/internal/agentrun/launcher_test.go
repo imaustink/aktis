@@ -333,9 +333,11 @@ func TestLaunchWritesARunScopedCallbackSecret(t *testing.T) {
 	run, err := client.Resource(agentrun.GVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1", metav1.GetOptions{})
 	require.NoError(t, err)
 	ref, _, _ := unstructured.NestedStringMap(run.Object, "spec", "callback", "secretRef")
-	require.Equal(t, map[string]string{"name": "agentrun-swe-1-callback", "key": toolrun.CallbackSecretKey}, ref)
+	require.Regexp(t, `^agentrun-swe-1-callback-[0-9a-f]{10}$`, ref["name"])
+	require.Equal(t, toolrun.CallbackSecretKey, ref["key"])
+	secretName := ref["name"]
 
-	secret, err := client.Resource(secretsGVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1-callback", metav1.GetOptions{})
+	secret, err := client.Resource(secretsGVR).Namespace("ns").Get(context.Background(), secretName, metav1.GetOptions{})
 	require.NoError(t, err)
 	encoded, _, _ := unstructured.NestedString(secret.Object, "data", toolrun.CallbackSecretKey)
 	key, err := base64.StdEncoding.DecodeString(encoded)
@@ -348,7 +350,7 @@ func TestLaunchWritesARunScopedCallbackSecret(t *testing.T) {
 
 	// A retried activity writes the same key again.
 	require.NoError(t, launcher.Launch(context.Background(), ownedSpec()))
-	again, err := client.Resource(secretsGVR).Namespace("ns").Get(context.Background(), "agentrun-swe-1-callback", metav1.GetOptions{})
+	again, err := client.Resource(secretsGVR).Namespace("ns").Get(context.Background(), secretName, metav1.GetOptions{})
 	require.NoError(t, err)
 	encodedAgain, _, _ := unstructured.NestedString(again.Object, "data", toolrun.CallbackSecretKey)
 	require.Equal(t, encoded, encodedAgain)

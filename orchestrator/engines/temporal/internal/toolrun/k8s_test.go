@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -23,6 +24,7 @@ func newFakeDynamic() *dynamicfake.FakeDynamicClient {
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme,
 		map[schema.GroupVersionResource]string{
 			toolrun.ToolRunGVR: "ToolRunList",
+			toolrun.SecretGVR:  "SecretList",
 		},
 	)
 }
@@ -49,7 +51,7 @@ func TestLaunchCreatesToolRunCR(t *testing.T) {
 	url, _, _ := unstructured.NestedString(obj.Object, "spec", "callback", "url")
 	require.Equal(t, spec.CallbackURL, url)
 	secretName, _, _ := unstructured.NestedString(obj.Object, "spec", "callback", "secretRef", "name")
-	require.Equal(t, "run-abc123-callback", secretName)
+	require.Regexp(t, `^run-abc123-callback-[0-9a-f]{10}$`, secretName)
 	secretKey, _, _ := unstructured.NestedString(obj.Object, "spec", "callback", "secretRef", "key")
 	require.Equal(t, toolrun.CallbackSecretKey, secretKey)
 	args, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "args")
@@ -62,12 +64,21 @@ func TestLaunchCreatesToolRunCR(t *testing.T) {
 
 	t.Run("relaunch with same name is idempotent", func(t *testing.T) {
 		require.NoError(t, launcher.Launch(context.Background(), spec))
+		require.Equal(t, secretName, secretNameOf(t, client, "controller-agent", "run-abc123"), "a retry keeps the run's Secret name")
 		require.Equal(t, messaging.DeriveRunKey(testMaster, messaging.ToolRunKey, "wf-1", "run-abc123"),
-			callbackKey(t, client, "controller-agent", "run-abc123-callback"))
+			callbackKey(t, client, "controller-agent", secretName))
 	})
 }
 
 const testMaster = "master-key"
+
+// secretNameOf is the callback Secret name the ToolRun called run names.
+func secretNameOf(t *testing.T, client *dynamicfake.FakeDynamicClient, ns, run string) string {
+	t.Helper()
+	obj, err := client.Resource(toolrun.ToolRunGVR).Namespace(ns).Get(context.Background(), run, metav1.GetOptions{})
+	require.NoError(t, err)
+	return toolrun.CallbackSecretNameOf(obj)
+}
 
 // callbackKey reads a run's callback key back out of its Secret.
 func callbackKey(t *testing.T, client *dynamicfake.FakeDynamicClient, ns, name string) string {
@@ -95,12 +106,12 @@ func TestLaunchWritesARunScopedCallbackSecret(t *testing.T) {
 		}))
 	}
 
-	keyA := callbackKey(t, client, "ns", "run-a-callback")
+	keyA := callbackKey(t, client, "ns", secretNameOf(t, client, "ns", "run-a"))
 	require.Equal(t, messaging.DeriveRunKey(testMaster, messaging.ToolRunKey, "wf-1", "run-a"), keyA)
 	require.NotEqual(t, testMaster, keyA, "the master key never reaches a pod")
-	require.NotEqual(t, keyA, callbackKey(t, client, "ns", "run-b-callback"))
+	require.NotEqual(t, keyA, callbackKey(t, client, "ns", secretNameOf(t, client, "ns", "run-b")))
 
-	secret, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Get(context.Background(), "run-a-callback", metav1.GetOptions{})
+	secret, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Get(context.Background(), secretNameOf(t, client, "ns", "run-a"), metav1.GetOptions{})
 	require.NoError(t, err)
 	require.Equal(t, "true", secret.GetLabels()[toolrun.CallbackSecretLabel])
 	require.Equal(t, []metav1.OwnerReference{{
@@ -116,6 +127,7 @@ func TestLaunchRetryWritesTheCallbackSecret(t *testing.T) {
 	_, err := client.Resource(toolrun.ToolRunGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "core.aktis.ai/v1alpha2", "kind": "ToolRun",
 		"metadata": map[string]any{"name": "run-r", "namespace": "ns"},
+		"spec":     callbackSpec("run-r-callback"),
 	}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	_, err = client.Resource(toolrun.SecretGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
@@ -133,18 +145,29 @@ func TestLaunchRetryWritesTheCallbackSecret(t *testing.T) {
 		callbackKey(t, client, "ns", "run-r-callback"))
 }
 
+// callbackSpec is a run spec naming the callback Secret name.
+func callbackSpec(name string) map[string]any {
+	return map[string]any{"callback": map[string]any{"secretRef": map[string]any{"name": name, "key": toolrun.CallbackSecretKey}}}
+}
+
 // A same-named Secret that isn't a callback Secret is not taken over (that
 // would hand it to the run, and the garbage collector would delete it with
 // the run): it is left exactly as it was and the launch fails.
 func TestLaunchLeavesAnUnlabelledSameNamedSecretAlone(t *testing.T) {
 	client := newFakeDynamic()
 	ctx := context.Background()
+	_, err := client.Resource(toolrun.ToolRunGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "core.aktis.ai/v1alpha2", "kind": "ToolRun",
+		"metadata": map[string]any{"name": "run-x", "namespace": "ns"},
+		"spec":     callbackSpec("run-x-callback"),
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
 	original := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Secret",
 		"metadata": map[string]any{"name": "run-x-callback", "namespace": "ns", "labels": map[string]any{"app": "other"}},
 		"data":     map[string]any{"password": base64.StdEncoding.EncodeToString([]byte("keep-me"))},
 	}}
-	_, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Create(ctx, original, metav1.CreateOptions{})
+	_, err = client.Resource(toolrun.SecretGVR).Namespace("ns").Create(ctx, original, metav1.CreateOptions{})
 	require.NoError(t, err)
 
 	launcher := toolrun.NewK8sLauncher(client, "ns", testMaster)
@@ -152,8 +175,6 @@ func TestLaunchLeavesAnUnlabelledSameNamedSecretAlone(t *testing.T) {
 		Name: "run-x", ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/callback/wf-1/run-x",
 	})
 	require.ErrorContains(t, err, "not a callback Secret")
-	_, err = client.Resource(toolrun.ToolRunGVR).Namespace("ns").Get(ctx, "run-x", metav1.GetOptions{})
-	require.True(t, apierrors.IsNotFound(err), "the ToolRun was left behind: %v", err)
 
 	got, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Get(ctx, "run-x-callback", metav1.GetOptions{})
 	require.NoError(t, err)
@@ -170,6 +191,7 @@ func TestLaunchRetryFailureKeepsTheExistingRun(t *testing.T) {
 	_, err := client.Resource(toolrun.ToolRunGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "core.aktis.ai/v1alpha2", "kind": "ToolRun",
 		"metadata": map[string]any{"name": "run-k", "namespace": "ns"},
+		"spec":     callbackSpec("run-k-callback-0000000000"),
 	}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	client.PrependReactor("create", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
@@ -199,8 +221,9 @@ func TestLaunchRetryRefusesATerminatingRun(t *testing.T) {
 		Name: "run-t", ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/callback/wf-1/run-t",
 	})
 	require.ErrorContains(t, err, "being deleted")
-	_, err = client.Resource(toolrun.SecretGVR).Namespace("ns").Get(ctx, "run-t-callback", metav1.GetOptions{})
-	require.True(t, apierrors.IsNotFound(err))
+	secrets, err := client.Resource(toolrun.SecretGVR).Namespace("ns").List(ctx, metav1.ListOptions{})
+	require.NoError(t, err)
+	require.Empty(t, secrets.Items, "a Secret was written for a run being deleted")
 }
 
 func TestLaunchRequiresAMasterKeyAndWorkflow(t *testing.T) {
@@ -308,55 +331,94 @@ func TestGetStatus(t *testing.T) {
 	})
 }
 
-// A callback Secret left by an earlier run of the same name (discarded, its
-// garbage collection still pending) is deleted and created again, not
-// adopted: the garbage collector's delete of the old one carries only a uid
-// precondition, which the new Secret's uid can't match.
-func TestLaunchReplacesACallbackSecretOwnedByAnEarlierRun(t *testing.T) {
+// A run created again under the name of one an earlier attempt discarded
+// (its garbage collection still pending) gets a callback Secret of its own.
+// The earlier run's Secret is neither adopted nor deleted: the garbage
+// collector removes it with its run, and the worker needs no delete on
+// Secrets.
+func TestLaunchLeavesACallbackSecretOwnedByAnEarlierRunAlone(t *testing.T) {
 	client := newFakeDynamic()
 	ctx := context.Background()
 	client.PrependReactor("create", "toolruns", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		action.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured).SetUID("uid-2")
 		return false, nil, nil
 	})
-	_, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+	earlier := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Secret",
 		"metadata": map[string]any{
-			"name": "run-o-callback", "namespace": "ns", "uid": "secret-uid-1",
+			"name": "run-o-callback-0000000000", "namespace": "ns", "uid": "secret-uid-1",
 			"labels": map[string]any{toolrun.CallbackSecretLabel: "true"},
 			"ownerReferences": []any{map[string]any{
 				"apiVersion": "core.aktis.ai/v1alpha2", "kind": "ToolRun", "name": "run-o", "uid": "uid-1",
 			}},
 		},
 		"data": map[string]any{toolrun.CallbackSecretKey: base64.StdEncoding.EncodeToString([]byte("stale"))},
-	}}, metav1.CreateOptions{})
+	}}
+	_, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Create(ctx, earlier, metav1.CreateOptions{})
 	require.NoError(t, err)
-
-	var deleted *metav1.DeleteOptions
-	client.PrependReactor("delete", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		opts := action.(k8stesting.DeleteAction).GetDeleteOptions()
-		deleted = &opts
-		return false, nil, nil
-	})
-	var patched bool
-	client.PrependReactor("patch", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
-		patched = true
-		return false, nil, nil
-	})
+	var touched []string
+	for _, verb := range []string{"delete", "patch", "update"} {
+		client.PrependReactor(verb, "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			touched = append(touched, action.GetVerb())
+			return false, nil, nil
+		})
+	}
 
 	require.NoError(t, toolrun.NewK8sLauncher(client, "ns", testMaster).Launch(ctx, toolrun.LaunchSpec{
 		Name: "run-o", ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/callback/wf-1/run-o",
 	}))
-	require.False(t, patched, "the earlier run's Secret was adopted, not replaced")
-	require.NotNil(t, deleted, "the earlier run's Secret was not deleted")
-	require.NotNil(t, deleted.Preconditions)
-	require.Equal(t, "secret-uid-1", string(*deleted.Preconditions.UID))
+	require.Empty(t, touched, "the earlier run's Secret was changed")
 
-	secret, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Get(ctx, "run-o-callback", metav1.GetOptions{})
+	name := secretNameOf(t, client, "ns", "run-o")
+	require.NotEqual(t, "run-o-callback-0000000000", name)
+	secret, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Get(ctx, name, metav1.GetOptions{})
 	require.NoError(t, err)
 	require.Equal(t, []metav1.OwnerReference{{
 		APIVersion: "core.aktis.ai/v1alpha2", Kind: "ToolRun", Name: "run-o", UID: "uid-2",
 	}}, secret.GetOwnerReferences())
-	require.Equal(t, messaging.DeriveRunKey(testMaster, messaging.ToolRunKey, "wf-1", "run-o"),
-		callbackKey(t, client, "ns", "run-o-callback"))
+	require.Equal(t, messaging.DeriveRunKey(testMaster, messaging.ToolRunKey, "wf-1", "run-o"), callbackKey(t, client, "ns", name))
+
+	old, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Get(ctx, "run-o-callback-0000000000", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, earlier.Object["data"], old.Object["data"])
+	require.Equal(t, types.UID("uid-1"), old.GetOwnerReferences()[0].UID)
+}
+
+// A run from before Secret names were unique (<run>-callback), found by a
+// retry, whose Secret an earlier run of the same name still owns: the
+// launch fails without adopting or deleting it, and a later retry succeeds
+// once the garbage collector has removed it.
+func TestLaunchRefusesALegacySecretOwnedByAnEarlierRun(t *testing.T) {
+	client := newFakeDynamic()
+	ctx := context.Background()
+	_, err := client.Resource(toolrun.ToolRunGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "core.aktis.ai/v1alpha2", "kind": "ToolRun",
+		"metadata": map[string]any{"name": "run-l", "namespace": "ns", "uid": "uid-2"},
+		"spec":     callbackSpec("run-l-callback"),
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = client.Resource(toolrun.SecretGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{
+			"name": "run-l-callback", "namespace": "ns",
+			"labels": map[string]any{toolrun.CallbackSecretLabel: "true"},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "core.aktis.ai/v1alpha2", "kind": "ToolRun", "name": "run-l", "uid": "uid-1",
+			}},
+		},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	launch := func() error {
+		return toolrun.NewK8sLauncher(client, "ns", testMaster).Launch(ctx, toolrun.LaunchSpec{
+			Name: "run-l", ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/callback/wf-1/run-l",
+		})
+	}
+	require.ErrorContains(t, launch(), "still owned by an earlier ToolRun")
+	_, err = client.Resource(toolrun.ToolRunGVR).Namespace("ns").Get(ctx, "run-l", metav1.GetOptions{})
+	require.NoError(t, err, "a run an earlier attempt created is kept")
+
+	require.NoError(t, client.Resource(toolrun.SecretGVR).Namespace("ns").Delete(ctx, "run-l-callback", metav1.DeleteOptions{}))
+	require.NoError(t, launch())
+	require.Equal(t, messaging.DeriveRunKey(testMaster, messaging.ToolRunKey, "wf-1", "run-l"), callbackKey(t, client, "ns", "run-l-callback"))
 }

@@ -151,7 +151,7 @@ its own run:
   `HMAC-SHA256(master, kind ‖ workflowId ‖ runId)`, with `kind` `agentrun` or
   `toolrun` and the IDs its callback URL `<base>/callback/<workflowId>/<runId>`
   carries ([runkey.go](../orchestrator/engines/temporal/internal/messaging/runkey.go)).
-- It writes that key into a Secret `<run>-callback` owned by the AgentRun or
+- It writes that key into a Secret `<run>-callback-<random>` owned by the AgentRun or
   ToolRun (garbage-collected with it) and names it in `spec.callback.secretRef`;
   core-controller passes it to the pod by `secretKeyRef`.
 - The gateway derives the key again from the request path and verifies with

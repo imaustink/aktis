@@ -2,7 +2,9 @@ package toolrun
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 
@@ -26,8 +28,23 @@ const (
 	CallbackSecretLabel = "core.aktis.ai/callback-key"
 )
 
-// CallbackSecretName names the callback Secret of the run called runName.
-func CallbackSecretName(runName string) string { return runName + "-callback" }
+// NewCallbackSecretName names the callback Secret of a run called runName
+// that is about to be created: <run>-callback-<random>. The launcher puts it
+// in the new run's spec.callback.secretRef, so each run object has a Secret
+// name of its own. A run created again under the same name (an activity
+// retry after a discard) never meets the Secret of the run it replaces,
+// which the garbage collector deletes with that run.
+func NewCallbackSecretName(runName string) string {
+	b := make([]byte, 5)
+	_, _ = rand.Read(b) // never fails (crypto/rand, Go 1.24+)
+	return runName + "-callback-" + hex.EncodeToString(b)
+}
+
+// CallbackSecretNameOf is the callback Secret name run's spec names.
+func CallbackSecretNameOf(run *unstructured.Unstructured) string {
+	name, _, _ := unstructured.NestedString(run.Object, "spec", "callback", "secretRef", "name")
+	return name
+}
 
 // SecretGVR is where launchers write Secrets.
 var SecretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
@@ -41,15 +58,21 @@ var SecretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 // may be scheduled a moment before the Secret exists; the kubelet retries
 // a missing secretKeyRef until it appears.
 //
+// The Secret is the one run's spec.callback.secretRef names
+// (NewCallbackSecretName), so a run created afresh writes a Secret of its
+// own and nothing is ever deleted here.
+//
 // Idempotent: an activity retry finds the Secret and re-applies the same
-// value and owner. A callback Secret owned by an earlier run of the same
-// name is deleted and created afresh. A same-named Secret without the
-// callback label is left alone and the launch fails.
+// value and owner. A same-named Secret without the callback label, or one
+// owned by another run, is left alone and the launch fails.
 func EnsureCallbackSecret(ctx context.Context, client dynamic.Interface, run *unstructured.Unstructured, key string) error {
 	if key == "" {
 		return fmt.Errorf("no callback key for %s %s", run.GetKind(), run.GetName())
 	}
-	name := CallbackSecretName(run.GetName())
+	name := CallbackSecretNameOf(run)
+	if name == "" {
+		return fmt.Errorf("%s %s/%s names no callback Secret (spec.callback.secretRef.name)", run.GetKind(), run.GetNamespace(), run.GetName())
+	}
 	value := base64.StdEncoding.EncodeToString([]byte(key))
 
 	meta := map[string]any{
@@ -98,27 +121,12 @@ func EnsureCallbackSecret(ctx context.Context, client dynamic.Interface, run *un
 		return fmt.Errorf("secret %s/%s exists and is not a callback Secret (no %s=true label); refusing to overwrite it", run.GetNamespace(), name, CallbackSecretLabel)
 	}
 
-	// A leftover owned by an earlier run of this name (one a launcher
-	// discarded, or one that finished) is replaced, never adopted. The
-	// garbage collector may already have queued it for deletion under its
-	// dangling owner, and its delete carries only a uid precondition, so it
-	// could land after a takeover patch and leave this run's pod waiting on
-	// a Secret that no longer exists. Deleting it here (preconditioned on
-	// its own uid, so a Secret written since is kept) and creating it again
-	// gives the new Secret a uid that delete can't match.
+	// Never adopted: taking over a Secret another run owns would hand this
+	// run a Secret the garbage collector may already be deleting. Names are
+	// unique per run object, so this is only reached for a run created before
+	// they were (<run>-callback), and its retry succeeds once the GC is done.
 	if ownedByAnotherRun(existing, run) {
-		uid := existing.GetUID()
-		opts := metav1.DeleteOptions{}
-		if uid != "" {
-			opts.Preconditions = &metav1.Preconditions{UID: &uid}
-		}
-		if err := secrets.Delete(ctx, name, opts); err != nil && !errors.IsNotFound(err) {
-			return fmt.Errorf("delete callback secret %s left by an earlier run: %w", name, err)
-		}
-		if _, err := secrets.Create(ctx, secret, metav1.CreateOptions{}); err != nil {
-			return fmt.Errorf("recreate callback secret %s: %w", name, err)
-		}
-		return nil
+		return fmt.Errorf("callback secret %s/%s is still owned by an earlier %s of the same name; retry once it is garbage-collected", run.GetNamespace(), name, run.GetKind())
 	}
 
 	// A JSON merge patch: it replaces ownerReferences outright. Reached only
