@@ -42,8 +42,9 @@ var SecretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 // a missing secretKeyRef until it appears.
 //
 // Idempotent: an activity retry finds the Secret and re-applies the same
-// value and owner. A same-named Secret without the callback label is left
-// alone and the launch fails.
+// value and owner. A callback Secret owned by an earlier run of the same
+// name is deleted and created afresh. A same-named Secret without the
+// callback label is left alone and the launch fails.
 func EnsureCallbackSecret(ctx context.Context, client dynamic.Interface, run *unstructured.Unstructured, key string) error {
 	if key == "" {
 		return fmt.Errorf("no callback key for %s %s", run.GetKind(), run.GetName())
@@ -97,9 +98,32 @@ func EnsureCallbackSecret(ctx context.Context, client dynamic.Interface, run *un
 		return fmt.Errorf("secret %s/%s exists and is not a callback Secret (no %s=true label); refusing to overwrite it", run.GetNamespace(), name, CallbackSecretLabel)
 	}
 
-	// A JSON merge patch: it replaces ownerReferences outright, which is
-	// right for a Secret only this run should own (a same-named leftover
-	// from an earlier run is taken over, not shared).
+	// A leftover owned by an earlier run of this name (one a launcher
+	// discarded, or one that finished) is replaced, never adopted. The
+	// garbage collector may already have queued it for deletion under its
+	// dangling owner, and its delete carries only a uid precondition, so it
+	// could land after a takeover patch and leave this run's pod waiting on
+	// a Secret that no longer exists. Deleting it here (preconditioned on
+	// its own uid, so a Secret written since is kept) and creating it again
+	// gives the new Secret a uid that delete can't match.
+	if ownedByAnotherRun(existing, run) {
+		uid := existing.GetUID()
+		opts := metav1.DeleteOptions{}
+		if uid != "" {
+			opts.Preconditions = &metav1.Preconditions{UID: &uid}
+		}
+		if err := secrets.Delete(ctx, name, opts); err != nil && !errors.IsNotFound(err) {
+			return fmt.Errorf("delete callback secret %s left by an earlier run: %w", name, err)
+		}
+		if _, err := secrets.Create(ctx, secret, metav1.CreateOptions{}); err != nil {
+			return fmt.Errorf("recreate callback secret %s: %w", name, err)
+		}
+		return nil
+	}
+
+	// A JSON merge patch: it replaces ownerReferences outright. Reached only
+	// for a Secret this run already owns (an activity retry) or one owned by
+	// no run.
 	patchMeta := map[string]any{"labels": meta["labels"]}
 	if refs, ok := meta["ownerReferences"]; ok {
 		patchMeta["ownerReferences"] = refs
@@ -115,6 +139,21 @@ func EnsureCallbackSecret(ctx context.Context, client dynamic.Interface, run *un
 		return fmt.Errorf("update callback secret %s: %w", name, err)
 	}
 	return nil
+}
+
+// ownedByAnotherRun reports whether secret has an owner of run's kind and
+// name with a uid other than run's: an earlier run of the same name.
+func ownedByAnotherRun(secret, run *unstructured.Unstructured) bool {
+	uid := run.GetUID()
+	if uid == "" {
+		return false
+	}
+	for _, ref := range secret.GetOwnerReferences() {
+		if ref.Kind == run.GetKind() && ref.Name == run.GetName() && ref.UID != uid {
+			return true
+		}
+	}
+	return false
 }
 
 // EnsureCallbackSecretOrDiscard is EnsureCallbackSecret for a launcher that

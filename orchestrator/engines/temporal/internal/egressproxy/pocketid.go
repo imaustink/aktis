@@ -103,6 +103,14 @@ var pocketIDInteraction = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 // pocketIDInjects reports whether r is one of the requests that get the
 // session: built in, not configurable. The path must arrive unescaped
 // (RawPath empty), so an encoded slash can't make one path look like another.
+//
+// The routes are Pocket ID v2's (checked against v2.19.3,
+// backend/internal/oidc/module.go): /authorize is a backend handler that
+// needs the session, and the consent page completes through
+// /api/oidc/interactions. Pocket ID v1's SPA instead called POST
+// /api/oidc/authorize and /api/oidc/authorization-required, which v2 no
+// longer routes; v1 is not supported. Recheck this list when upgrading
+// Pocket ID.
 func pocketIDInjects(r *http.Request) bool {
 	if r.URL.RawPath != "" {
 		return false

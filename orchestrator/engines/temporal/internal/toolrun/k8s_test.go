@@ -307,3 +307,56 @@ func TestGetStatus(t *testing.T) {
 		require.Equal(t, "toolrun-done", status.JobName)
 	})
 }
+
+// A callback Secret left by an earlier run of the same name (discarded, its
+// garbage collection still pending) is deleted and created again, not
+// adopted: the garbage collector's delete of the old one carries only a uid
+// precondition, which the new Secret's uid can't match.
+func TestLaunchReplacesACallbackSecretOwnedByAnEarlierRun(t *testing.T) {
+	client := newFakeDynamic()
+	ctx := context.Background()
+	client.PrependReactor("create", "toolruns", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		action.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured).SetUID("uid-2")
+		return false, nil, nil
+	})
+	_, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{
+			"name": "run-o-callback", "namespace": "ns", "uid": "secret-uid-1",
+			"labels": map[string]any{toolrun.CallbackSecretLabel: "true"},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "core.aktis.ai/v1alpha2", "kind": "ToolRun", "name": "run-o", "uid": "uid-1",
+			}},
+		},
+		"data": map[string]any{toolrun.CallbackSecretKey: base64.StdEncoding.EncodeToString([]byte("stale"))},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	var deleted *metav1.DeleteOptions
+	client.PrependReactor("delete", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		opts := action.(k8stesting.DeleteAction).GetDeleteOptions()
+		deleted = &opts
+		return false, nil, nil
+	})
+	var patched bool
+	client.PrependReactor("patch", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		patched = true
+		return false, nil, nil
+	})
+
+	require.NoError(t, toolrun.NewK8sLauncher(client, "ns", testMaster).Launch(ctx, toolrun.LaunchSpec{
+		Name: "run-o", ToolRef: "t", WorkflowID: "wf-1", CallbackURL: "http://gw/callback/wf-1/run-o",
+	}))
+	require.False(t, patched, "the earlier run's Secret was adopted, not replaced")
+	require.NotNil(t, deleted, "the earlier run's Secret was not deleted")
+	require.NotNil(t, deleted.Preconditions)
+	require.Equal(t, "secret-uid-1", string(*deleted.Preconditions.UID))
+
+	secret, err := client.Resource(toolrun.SecretGVR).Namespace("ns").Get(ctx, "run-o-callback", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, []metav1.OwnerReference{{
+		APIVersion: "core.aktis.ai/v1alpha2", Kind: "ToolRun", Name: "run-o", UID: "uid-2",
+	}}, secret.GetOwnerReferences())
+	require.Equal(t, messaging.DeriveRunKey(testMaster, messaging.ToolRunKey, "wf-1", "run-o"),
+		callbackKey(t, client, "ns", "run-o-callback"))
+}
