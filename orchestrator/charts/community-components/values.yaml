@@ -570,6 +570,11 @@ claudeCodeSweAgent:
     # "claude-remote".
     credentialsSecretName: ""
     credentialsSecretKey: ""
+    # With credentialsSecretName set, rendering fails until you list that
+    # Secret in the aktis chart's egress.writableSecrets and set this to true:
+    # without `update` on it the proxy cannot renew the login, which then
+    # stops working once its access token expires.
+    credentialsSecretWritable: false
     # FALLBACK bound, used only while `claude agents --json` reports no status
     # for the session: how long it may produce NO transcript activity (no
     # assistant message, no tool call, no tool result) before its turn is

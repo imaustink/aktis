@@ -51,6 +51,13 @@
 {{- if has "claude-remote" $providers }}
 {{- $login = dict "header" "Authorization" "scheme" "bearer" "claudeOAuth" (dict "identityProvider" "claude-remote") }}
 {{- else if and $v.remoteControl.credentialsSecretName $v.remoteControl.credentialsSecretKey }}
+{{- /* Only the proxy renews a static login now, and it needs `update` on the
+  Secret: the aktis chart's egress.writableSecrets (a separate release).
+  Without it the login works until its access token expires and then every
+  Remote Control request 502s; say so at render time instead. */}}
+{{- if not $v.remoteControl.credentialsSecretWritable }}
+{{- fail (printf "%s.remoteControl.credentialsSecretName with egress.enabled: the egress proxy renews this login itself and writes the rotated tokens back, so it needs update on Secret %q. Add %q to the aktis chart's egress.writableSecrets, then set %s.remoteControl.credentialsSecretWritable: true" $agent.key $v.remoteControl.credentialsSecretName $v.remoteControl.credentialsSecretName $agent.key) }}
+{{- end }}
 {{- $login = dict "header" "Authorization" "scheme" "bearer" "claudeOAuth" (dict "secretKeyRef" (dict "name" $v.remoteControl.credentialsSecretName "key" $v.remoteControl.credentialsSecretKey)) }}
 {{- else }}
 {{- fail (printf "%s.remoteControl.enabled needs a claude.ai login: add \"claude-remote\" to identityLink.providers, or set remoteControl.credentialsSecretName and credentialsSecretKey" $agent.key) }}
