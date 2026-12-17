@@ -132,6 +132,13 @@ spec:
     {{- if not .apiServerOrigin }}
     {{- fail (printf "%s.clusterRead with egress.enabled needs clusterRead.apiServerOrigin (https://<KUBERNETES_SERVICE_HOST>): the run pod mounts no ServiceAccount token and reaches the API server only through the egress proxy" $agent.key) }}
     {{- end }}
+    {{- /* The aktis chart's egress.tokenServiceAccounts (a separate release)
+      lists the ServiceAccounts the proxy may mint tokens for: by default only
+      the two below. A renamed one has to be added there, or every kubectl
+      call 502s; say so at render time rather than at the first request. */}}
+    {{- if and (not (has $v.serviceAccountName (list "claude-code-swe-agent" "opencode-swe-agent"))) (not .tokenServiceAccountListed) }}
+    {{- fail (printf "%s.clusterRead with egress.enabled: the run pod mounts no ServiceAccount token, so the egress proxy mints one for %q, and it may only for the aktis chart's egress.tokenServiceAccounts (by default claude-code-swe-agent and opencode-swe-agent). Add %q there, then set %s.clusterRead.tokenServiceAccountListed: true" $agent.key $v.serviceAccountName $v.serviceAccountName $agent.key) }}
+    {{- end }}
     # The cluster's API server for clusterRead. The pod holds no
     # ServiceAccount token: the proxy mints one for the pod's own
     # ServiceAccount and sets it, and the core-controller gives the pod a

@@ -513,7 +513,10 @@ bounds what that buys an attacker:
   mint tokens for the ServiceAccounts named in `egress.tokenServiceAccounts`
   (`serviceaccounts/token` create; by default the community coding
   runtimes', and none when the list is empty, since the run namespace can
-  hold the engine's own ServiceAccounts). It mints one only for the
+  hold the engine's own ServiceAccounts; a community runtime whose
+  `serviceAccountName` is renamed has to be added, and community-components
+  refuses to render its `clusterRead` until
+  `clusterRead.tokenServiceAccountListed` says it is). It mints one only for the
   ServiceAccount of an authenticated run's own pod, bound to that pod. It
   creates the key Secret on first start, like its CA (Helm never renders it,
   so a GitOps sync can't rotate it); core-controller holds runs until it

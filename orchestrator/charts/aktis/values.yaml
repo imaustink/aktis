@@ -438,7 +438,9 @@ egress:
   # server). The default is the community coding runtimes' (clusterRead).
   # runNamespace often holds the engine's own ServiceAccounts too, so the
   # list is never widened implicitly: empty grants no token minting at all.
-  # Add your own runtimes' ServiceAccounts here.
+  # Add your own runtimes' ServiceAccounts here, and a community runtime's
+  # renamed serviceAccountName (community-components fails to render one with
+  # clusterRead until its clusterRead.tokenServiceAccountListed says it is).
   tokenServiceAccounts:
     - claude-code-swe-agent
     - opencode-swe-agent

@@ -514,6 +514,12 @@ claudeCodeSweAgent:
     # false drops core `configmaps` from the ClusterRole.
     configmaps: true
     extraRules: []
+    # With egress enforcement on, the proxy mints the pod's token only for
+    # ServiceAccounts in the aktis chart's egress.tokenServiceAccounts
+    # (default: claude-code-swe-agent, opencode-swe-agent). With a renamed
+    # serviceAccountName, rendering fails until you add it there and set
+    # this to true.
+    tokenServiceAccountListed: false
     # Required with egress enforcement on (rendering fails without it): the
     # API server's in-cluster address, https://<KUBERNETES_SERVICE_HOST>
     # (e.g. https://10.43.0.1 on k3s, https://10.96.0.1 on kubeadm). The
