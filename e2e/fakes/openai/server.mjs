@@ -212,6 +212,23 @@ async function embeddings(req, res) {
   });
 }
 
+function changes(url, res) {
+  const after = Number(url.searchParams.get("after") ?? 0);
+  const wait = Math.min(Number(url.searchParams.get("wait") ?? 0), 50_000);
+  if (seq > after || wait <= 0) return send(res, 200, { seq });
+  const wake = () => {
+    clearTimeout(timer);
+    waiters.delete(wake);
+    send(res, 200, { seq });
+  };
+  const timer = setTimeout(wake, wait);
+  waiters.add(wake);
+  res.on("close", () => {
+    clearTimeout(timer);
+    waiters.delete(wake);
+  });
+}
+
 function requests(url, res) {
   const after = Number(url.searchParams.get("after") ?? 0);
   const wait = Math.min(Number(url.searchParams.get("wait") ?? 0), 120_000);
@@ -242,6 +259,8 @@ http
     try {
       if (req.method === "GET" && path === "/healthz") return send(res, ready ? 200 : 503, { ready, mode: MODE });
       if (req.method === "GET" && path === "/_e2e/requests") return requests(url, res);
+      // The same long-poll as fake-github's and fake-sink's, for the change feed.
+      if (req.method === "GET" && path === "/_e2e/changes") return changes(url, res);
       if (req.method === "GET" && path === "/_e2e/recordings") {
         res.writeHead(200, { "content-type": "application/x-ndjson" });
         return res.end(recordings.map((r) => JSON.stringify(r)).join("\n") + (recordings.length ? "\n" : ""));
