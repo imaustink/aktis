@@ -153,10 +153,32 @@ with no secrets:
    buildx cache (warmed by main's runs);
 3. **e2e** shards the cluster spec files across runners, each with its own kind
    cluster: the images are side-loaded, `up.sh` runs with
-   `E2E_PREBUILT_ARTIFACTS` (deploy only, nothing rebuilt), and vitest runs its
-   `--shard`. A failing shard uploads the cluster's objects, events, logs and
-   fake-openai's call log;
+   `E2E_PREBUILT_ARTIFACTS` (deploy only, nothing rebuilt), and vitest runs
+   that shard's files. A failing shard uploads the cluster's objects, events,
+   logs and fake-openai's call log;
 4. **E2E result** is the one check to require.
+
+Shards are split by measured duration, not file count:
+`scripts/shard-files.mjs` places files longest-first on the shard that would
+finish soonest, from the per-file seconds in `shard-timings.json` (a new file
+counts as 30 s). It models concurrent files on `maxWorkers` lanes and adds the
+exclusive files after them. The floor is the slowest single file. Every shard
+uploads its timings as `e2e-timings-shard-N`; to refresh the file after specs
+change speed:
+
+```sh
+gh run download <run-id> -p 'e2e-timings-*' -D /tmp/timings
+node scripts/shard-files.mjs --update /tmp/timings/*/shard-*.json
+```
+
+A spec must not lean on state another spec leaves behind, because the split
+moves files between runners whenever the timings change. For example, each
+spec that launches an event-triggered run seeds the gateway subject's Claude
+credentials itself.
+
+An image is built but not shipped to the shards when the e2e values switch
+off everything that runs it (`unused()` in `scripts/ci-images.mjs`; today
+`runtime-opencode`).
 
 The cluster-free specs (`NO_CLUSTER` in `vitest.config.ts`) run in ci.yml's
 `E2E (no cluster)` job instead, all at once: `E2E_SUITE=no-cluster npm run e2e -w e2e`.

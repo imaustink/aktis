@@ -75,7 +75,8 @@ jobs:
           outputs: type=docker,dest=${{ runner.temp }}/image.tar
           cache-from: type=gha,scope=e2e-${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=e2e-${{ matrix.image }}
-      - uses: actions/upload-artifact@v4
+      - if: matrix.load
+        uses: actions/upload-artifact@v4
         with:
           name: image-${{ matrix.image }}
           path: ${{ runner.temp }}/image.tar
@@ -162,8 +163,29 @@ jobs:
           E2E_SUITE: cluster
         working-directory: e2e
         run: |
+          # Files split by measured duration (scripts/shard-files.mjs and
+          # shard-timings.json), not vitest's --shard, which splits by count.
+          files=$(npx vitest list --filesOnly --config vitest.config.ts \
+            | node scripts/shard-files.mjs ${{ matrix.shard }} ${{ env.SHARDS }})
+          # No files would mean "every file" to vitest.
+          [ -n "$files" ] || { echo "shard ${{ matrix.shard }} has no files"; exit 0; }
+          mkdir -p "$RUNNER_TEMP/timings"
           while [ ! -f "$RUNNER_TEMP/go-warm" ]; do sleep 1; done
-          npx vitest run --config vitest.config.ts --shard=${{ matrix.shard }}/${{ env.SHARDS }}
+          # shellcheck disable=SC2086 # one spec path per word
+          npx vitest run --config vitest.config.ts \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/timings/shard-${{ matrix.shard }}.json" \
+            $files
+
+      # Per-file durations, so `node scripts/shard-files.mjs --update` can
+      # refresh shard-timings.json from a run (e2e/README.md, "Running in CI").
+      - name: Upload spec timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-timings-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/timings
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Collect cluster state
         if: failure()

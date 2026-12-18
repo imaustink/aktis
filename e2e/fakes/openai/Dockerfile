@@ -5,10 +5,13 @@ FROM node:22-slim
 WORKDIR /srv
 COPY package.json package-lock.json ./
 # onnxruntime-node ships binaries for every OS; keep this platform's only.
+# onnxruntime-web (140 MB) is transformers.js's browser backend; under Node it
+# loads onnxruntime-node and never touches it.
 RUN npm ci --omit=dev --no-audit --no-fund \
  && arch="$(node -p process.arch)" \
  && find node_modules/onnxruntime-node/bin -mindepth 2 -maxdepth 2 -type d ! -name linux -exec rm -rf {} + \
  && find node_modules/onnxruntime-node/bin -mindepth 3 -maxdepth 3 -type d ! -name "$arch" -exec rm -rf {} + \
+ && rm -rf node_modules/onnxruntime-web \
  && npm cache clean --force
 
 COPY *.mjs ./

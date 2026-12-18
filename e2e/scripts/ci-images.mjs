@@ -22,6 +22,17 @@ const EXTRA = [
   { image: "fake-openai", tag: "fake-openai:e2e", context: "e2e/fakes/openai", file: "e2e/fakes/openai/Dockerfile", buildArgs: [] },
 ];
 
+/**
+ * Images built (so their Dockerfiles are still checked) but not shipped to the
+ * shards, because the e2e values switch off everything that would run them:
+ * each is ~800 MB a shard would download and load into kind for nothing.
+ * Read from values-e2e.yaml, so enabling the agent again ships its image.
+ */
+function unused() {
+  const values = parseAllDocuments(readFileSync(join(ROOT, "orchestrator/charts/community-components/values-e2e.yaml"), "utf8"))[0].toJS();
+  return new Set(values?.opencodeSweAgent?.enabled === false ? ["runtime-opencode"] : []);
+}
+
 export function e2eImages() {
   const docs = parseAllDocuments(readFileSync(join(ROOT, "skaffold.yaml"), "utf8")).map((d) => d.toJS());
   const profile = docs.flatMap((d) => d?.profiles ?? []).find((p) => p.name === "e2e");
@@ -36,7 +47,8 @@ export function e2eImages() {
     words.forEach((w, i) => w === "--build-arg" && buildArgs.push(words[i + 1]));
     return { image: a.image, tag: `${a.image}:e2e-ci`, context, file: normalize(join(context, words[at + 1])), buildArgs };
   });
-  return [...images, ...EXTRA];
+  const skip = unused();
+  return [...images, ...EXTRA].map((i) => ({ ...i, load: !skip.has(i.image) }));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
