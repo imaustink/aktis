@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { requireLocalClusterContext } from "../support/guard.js";
 import { claimRuns, cleanupAgentRunsSince, kubectl, kubectlApplyStdin, kubectlJson, runsMark, waitFor } from "../support/k8s.js";
+import { seedAllClaudeCredentials } from "../support/credential-store.js";
 import {
   agentRunDetailsSince,
   applyEventTrigger,
@@ -85,6 +86,12 @@ describe("ADR 0065 §5: agent pod egress through the proxy", () => {
   beforeAll(async () => {
     startedAt = await runsMark();
     claimRuns({ kind: "goal", includes: ID });
+    // The event entry point launches as the gateway's shared subject, and the
+    // stub declares the Claude providers: without a credential there the run
+    // parks on "link required" and never launches. Seeded here, as the other
+    // event specs do, rather than inherited from whichever of them ran first
+    // -- which held only on a cluster old enough to have one left over.
+    await seedAllClaudeCredentials("client-integration-gateway");
 
     const cm = await kubectlJson<{ data?: Record<string, string> }>(["get", "configmap", "agent-controller-egress"]).catch(
       () => ({ data: {} as Record<string, string> }),
