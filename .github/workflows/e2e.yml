@@ -1,0 +1,238 @@
+name: E2E
+
+# The cluster e2e suite (e2e/README.md) on every pull request: the whole stack
+# on a throwaway kind cluster, with no credentials. Every third party is a fake
+# in the cluster -- OpenAI included (e2e/fakes/openai) -- so nothing here needs
+# a secret, and a fork's PR runs it the same as ours.
+#
+# Shape, for speed:
+#   plan    the image list, read from skaffold.yaml's e2e profile
+#   image   one job per image, all at once, each through its own buildx cache
+#   e2e     N shards, each its own kind cluster with every image side-loaded
+#           (nothing is rebuilt), running a slice of the spec files
+#   result  one check to require, green only when every shard is
+#
+# Every PR gets a run, so the required check always reports. A PR that changes
+# only Markdown is decided in `plan` and skips the rest, and `result` passes
+# it. A workflow-level paths-ignore would never report, and the PR would wait
+# on the check forever.
+#
+# The cluster-free specs run in ci.yml's quick no-cluster job instead.
+
+on:
+  pull_request:
+    branches: [main]
+  # main's runs keep the per-image build caches warm; a PR's build reads them.
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SHARDS: 4
+
+jobs:
+  plan:
+    name: Plan images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # paths-filter lists a PR's files through the API
+    outputs:
+      images: ${{ steps.images.outputs.images }}
+      run: ${{ github.event_name != 'pull_request' || steps.changes.outputs.code == 'true' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dorny/paths-filter@v3
+        id: changes
+        if: github.event_name == 'pull_request'
+        with:
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      # ci-images.mjs needs only `yaml`; a full `npm ci` here would put a
+      # minute in front of every build. Installed beside the script, since an
+      # ES module resolves packages from its own directory up.
+      - run: npm install --no-save --no-package-lock --no-audit --no-fund --no-workspaces --prefix e2e/scripts yaml@2
+      - id: images
+        run: echo "images=$(node e2e/scripts/ci-images.mjs)" >> "$GITHUB_OUTPUT"
+
+  image:
+    name: Image ${{ matrix.image }}
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.images) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          build-args: ${{ matrix.buildArgs }}
+          tags: ${{ matrix.tag }}
+          platforms: linux/amd64
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
+          cache-from: type=gha,scope=e2e-${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=e2e-${{ matrix.image }}
+      - if: matrix.load
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.image }}
+          path: ${{ runner.temp }}/image.tar
+          retention-days: 1
+          compression-level: 1
+
+  e2e:
+    name: E2E shard ${{ matrix.shard }}
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      # The runner image's Android SDK and .NET take most of its disk; the
+      # images loaded into the node need it. In the background, so the setup
+      # below overlaps it.
+      - name: Free disk (background)
+        run: |
+          (sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL; touch "$RUNNER_TEMP/disk-freed") >/dev/null 2>&1 &
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+
+      # caller-tools drives a Go test against the real Qdrant.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: orchestrator/engines/temporal/go.mod
+          cache-dependency-path: orchestrator/engines/temporal/go.sum
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.18.4
+
+      - name: Install skaffold, the temporal CLI and kind
+        run: |
+          mkdir -p "$HOME/.local/bin" && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          curl -fsSLo "$HOME/.local/bin/skaffold" https://storage.googleapis.com/skaffold/releases/v2.18.2/skaffold-linux-amd64
+          curl -fsSL "https://github.com/temporalio/cli/releases/download/v1.4.1/temporal_cli_1.4.1_linux_amd64.tar.gz" | tar -xz -C "$HOME/.local/bin" temporal
+          curl -fsSLo "$HOME/.local/bin/kind" https://github.com/kubernetes-sigs/kind/releases/download/v0.32.0/kind-linux-amd64
+          chmod +x "$HOME/.local/bin/"*
+
+      - run: npm ci
+
+      - name: Create the kind cluster
+        run: kind create cluster --name aktis --wait 120s
+
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: image-*
+          path: ${{ runner.temp }}/images
+
+      - name: Load images into the node
+        run: |
+          while [ ! -f "$RUNNER_TEMP/disk-freed" ]; do sleep 1; done
+          for tar in "$RUNNER_TEMP"/images/*/image.tar; do
+            kind load image-archive "$tar" --name aktis &
+          done
+          wait
+          rm -rf "$RUNNER_TEMP/images"
+          node e2e/scripts/ci-images.mjs --artifacts > "$RUNNER_TEMP/build-artifacts.json"
+
+      # caller-tools' Go test, compiled while the stack comes up rather than
+      # inside the spec's time budget.
+      - name: Warm the Go test build (background)
+        run: |
+          (cd orchestrator/engines/temporal && go test -count=1 -run '^$' ./internal/callertools >/dev/null 2>&1; touch "$RUNNER_TEMP/go-warm") &
+
+      - name: Bring the stack up
+        env:
+          AKTIS_CLUSTER: kind
+          E2E_PREBUILT_ARTIFACTS: ${{ runner.temp }}/build-artifacts.json
+        run: ./e2e/scripts/up.sh
+
+      - name: Run shard ${{ matrix.shard }} of ${{ env.SHARDS }}
+        env:
+          AKTIS_CLUSTER: kind
+          E2E_SUITE: cluster
+        working-directory: e2e
+        run: |
+          # Files split by measured duration (scripts/shard-files.mjs and
+          # shard-timings.json), not vitest's --shard, which splits by count.
+          files=$(npx vitest list --filesOnly --config vitest.config.ts \
+            | node scripts/shard-files.mjs ${{ matrix.shard }} ${{ env.SHARDS }})
+          # No files would mean "every file" to vitest.
+          [ -n "$files" ] || { echo "shard ${{ matrix.shard }} has no files"; exit 0; }
+          mkdir -p "$RUNNER_TEMP/timings"
+          while [ ! -f "$RUNNER_TEMP/go-warm" ]; do sleep 1; done
+          # shellcheck disable=SC2086 # one spec path per word
+          npx vitest run --config vitest.config.ts \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/timings/shard-${{ matrix.shard }}.json" \
+            $files
+
+      # Per-file durations, so `node scripts/shard-files.mjs --update` can
+      # refresh shard-timings.json from a run (e2e/README.md, "Running in CI").
+      - name: Upload spec timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-timings-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/timings
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Collect cluster state
+        if: failure()
+        run: |
+          out="$RUNNER_TEMP/diagnostics"; mkdir -p "$out"
+          kubectl get all,agentruns,toolruns,eventtriggers,eventsources -A -o wide > "$out/objects.txt" 2>&1 || true
+          kubectl get events -A --sort-by=.lastTimestamp > "$out/events.txt" 2>&1 || true
+          for d in $(kubectl -n controller-agent get deploy -o name); do
+            kubectl -n controller-agent logs "$d" --all-containers --tail=2000 > "$out/$(basename "$d").log" 2>&1 || true
+          done
+          kubectl -n controller-agent port-forward svc/fake-openai 18980:80 >/dev/null 2>&1 &
+          sleep 2; curl -s "localhost:18980/_e2e/requests" > "$out/fake-openai-requests.json" || true
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-diagnostics-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/diagnostics
+          retention-days: 7
+
+  result:
+    name: E2E result
+    if: always()
+    needs: [plan, image, e2e]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every shard passed (or nothing but docs changed)
+        run: |
+          echo "plan=${{ needs.plan.result }} run=${{ needs.plan.outputs.run }} image=${{ needs.image.result }} e2e=${{ needs.e2e.result }}"
+          if [ "${{ needs.plan.result }}" = success ] && [ "${{ needs.plan.outputs.run }}" = false ]; then
+            echo "only Markdown changed: no e2e run needed"; exit 0
+          fi
+          [ "${{ needs.e2e.result }}" = success ]

@@ -126,9 +126,14 @@ async function fetchOnce(f: FetchDirective, env: NodeJS.ProcessEnv): Promise<Fet
   });
 }
 
-/** What a runtime holding no real credential would send: a value only the proxy can swap. */
+/**
+ * What a runtime holding no real credential would send: a value only the proxy
+ * can swap. It must carry the proxy's `aktis-placeholder-` prefix (egressproxy
+ * PlaceholderPrefix): a value without it is taken for the client's own
+ * credential and passed through untouched.
+ */
 function placeholder(env: NodeJS.ProcessEnv): string {
-  return env.STUB_FETCH_PLACEHOLDER || "aktis-placeholder";
+  return env.STUB_FETCH_PLACEHOLDER || "aktis-placeholder-stub";
 }
 
 /** A CONNECT tunnel through HTTPS_PROXY (with its userinfo as Proxy-Authorization). */

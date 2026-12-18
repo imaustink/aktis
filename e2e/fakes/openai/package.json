@@ -1,0 +1,14 @@
+{
+  "name": "@aktis/e2e-fake-openai",
+  "private": true,
+  "type": "module",
+  "description": "The OpenAI API stand-in for the e2e suite (see e2e/README.md).",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "bake": "node bake-model.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "4.3.2"
+  }
+}

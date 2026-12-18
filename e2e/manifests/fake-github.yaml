@@ -29,6 +29,35 @@ data:
     // very request a failing assertion is looking for.
     const requests = [];
 
+    // A count of recorded requests that /_e2e/reset never lowers, and the
+    // long-polls waiting on it: GET /_e2e/changes?after=N&wait=MS answers as
+    // soon as anything is recorded past N, so the harness's waits wake on the
+    // event instead of polling for it (e2e/support/changes.ts).
+    let recorded = 0;
+    const waiting = new Set();
+    function record(entry) {
+      requests.push(entry);
+      recorded++;
+      for (const wake of [...waiting]) wake();
+    }
+    function changes(url, res) {
+      const after = Number(url.searchParams.get("after") ?? 0);
+      const wait = Math.min(Number(url.searchParams.get("wait") ?? 0), 50000);
+      if (recorded > after || wait <= 0) return json(res, 200, { seq: recorded });
+      let timer;
+      const wake = () => {
+        clearTimeout(timer);
+        waiting.delete(wake);
+        json(res, 200, { seq: recorded });
+      };
+      timer = setTimeout(wake, wait);
+      waiting.add(wake);
+      res.on("close", () => {
+        clearTimeout(timer);
+        waiting.delete(wake);
+      });
+    }
+
     function json(res, status, body) {
       const payload = JSON.stringify(body);
       res.writeHead(status, { "content-type": "application/json" }).end(payload);
@@ -47,6 +76,7 @@ data:
         // "unstubbed endpoint" the system supposedly called.
         if (url.pathname === "/") return json(res, 200, { ok: true });
         if (url.pathname === "/_e2e/requests") return json(res, 200, requests);
+        if (url.pathname === "/_e2e/changes") return changes(url, res);
         if (url.pathname === "/_e2e/reset") { requests.length = 0; return json(res, 200, { ok: true }); }
 
         // Recorded BEFORE dispatch so the entry exists no matter which branch
@@ -63,7 +93,7 @@ data:
           auth: req.headers.authorization || null,
           at: new Date().toISOString(),
         };
-        requests.push(entry);
+        record(entry);
         const respond = (status, payload) => { entry.status = status; return json(res, status, payload); };
 
         // ── OAuth / device flow (the WEB host, githubBaseUrl) ──────────

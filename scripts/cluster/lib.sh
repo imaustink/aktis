@@ -72,7 +72,11 @@ cluster_load() {
     source "$CLUSTER_LOCAL_ENV"
     from_file="${AKTIS_CLUSTER:-}"
   fi
-  AKTIS_CLUSTER="${from_env:-${from_file:-$(cluster_default_provider)}}"
+  # Exported: the `unset` above also dropped the export, and a script this one
+  # runs (up.sh -> bootstrap-secrets.sh) would otherwise fall back to the
+  # platform default provider and refuse the context it was just given.
+  # Safe to pass down: the child re-runs this check, custom included.
+  export AKTIS_CLUSTER="${from_env:-${from_file:-$(cluster_default_provider)}}"
   # Same rule as guard.ts's customClusterContext: a custom context is only
   # trusted when cluster.local.env itself selects AKTIS_CLUSTER=custom.
   if [[ "$AKTIS_CLUSTER" == custom && "$from_file" != custom ]]; then

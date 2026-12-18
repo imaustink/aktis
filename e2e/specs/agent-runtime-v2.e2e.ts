@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { requireLocalClusterContext } from "../support/guard.js";
 import { claimRuns, cleanupAgentRunsSince, kubectl, kubectlApplyStdin, kubectlJson, runsMark, waitFor } from "../support/k8s.js";
+import { seedAllClaudeCredentials } from "../support/credential-store.js";
 import {
   applyEventTrigger,
   deleteEventFixtures,
@@ -130,6 +131,10 @@ describe("ADR 0065: Agent -> AgentRevision -> a bridged byo run with tools over 
     startedAt = await runsMark();
     // Every run this file starts restates the ID in its goal.
     claimRuns({ kind: "goal", includes: ID });
+    // Event-launched runs act as the gateway's shared subject, and the stub
+    // declares the Claude providers; seeded here rather than inherited from
+    // whichever event spec happened to run earlier in the same cluster.
+    await seedAllClaudeCredentials("client-integration-gateway");
     await kubectlApplyStdin(JSON.stringify(mcpServer));
     await kubectlApplyStdin(JSON.stringify(agent(AGENT, ["echo", "whoami"], ["whoami"])));
     await kubectlApplyStdin(JSON.stringify(agent(DENY_AGENT, ["echo", "boom"])));

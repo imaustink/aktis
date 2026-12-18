@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { requireLocalClusterContext } from "./guard.js";
+import { nextChange, startChangeFeed } from "./changes.js";
 import { shouldRetainArtifacts } from "./retain-on-failure.js";
 
 const exec = promisify(execFile);
@@ -17,7 +18,11 @@ export const NAMESPACE = "controller-agent";
  * machine-wide current-context, which can change mid-run (see guard.ts).
  */
 export function kubectlArgs(args: string[]): string[] {
-  return ["--context", requireLocalClusterContext(), "-n", NAMESPACE, ...args];
+  const pinned = ["--context", requireLocalClusterContext(), "-n", NAMESPACE, ...args];
+  // The guard has passed: this process talks to the local cluster, so start
+  // the change feed waitFor wakes on (support/changes.ts). Once per process.
+  startChangeFeed((rest) => ["--context", requireLocalClusterContext(), "-n", NAMESPACE, ...rest], NAMESPACE);
+  return pinned;
 }
 
 /** Runs kubectl (pinned by `kubectlArgs`) and returns stdout. */
@@ -54,6 +59,9 @@ export async function kubectlApplyStdin(manifest: string): Promise<string> {
  * minikube can take seconds — but finite, for the reason in {@link waitFor}.
  */
 const PROBE_TIMEOUT_MS = 30_000;
+
+/** The least time between two attempts of one waitFor, however often the cluster changes. */
+const MIN_GAP_MS = 250;
 
 /**
  * Races `promise` against `ms`, resolving to `TIMED_OUT` rather than throwing.
@@ -134,7 +142,13 @@ export async function waitFor<T>(
       // a persistent error is far more useful than "condition never met".
       lastError = err;
     }
-    await new Promise((r) => setTimeout(r, intervalMs));
+    // Until the next change in the cluster or a fake (support/changes.ts), or
+    // `intervalMs`, whichever is first -- and never sooner than MIN_GAP_MS
+    // after this attempt started, so a burst of events cannot spin probes.
+    const started = Date.now();
+    await nextChange(Math.max(0, Math.min(intervalMs, deadline - Date.now())));
+    const gap = Math.min(MIN_GAP_MS, intervalMs) - (Date.now() - started);
+    if (gap > 0) await new Promise((r) => setTimeout(r, gap));
   }
   throw new Error(
     `e2e: timed out after ${timeoutMs}ms waiting for ${describe} (${attempts} attempts` +
