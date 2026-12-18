@@ -64,27 +64,51 @@ async function freePort(): Promise<number> {
  * on a loaded machine.
  */
 export async function startFake(manifest: string, requestedPort?: number): Promise<FakeProvider> {
-  const port = requestedPort ?? (await freePort());
   const dir = mkdtempSync(join(tmpdir(), "fake-provider-"));
   const script = join(dir, "server.js");
   writeFileSync(script, extractServer(manifest));
+  return startScript(script, manifest, requestedPort);
+}
 
+/** The fakes with an image of their own (e2e/fakes/<name>), run from their source. */
+export const FAKES = join(dirname(fileURLToPath(import.meta.url)), "..", "fakes");
+
+/**
+ * Starts a fake built as an image (e2e/fakes/<name>/server.mjs) from the same
+ * files the image copies. Its dependencies must be installed in that folder
+ * (`npm ci --no-workspaces --prefix e2e/fakes/<name>`).
+ */
+export async function startFakeImage(name: string, env: Record<string, string> = {}): Promise<FakeProvider> {
+  return startScript(join(FAKES, name, "server.mjs"), `e2e/fakes/${name}`, undefined, env, 60_000);
+}
+
+async function startScript(
+  script: string,
+  label: string,
+  requestedPort?: number,
+  env: Record<string, string> = {},
+  startupMs = 15_000,
+): Promise<FakeProvider> {
+  const port = requestedPort ?? (await freePort());
   const child: ChildProcess = spawn(process.execPath, [script], {
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, PORT: String(port) },
+    env: { ...process.env, ...env, PORT: String(port) },
   });
+  let output = "";
+  child.stdout?.on("data", (d) => (output += d));
+  child.stderr?.on("data", (d) => (output += d));
 
   const origin = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 15_000;
+  const deadline = Date.now() + startupMs;
   for (;;) {
     try {
       if ((await fetch(`${origin}/healthz`)).ok) break;
     } catch {
       /* not listening yet */
     }
-    if (Date.now() > deadline) {
+    if (Date.now() > deadline || child.exitCode !== null) {
       child.kill();
-      throw new Error(`${manifest} did not start on ${port}`);
+      throw new Error(`${label} did not start on ${port}:\n${output.slice(-2000)}`);
     }
     await new Promise((r) => setTimeout(r, 100));
   }

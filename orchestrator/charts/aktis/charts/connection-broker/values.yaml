@@ -140,6 +140,10 @@ embeddings:
   # every collection was built by the same model. Used by corpus-sync; the
   # broker itself no longer embeds.
   model: text-embedding-3-small
+  # The OpenAI-compatible API corpus-sync embeds through. Empty keeps
+  # corpus-sync's own default, https://api.openai.com/v1; set it for Azure
+  # OpenAI, a gateway or proxy, or a local server.
+  baseURL: ""
   apiKeySecret:
     name: ""
     key: apiKey

@@ -17,6 +17,34 @@ const EXCLUSIVE = [
   "specs/event-triggers-verification.e2e.ts",
 ];
 
+/**
+ * Spec files that need no cluster (and no credentials): they drive Go tests,
+ * render charts, or check the harness itself. CI runs them in its quick
+ * no-cluster job (E2E_SUITE=no-cluster) and leaves them out of the cluster
+ * shards (E2E_SUITE=cluster); unset, everything runs.
+ */
+export const NO_CLUSTER = [
+  "specs/broker-contract.e2e.ts",
+  "specs/chat-harness.e2e.ts",
+  "specs/cluster-guard.e2e.ts",
+  "specs/fake-confluence-fidelity.e2e.ts",
+  "specs/fake-gdrive-fidelity.e2e.ts",
+  "specs/fake-openai-fidelity.e2e.ts",
+  "specs/fake-slack-fidelity.e2e.ts",
+  "specs/mcp-broker-contract.e2e.ts",
+  "specs/rbac-parity.e2e.ts",
+  "specs/values-duplicate-keys.e2e.ts",
+  "specs/waitfor-guard.e2e.ts",
+];
+
+const SUITE = process.env.E2E_SUITE ?? "all";
+if (!["all", "cluster", "no-cluster"].includes(SUITE)) {
+  throw new Error(`E2E_SUITE must be all, cluster or no-cluster, not ${SUITE}`);
+}
+const ALL = ["specs/**/*.e2e.ts"];
+const included = SUITE === "no-cluster" ? NO_CLUSTER : ALL;
+const excluded = SUITE === "cluster" ? NO_CLUSTER : [];
+
 export default defineConfig({
   test: {
     // Registers the global afterEach that lets a FAILED spec file keep its
@@ -55,8 +83,8 @@ export default defineConfig({
         extends: true,
         test: {
           name: "concurrent",
-          include: ["specs/**/*.e2e.ts"],
-          exclude: EXCLUSIVE,
+          include: included,
+          exclude: [...EXCLUSIVE, ...excluded],
           sequence: { groupOrder: 0 },
         },
       },
@@ -64,7 +92,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "exclusive",
-          include: EXCLUSIVE,
+          include: SUITE === "no-cluster" ? [] : EXCLUSIVE,
           sequence: { groupOrder: 1 },
         },
       },

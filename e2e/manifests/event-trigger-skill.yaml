@@ -42,3 +42,7 @@ spec:
         E2E-CI-SKILL-RECEIPT job=<job name>
 
     Output nothing else.
+
+    <!-- fake-openai: {"plan": [
+      {"then": {"respond": "E2E-CI-SKILL-RECEIPT job={{request:/CI job \"([^\"]+)\"/}}"}}
+    ]} -->

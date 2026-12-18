@@ -47,7 +47,7 @@ Third-party services are stubbed; nothing else is.
 | Whatever a `reply.http` posts to | `fake-sink` in-cluster recorder (`manifests/fake-sink.yaml`) | Records the raw body + headers so a spec recomputes `x-event-signature` over the exact bytes sent. Pointed at via the triggers' literal `reply.http.url`, patched in by `e2e/manifests/event-triggers` -- no product code knows it exists. |
 | A public web page (web-fetch's target) | Real `https://example.com/`, skippable with `E2E_NO_EGRESS=1` | web-fetch's SSRF guard refuses every cluster-internal address by design, so "the reply carries the fetched page" has no hermetic version. The hermetic half asserts the guard REFUSES fake-sink's page. |
 | Anthropic / Claude Code CLI | `stub-agent` image (`orchestrator/apps/stub-agent`) | A real agent run needs a real paid credential and makes the test slow and nondeterministic — and in a cluster holding no credential it never reaches a terminal phase at all, which is why the happy-path spec was once skipped. The stub speaks the **real** agent protocol (HTTP to the engine gateway, docs/adr/0064) and declares the **same** `identityProviders` as the agent it stands in for, so everything between the webhook and the reply — routing, RBAC, the identity gate (including its refusal to launch), AgentRun creation, secret injection, the callback — is exercised for real. |
-| OpenAI (planner/selector) | Real, against the dev key | Routing decisions are part of what we're testing. Tests assert on deterministic `EventTrigger` dispatch (a forced `agentRef`/`skillRef`/`toolRef`) rather than on RAG retrieval, so model nondeterminism doesn't make them flaky. |
+| OpenAI (planner, gates, selectors, every embedding) | `fake-openai` (`fakes/openai`, deployed by `up.sh`) | The suite must run in CI on any PR with no key, and decide the same way every run. Answers come from a policy that reads the same prompts the real model reads; fixtures the suite owns script it outright; embeddings come from a real local model. See [fake-openai](#fake-openai-stands-in-for-the-openai-api). |
 
 The line is: **stub what we don't own and can't make deterministic; run
 everything we do own for real.** A happy-path test that stubbed the
@@ -106,7 +106,13 @@ session state since docs/adr/0064 -- through the CLI (`support/temporal.ts`). Se
 the three `fake-*-fidelity` specs -- drive Go tests (`support/go-test.ts`),
 because the code they check is Go (docs/adr/0056, 0063).
 `fake-gdrive-fidelity` also needs poppler's `pdftotext` on PATH
-(`brew install poppler`), the broker's PDF extractor.
+(`brew install poppler`), the broker's PDF extractor. `fake-openai-fidelity`
+runs the fake from its source, so install it once:
+`npm ci --no-workspaces --prefix e2e/fakes/openai && node e2e/fakes/openai/bake-model.mjs`.
+
+No API key is needed: OpenAI is `fake-openai` (below). A cluster brought up
+before it existed keeps its old `agent-orchestrator-secrets`, which is harmless
+-- nothing reads the key from there any more.
 
 Spec **files run concurrently** against the one cluster; the tests inside a
 file stay serial (`maxConcurrency: 1`). Two phases (`vitest.config.ts`):
@@ -135,6 +141,72 @@ go through it:
 Other knobs: `E2E_NO_EGRESS=1` skips the one spec that needs the public
 internet; `E2E_SKIP_WEB_FETCH_BUILD=1` skips building the web-fetch image in
 `up.sh`; `E2E_KEEP_AGENT_RUNS=1` keeps AgentRuns after a green run.
+
+## Running in CI
+
+`.github/workflows/e2e.yml` runs the cluster specs on every pull request,
+with no secrets:
+
+1. **plan** reads the image list from skaffold.yaml's `e2e` profile
+   (`scripts/ci-images.mjs`), plus the two `up.sh` builds itself;
+2. **image** builds every one of them at once, one job each, through its own
+   buildx cache (warmed by main's runs);
+3. **e2e** shards the cluster spec files across runners, each with its own kind
+   cluster: the images are side-loaded, `up.sh` runs with
+   `E2E_PREBUILT_ARTIFACTS` (deploy only, nothing rebuilt), and vitest runs its
+   `--shard`. A failing shard uploads the cluster's objects, events, logs and
+   fake-openai's call log;
+4. **E2E result** is the one check to require.
+
+The cluster-free specs (`NO_CLUSTER` in `vitest.config.ts`) run in ci.yml's
+`E2E (no cluster)` job instead, all at once: `E2E_SUITE=no-cluster npm run e2e -w e2e`.
+
+## fake-openai stands in for the OpenAI API
+
+Everything that would call OpenAI -- the engine's planner, gates and
+selectors, catalog-sync, corpus-sync, the orchestrator's caller-tool index --
+reaches `fake-openai` through the `OPENAI_BASE_URL` each already reads
+(`values-e2e.yaml`). The stack's `OPENAI_API_KEY` is a placeholder.
+
+**Chat.** Every model call the engine makes is a structured completion with a
+named schema (`select_delegate`, `plan_action`, `tool_fit`, ...), and
+`fakes/openai/policy.mjs` has a policy per schema that reads the prompt the
+engine built. An answer is checked against the schema the request sent before
+it goes back; a schema with no policy is a 500 naming the file to edit, never a
+silent default. Behaviour comes from two places:
+
+- **Directives**, for fixtures the suite owns. A Skill's markdown may carry
+  `<!-- fake-openai: {"plan": [{"if": {...}, "then": {...}}]} -->`, which a real
+  model ignores and the fake follows exactly: `then` is `call` (with `input`),
+  `respond` or `finish`; `if` tests `steps` (0 or "any"), `last`
+  ("succeeded"/"failed"), `hasTool`, `noTool`, `requestMatches`. Templates take
+  `{{request}}`, `{{result}}` and `{{request:/regex/}}` (first group). See
+  `manifests/caller-tool-skills.yaml`. A spec that needs a particular decision
+  should own a fixture with a directive, not tune the heuristics.
+- **Heuristics**, for what the product ships: a candidate the request names
+  wins; otherwise relevance is the mean of semantic similarity and word overlap,
+  over a threshold. A skill's first step calls its tool with the request; later
+  steps answer by quoting what the tools returned.
+
+**Embeddings** are real: all-MiniLM-L6-v2, baked into the image (no network at
+runtime), zero-padded to the engine's 1536 dimensions, which keeps cosine
+similarity as computed. Recorded vectors would miss whenever a corpus fixture,
+chunker or description changed.
+
+**Waiting on it.** `GET /_e2e/requests?after=N&wait=MS&schema=S` long-polls the
+call log, so a spec can wait for "the planner decided" instead of polling.
+
+**Held to the real thing, two ways:**
+
+- `specs/fake-openai-fidelity.e2e.ts` (no cluster) runs the engine's real
+  activities against the fake, so a reworded prompt the fake can no longer read
+  fails there in seconds -- the directives in the fixture manifests included.
+- `scripts/record-openai.sh` runs the suite against the REAL API (with your key,
+  passed to the fake-openai pod only), keeping every exchange in
+  `fakes/openai/recordings/chat.jsonl`. `node fakes/openai/agreement.mjs`
+  replays those requests through today's policy and reports, per schema, how
+  often it decides what the real model decided. Re-record after a prompt or
+  catalog change you want the heuristics checked against.
 
 ## Layout
 
@@ -185,7 +257,11 @@ specs/
   egress.e2e.ts           egress proxy: an injected credential, a tunnelled origin, a refused one,
                           and (on a node that enforces NetworkPolicy; skipped on ferry shared
                           nodes) the NetworkPolicy stopping a direct connection (ADR 0065 §5)
+fakes/
+  openai/                   the OpenAI stand-in (its own image): server, policy, schema check,
+                            local embeddings, recordings + agreement report
 manifests/
+  fake-openai.yaml          Deployment + Service for fakes/openai (mode replaced at apply)
   fake-github.yaml          in-cluster GitHub API stub (Deployment + Service + script)
   fake-sink.yaml            in-cluster recorder for reply.http + a static page web-fetch must refuse
   fake-https-echo.yaml      HTTPS upstream for egress.e2e.ts: echoes the Authorization header it got
@@ -275,13 +351,10 @@ move.
 Two things worth knowing before editing it:
 
 - **It seeds two Skill CRs, and the planner decision is deliberately made
-  deterministic.** Whether the planner *calls* a caller tool is a real OpenAI
-  decision, and this suite's rule is to assert on deterministic dispatch rather
-  than model judgement. A skill's markdown is trusted system-prompt content — the
-  strongest lever over that decision short of faking the planner — so
-  `manifests/caller-tool-skills.yaml` instructs one skill to always call the
-  caller's tool and gives its `allowCallerTools: false` twin an explicit
-  no-tool branch to take instead. Asserting that branch (not merely "no tool call
+  deterministic.** `manifests/caller-tool-skills.yaml` instructs one skill to
+  always call the caller's tool and gives its `allowCallerTools: false` twin an
+  explicit no-tool branch to take instead -- in prose for a real model, and in a
+  `fake-openai` directive for the fake (the suite's default). Asserting that branch (not merely "no tool call
   happened") is what separates the gate working from the model declining anyway.
   Both descriptions are narrow to the point of uselessness so they can't win
   retrieval in other specs, and `afterAll` deletes them.

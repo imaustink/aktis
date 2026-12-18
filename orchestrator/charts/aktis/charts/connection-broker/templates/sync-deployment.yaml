@@ -58,6 +58,10 @@ spec:
             {{- end }}
             - name: EMBEDDING_MODEL
               value: {{ .Values.embeddings.model | quote }}
+            {{- with .Values.embeddings.baseURL }}
+            - name: OPENAI_BASE_URL
+              value: {{ . | quote }}
+            {{- end }}
             - name: OPENAI_API_KEY
               valueFrom:
                 secretKeyRef:

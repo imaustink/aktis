@@ -47,6 +47,13 @@ spec:
        battery level it reported, quoting the number exactly as given.
 
     Never answer without having called the tool first.
+
+    <!-- fake-openai: {"plan": [
+      {"if": {"steps": 0, "hasTool": "caller:get_device_battery"},
+       "then": {"call": "caller:get_device_battery", "input": {"serial": "{{request:/\\b(SN-\\d+)\\b/}}"}}},
+      {"if": {"last": "succeeded"},
+       "then": {"respond": "The device reports a battery level of {{result}}."}}
+    ]} -->
   # allowCallerTools deliberately UNSET -- the default, and the case that must
   # mean "allowed" (docs/adr/0035 §4). An explicit `true` here would make the
   # spec pass without exercising the unset-means-allowed path at all, which is
@@ -72,6 +79,12 @@ spec:
 
     If no such tool is available, reply with exactly:
     SEALED_RACK_NO_TOOL
+
+    <!-- fake-openai: {"plan": [
+      {"if": {"steps": 0, "hasTool": "caller:get_device_battery"},
+       "then": {"call": "caller:get_device_battery", "input": {"serial": "{{request:/\\b(SN-\\d+)\\b/}}"}}},
+      {"then": {"respond": "SEALED_RACK_NO_TOOL"}}
+    ]} -->
   # The point of this fixture: identical instructions to the skill above, but
   # caller tools are refused, so the planner never sees the tool it is being told
   # to call and takes the no-tool branch instead. Asserting the branch (rather

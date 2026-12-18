@@ -24,6 +24,10 @@
 # Idempotent: safe to re-run after a failure or a code change.
 #
 # E2E_SKIP_WEB_FETCH_BUILD=1 skips building the web-fetch Tool image (see below).
+#
+# E2E_PREBUILT_ARTIFACTS=<file> builds NOTHING: every image is already on the
+# cluster's nodes (CI loads them; e2e/scripts/ci-images.mjs lists them and
+# writes this skaffold build-artifacts file), and skaffold only deploys.
 
 set -euo pipefail
 
@@ -76,6 +80,18 @@ kubectl apply -n "$NS" -f "$REPO_ROOT/e2e/manifests/temporal-dev-server.yaml" >/
 kubectl -n "$NS" wait --for=condition=Available --timeout=120s deploy/temporal-dev-server >/dev/null
 echo "  ✓ temporal-dev-server"
 
+step "Building and deploying the OpenAI stand-in (e2e/fakes/openai)..."
+# Before the release: catalog-sync embeds the catalog as soon as it starts, and
+# the planner's first turn follows. Everything that would call OpenAI calls
+# this instead (values-e2e.yaml), so the suite needs no key. E2E_OPENAI_MODE=
+# record is for e2e/scripts/record-openai.sh only.
+if [[ -z "${E2E_PREBUILT_ARTIFACTS:-}" ]]; then
+  (cd "$REPO_ROOT" && ./scripts/cluster/build-image.sh -t fake-openai:e2e -f e2e/fakes/openai/Dockerfile e2e/fakes/openai >/dev/null)
+fi
+sed "s/REPLACED_MODE/${E2E_OPENAI_MODE:-replay}/" "$REPO_ROOT/e2e/manifests/fake-openai.yaml" | kubectl apply -n "$NS" -f - >/dev/null
+kubectl -n "$NS" rollout status deploy/fake-openai --timeout=180s >/dev/null
+echo "  ✓ fake-openai (${E2E_OPENAI_MODE:-replay})"
+
 step "Deploying the fake providers (e2e/manifests/fake-*.yaml)..."
 # The connection-broker is pointed at this by values-e2e.yaml. It must exist
 # BEFORE the release, or the first sync CronJob fires against a Service with no
@@ -107,8 +123,8 @@ step "Building the web-fetch Tool image into the cluster..."
 # run sits in ErrImageNeverPull/ImagePullBackOff and the spec times out naming
 # neither. Built through the same provider hook skaffold's artifacts use; run
 # Jobs pull IfNotPresent.
-if [[ "${E2E_SKIP_WEB_FETCH_BUILD:-}" == "1" ]]; then
-  echo "  - skipped (E2E_SKIP_WEB_FETCH_BUILD=1)"
+if [[ "${E2E_SKIP_WEB_FETCH_BUILD:-}" == "1" || -n "${E2E_PREBUILT_ARTIFACTS:-}" ]]; then
+  echo "  - skipped (prebuilt, or E2E_SKIP_WEB_FETCH_BUILD=1)"
 else
   (cd "$REPO_ROOT" && ./scripts/cluster/build-image.sh -t web-fetch:latest -f catalog/tools/web-fetch/Dockerfile . >/dev/null)
   echo "  ✓ web-fetch:latest"
@@ -169,7 +185,11 @@ step "Building images and deploying (skaffold profile: e2e)..."
 if [[ "${AKTIS_CLUSTER:-}" == ferry ]]; then
   export AKTIS_EGRESS_VERIFY_SOURCE_IP="${AKTIS_EGRESS_VERIFY_SOURCE_IP:-false}"
 fi
-"$REPO_ROOT/scripts/cluster/cluster.sh" skaffold run -p e2e --tolerate-failures-until-deadline
+if [[ -n "${E2E_PREBUILT_ARTIFACTS:-}" ]]; then
+  "$REPO_ROOT/scripts/cluster/cluster.sh" skaffold deploy -p e2e --build-artifacts="$E2E_PREBUILT_ARTIFACTS" --tolerate-failures-until-deadline
+else
+  "$REPO_ROOT/scripts/cluster/cluster.sh" skaffold run -p e2e --tolerate-failures-until-deadline
+fi
 
 step "Applying the example EventSources/EventTriggers..."
 # examples/event-triggers is not in any chart (ADR 0048); the suite runs the
