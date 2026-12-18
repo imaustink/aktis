@@ -12,13 +12,16 @@ name: E2E
 #           (nothing is rebuilt), running a slice of the spec files
 #   result  one check to require, green only when every shard is
 #
+# Every PR gets a run, so the required check always reports. A PR that changes
+# only Markdown is decided in `plan` and skips the rest, and `result` passes
+# it. A workflow-level paths-ignore would never report, and the PR would wait
+# on the check forever.
+#
 # The cluster-free specs run in ci.yml's quick no-cluster job instead.
 
 on:
   pull_request:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
   # main's runs keep the per-image build caches warm; a PR's build reads them.
   push:
     branches: [main]
@@ -40,10 +43,23 @@ jobs:
   plan:
     name: Plan images
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # paths-filter lists a PR's files through the API
     outputs:
       images: ${{ steps.images.outputs.images }}
+      run: ${{ github.event_name != 'pull_request' || steps.changes.outputs.code == 'true' }}
     steps:
       - uses: actions/checkout@v5
+      - uses: dorny/paths-filter@v3
+        id: changes
+        if: github.event_name == 'pull_request'
+        with:
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
@@ -57,6 +73,7 @@ jobs:
   image:
     name: Image ${{ matrix.image }}
     needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: true
@@ -212,7 +229,10 @@ jobs:
     needs: [plan, image, e2e]
     runs-on: ubuntu-latest
     steps:
-      - name: Every shard passed
+      - name: Every shard passed (or nothing but docs changed)
         run: |
-          echo "plan=${{ needs.plan.result }} image=${{ needs.image.result }} e2e=${{ needs.e2e.result }}"
+          echo "plan=${{ needs.plan.result }} run=${{ needs.plan.outputs.run }} image=${{ needs.image.result }} e2e=${{ needs.e2e.result }}"
+          if [ "${{ needs.plan.result }}" = success ] && [ "${{ needs.plan.outputs.run }}" = false ]; then
+            echo "only Markdown changed: no e2e run needed"; exit 0
+          fi
           [ "${{ needs.e2e.result }}" = success ]

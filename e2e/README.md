@@ -156,7 +156,8 @@ with no secrets:
    `E2E_PREBUILT_ARTIFACTS` (deploy only, nothing rebuilt), and vitest runs
    that shard's files. A failing shard uploads the cluster's objects, events,
    logs and fake-openai's call log;
-4. **E2E result** is the one check to require.
+4. **E2E result** is the one check to require. Every PR gets a run; one that
+   changes only Markdown is passed by `plan` without building or deploying.
 
 Shards are split by measured duration, not file count:
 `scripts/shard-files.mjs` places files longest-first on the shard that would
