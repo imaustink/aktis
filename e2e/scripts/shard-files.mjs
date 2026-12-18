@@ -65,7 +65,8 @@ export function durationsFrom(reports) {
   const out = {};
   for (const report of reports) {
     for (const r of report.testResults ?? []) {
-      const file = relative(E2E, r.name);
+      // Keyed from specs/ on: the report holds the runner's absolute paths.
+      const file = r.name.match(/(?:^|\/)(specs\/.+)$/)?.[1] ?? relative(E2E, r.name);
       const ms = (r.endTime ?? 0) - (r.startTime ?? 0);
       if (ms > 0) out[file] = Math.round(ms / 100) / 10;
     }
