@@ -331,6 +331,37 @@ func TestDecodeAgentRevision(t *testing.T) {
 	require.Equal(t, []string{"openwebui:alice"}, d.AllowedPrincipals)
 }
 
+// A revision's identity providers are its runtime's: the compiler writes
+// them to spec.runtime.identityProviders, and spec.identity holds only the
+// Agent's mode. Reading them from spec.identity launched every run with no
+// model credential (a claudeCode run's egress proxy then had nothing to
+// inject for api.anthropic.com).
+func TestDecodeAgentRevisionIdentity(t *testing.T) {
+	rev := revisionCR("swe-abc", "swe", true, map[string]any{
+		"runtime":  map[string]any{"name": "claude-code", "type": "claudeCode", "identityProviders": []any{"claude", "claude-remote", "github"}},
+		"catalog":  map[string]any{"description": "writes code"},
+		"access":   map[string]any{"allowedRoles": []any{"writer"}},
+		"identity": map[string]any{"defaultIdentity": "hybrid", "allowedIdentities": []any{"agent", "hybrid"}},
+	})
+	d, err := catalog.DecodeAgentRevision(agentCR("swe", "swe-abc"), rev)
+	require.NoError(t, err)
+	require.Equal(t, []string{"claude", "claude-remote", "github"}, d.IdentityProviders)
+	require.Equal(t, "hybrid", d.DefaultIdentity)
+	require.Equal(t, []string{"agent", "hybrid"}, d.AllowedIdentities)
+
+	// An Agent that sets no mode has no identity block; its runtime's
+	// providers still apply.
+	rev = revisionCR("swe-def", "swe", true, map[string]any{
+		"runtime": map[string]any{"name": "claude-code", "type": "claudeCode", "identityProviders": []any{"claude-remote"}},
+		"catalog": map[string]any{"description": "writes code"},
+		"access":  map[string]any{"allowedRoles": []any{"writer"}},
+	})
+	d, err = catalog.DecodeAgentRevision(agentCR("swe", "swe-def"), rev)
+	require.NoError(t, err)
+	require.Equal(t, []string{"claude-remote"}, d.IdentityProviders)
+	require.Empty(t, d.DefaultIdentity)
+}
+
 // No Ready serving revision, nothing to launch: the Agent is not offered.
 func TestDecodeAgentRevisionRefusesWhatCannotLaunch(t *testing.T) {
 	spec := func() map[string]any {

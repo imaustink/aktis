@@ -142,6 +142,10 @@ type agentRevisionObject struct {
 		} `json:"agent"`
 		Runtime struct {
 			Type string `json:"type"`
+			// identityProviders are the AgentRuntime's (the model credential
+			// and the systems its runs act on); the revision's identity block
+			// is only the Agent's mode (docs/crds.md, AgentRevision).
+			IdentityProviders []string `json:"identityProviders,omitempty"`
 		} `json:"runtime"`
 		Catalog      catalogSpec `json:"catalog"`
 		SystemPrompt string      `json:"systemPrompt,omitempty"`
@@ -185,7 +189,6 @@ type agentRevisionObject struct {
 		ApprovalTimeoutSeconds int32           `json:"approvalTimeoutSeconds,omitempty"`
 		Access                 accessSpec      `json:"access"`
 		Identity               *struct {
-			IdentityProviders []string `json:"identityProviders,omitempty"`
 			DefaultIdentity   string   `json:"defaultIdentity,omitempty"`
 			AllowedIdentities []string `json:"allowedIdentities,omitempty"`
 		} `json:"identity,omitempty"`
@@ -538,8 +541,8 @@ func DecodeAgentRevision(agent, rev *unstructured.Unstructured) (AgentDescriptor
 		}
 		d.Model = ref
 	}
+	d.IdentityProviders = spec.Runtime.IdentityProviders
 	if id := spec.Identity; id != nil {
-		d.IdentityProviders = id.IdentityProviders
 		d.DefaultIdentity = id.DefaultIdentity
 		d.AllowedIdentities = id.AllowedIdentities
 	}
