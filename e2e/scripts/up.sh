@@ -295,8 +295,13 @@ step "Waiting for the stack to be ready..."
 # `helm --wait` already gates on this, but it is re-checked explicitly so a
 # partially-ready cluster fails HERE with a readable pod list rather than
 # inside a test's waitFor timeout, where it looks like a product bug.
-kubectl -n "$NS" wait --for=condition=Available --timeout=300s \
-  deploy/agent-orchestrator deploy/agent-controller-integration-gateway
+# Everything, not just the entry points: in CI qdrant once came up a minute
+# late, the engine worker and catalog-sync sat in crash back-off waiting for
+# it, and the first specs found agents "not visible" and empty KB retrieval.
+kubectl -n "$NS" wait --for=condition=Available --timeout=300s deploy --all
+for sts in $(kubectl -n "$NS" get statefulset -o name); do
+  kubectl -n "$NS" rollout status "$sts" --timeout=300s
+done
 
 step "Pre-pulling agent images onto every node..."
 # Every agent run's FIRST pod on a node pulls and extracts its image there.
