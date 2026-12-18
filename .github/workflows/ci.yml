@@ -349,6 +349,16 @@ jobs:
           npm ci --no-workspaces --no-audit --no-fund --prefix e2e/fakes/openai
           node e2e/fakes/openai/bake-model.mjs
 
+      # The Go packages these specs drive, compiled once up front. Several
+      # specs run `go test` at the same moment; on a cold build cache each of
+      # those compiles the same dependency graph in parallel on four cores and
+      # outlasts go-test.ts's bound (spawnSync go ETIMEDOUT). Compiled here,
+      # with Go's own parallelism, every spec's `go test` only links.
+      - name: Warm the Go test build
+        run: |
+          (cd orchestrator/engines/temporal && go test -count=1 -run '^$' ./internal/broker/... ./internal/callertools ./internal/facade ./internal/temporal/activities >/dev/null)
+          (cd orchestrator/apps/mcp-broker && go test -count=1 -run '^$' . >/dev/null)
+
       # Every e2e spec that needs no cluster and no credentials, at once
       # (vitest.config.ts NO_CLUSTER; the cluster specs run in e2e.yml). Each
       # exists because something shipped broken that only it would have caught:

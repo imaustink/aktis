@@ -144,6 +144,12 @@ jobs:
           rm -rf "$RUNNER_TEMP/images"
           node e2e/scripts/ci-images.mjs --artifacts > "$RUNNER_TEMP/build-artifacts.json"
 
+      # caller-tools' Go test, compiled while the stack comes up rather than
+      # inside the spec's time budget.
+      - name: Warm the Go test build (background)
+        run: |
+          (cd orchestrator/engines/temporal && go test -count=1 -run '^$' ./internal/callertools >/dev/null 2>&1; touch "$RUNNER_TEMP/go-warm") &
+
       - name: Bring the stack up
         env:
           AKTIS_CLUSTER: kind
@@ -155,7 +161,9 @@ jobs:
           AKTIS_CLUSTER: kind
           E2E_SUITE: cluster
         working-directory: e2e
-        run: npx vitest run --config vitest.config.ts --shard=${{ matrix.shard }}/${{ env.SHARDS }}
+        run: |
+          while [ ! -f "$RUNNER_TEMP/go-warm" ]; do sleep 1; done
+          npx vitest run --config vitest.config.ts --shard=${{ matrix.shard }}/${{ env.SHARDS }}
 
       - name: Collect cluster state
         if: failure()
