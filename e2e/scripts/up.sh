@@ -45,6 +45,20 @@ cluster_up
 # Everything below creates and deletes objects in whatever kubectl points at.
 cluster_require_context
 
+step "Adding the charts' Helm repositories..."
+# skaffold builds the umbrella chart's dependencies with `helm dependency
+# build`, which needs every https repository the charts name already added --
+# true on a machine that once ran it by hand, never on a fresh one (a CI
+# runner): "no repository definition for https://helm.openwebui.com/".
+# Named by URL hash, so this never renames or clobbers a repo you added.
+grep -rhoE 'repository: *"?https://[^" ]+' "$REPO_ROOT/orchestrator/charts" --include=Chart.yaml \
+  | sed -E 's/repository: *"?//' | sort -u | while read -r url; do
+  if ! helm repo list -o json 2>/dev/null | grep -q "\"url\":\"${url%/}/\?\""; then
+    helm repo add "aktis-$(printf '%s' "$url" | shasum | cut -c1-8)" "$url" >/dev/null
+    echo "  ✓ $url"
+  fi
+done
+
 step "Fetching nested subchart dependencies (Helm won't recurse into these)..."
 # The top-level chart's deps are handled by skaffold (skipBuildDependencies:
 # false). This is the nested one it cannot see -- see note 1 in the header.
