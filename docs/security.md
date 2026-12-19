@@ -85,7 +85,7 @@ recommended run contract ([run.sh](../catalog/tools/recipe-scraper/run.sh)):
 
 | Flag | Purpose |
 | ---- | ------- |
-| `USER pwuser` (in image) | never runs as root |
+| `USER node` (in image) | never runs as root |
 | `--cap-drop ALL` | drops all Linux capabilities |
 | `--security-opt no-new-privileges` | blocks privilege escalation |
 | `--read-only` | immutable root filesystem |

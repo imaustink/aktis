@@ -107,42 +107,38 @@ build:
     - image: localtool-executor-node
       context: orchestrator/sidecars/localtool-executor
       custom:
-        buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg BASE_IMAGE=node:24-bookworm-slim --build-arg RUNTIME=node
+        buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg RUNTIME=node
         dependencies:
           dockerfile:
             path: Dockerfile
             buildArgs:
-              BASE_IMAGE: node:24-bookworm-slim
               RUNTIME: node
     - image: localtool-executor-python
       context: orchestrator/sidecars/localtool-executor
       custom:
-        buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg BASE_IMAGE=python:3.12-slim-bookworm --build-arg RUNTIME=python
+        buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg RUNTIME=python
         dependencies:
           dockerfile:
             path: Dockerfile
             buildArgs:
-              BASE_IMAGE: python:3.12-slim-bookworm
               RUNTIME: python
     - image: localtool-executor-go
       context: orchestrator/sidecars/localtool-executor
       custom:
-        buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg BASE_IMAGE=golang:1.24-bookworm --build-arg RUNTIME=go
+        buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg RUNTIME=go
         dependencies:
           dockerfile:
             path: Dockerfile
             buildArgs:
-              BASE_IMAGE: golang:1.24-bookworm
               RUNTIME: go
     - image: localtool-executor-shell
       context: orchestrator/sidecars/localtool-executor
       custom:
-        buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg BASE_IMAGE=debian:bookworm-slim --build-arg RUNTIME=shell
+        buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg RUNTIME=shell
         dependencies:
           dockerfile:
             path: Dockerfile
             buildArgs:
-              BASE_IMAGE: debian:bookworm-slim
               RUNTIME: shell
 
 manifests: {}
@@ -348,42 +344,38 @@ profiles:
         - image: localtool-executor-node
           context: orchestrator/sidecars/localtool-executor
           custom:
-            buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg BASE_IMAGE=node:24-bookworm-slim --build-arg RUNTIME=node
+            buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg RUNTIME=node
             dependencies:
               dockerfile:
                 path: Dockerfile
                 buildArgs:
-                  BASE_IMAGE: node:24-bookworm-slim
                   RUNTIME: node
         - image: localtool-executor-python
           context: orchestrator/sidecars/localtool-executor
           custom:
-            buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg BASE_IMAGE=python:3.12-slim-bookworm --build-arg RUNTIME=python
+            buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg RUNTIME=python
             dependencies:
               dockerfile:
                 path: Dockerfile
                 buildArgs:
-                  BASE_IMAGE: python:3.12-slim-bookworm
                   RUNTIME: python
         - image: localtool-executor-go
           context: orchestrator/sidecars/localtool-executor
           custom:
-            buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg BASE_IMAGE=golang:1.24-bookworm --build-arg RUNTIME=go
+            buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg RUNTIME=go
             dependencies:
               dockerfile:
                 path: Dockerfile
                 buildArgs:
-                  BASE_IMAGE: golang:1.24-bookworm
                   RUNTIME: go
         - image: localtool-executor-shell
           context: orchestrator/sidecars/localtool-executor
           custom:
-            buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg BASE_IMAGE=debian:bookworm-slim --build-arg RUNTIME=shell
+            buildCommand: ../../../scripts/cluster/build-image.sh -f Dockerfile --build-arg RUNTIME=shell
             dependencies:
               dockerfile:
                 path: Dockerfile
                 buildArgs:
-                  BASE_IMAGE: debian:bookworm-slim
                   RUNTIME: shell
     deploy:
       helm:

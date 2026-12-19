@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # egress-proxy: the aktis egress proxy (cmd/egress-proxy, internal/egressproxy;
 # docs/adr/0065 §5). The only way out of an agent pod when egress enforcement
 # is on: allows the run's origins, tunnels destinations without auth, and
@@ -7,17 +8,27 @@
 # credentials agent pods no longer hold.
 #
 #   ./scripts/cluster/build-image.sh -t egress-proxy:latest -f orchestrator/engines/temporal/Dockerfile.egress-proxy orchestrator/engines/temporal
-FROM golang:1.26-alpine AS build
+# Compiled on the BUILD machine's own arch and cross-compiled to the target
+# (CGO is off, so Go needs nothing more): a linux/amd64 image built on an arm64
+# Mac or runner never runs the compiler under QEMU. The cache mounts keep the
+# module download and compiled packages between builds, and are shared by every
+# Dockerfile in this module, so building the second service reuses the first's
+# work. -s -w drops the symbol table and DWARF (a third of the binary); panics
+# keep their stack traces.
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS build
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/egress-proxy ./cmd/egress-proxy
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w" -o /out/egress-proxy ./cmd/egress-proxy
 
 # distroless/static ships the Mozilla roots at /etc/ssl/certs/ca-certificates.crt:
 # the proxy verifies upstreams with them and publishes them, with its own CA,
 # as the CA ConfigMap's bundle.crt (SYSTEM_ROOTS_FILE).
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=build /out/egress-proxy /egress-proxy
 USER 65532:65532
 EXPOSE 3128 9090

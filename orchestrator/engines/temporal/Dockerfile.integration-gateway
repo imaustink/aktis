@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # integration-gateway: relays EventSource webhooks and cron ticks to
 # agent-orchestrator, runs each accepted event's run as a Temporal workflow,
 # and serves the identity-link, Claude credential and Connections flows
@@ -8,18 +9,28 @@
 #   ./scripts/cluster/build-image.sh -t integration-gateway:latest -f orchestrator/engines/temporal/Dockerfile.integration-gateway orchestrator/engines/temporal
 #
 # Long-lived, low-privilege service (docs/security.md).
-FROM golang:1.26-alpine AS build
+# Compiled on the BUILD machine's own arch and cross-compiled to the target
+# (CGO is off, so Go needs nothing more): a linux/amd64 image built on an arm64
+# Mac or runner never runs the compiler under QEMU. The cache mounts keep the
+# module download and compiled packages between builds, and are shared by every
+# Dockerfile in this module, so building the second service reuses the first's
+# work. -s -w drops the symbol table and DWARF (a third of the binary); panics
+# keep their stack traces.
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS build
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/integration-gateway ./cmd/integration-gateway
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w" -o /out/integration-gateway ./cmd/integration-gateway
 
 # The runtime is Node ONLY to host the Claude Code CLI that the per-user
 # setup-token flow drives (docs/adr/0027): @anthropic-ai/claude-code requires
 # Node >=22. The gateway itself is the static Go binary; there is no
 # node_modules and no node-pty (the Go flow allocates its own PTY).
-FROM node:22-bookworm-slim AS runtime
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS runtime
 
 ARG CLAUDE_CODE_VERSION=2.1.218
 

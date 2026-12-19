@@ -14,12 +14,12 @@
 ############################
 # Build stage
 ############################
-FROM node:22-bookworm-slim AS build
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
 WORKDIR /repo
 
 COPY package.json package-lock.json* ./
 COPY orchestrator/apps/fake-mcp-server/package.json orchestrator/apps/fake-mcp-server/package.json
-RUN npm ci --workspace=fake-mcp-server --include-workspace-root
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund --workspace=fake-mcp-server --include-workspace-root
 
 COPY orchestrator/apps/fake-mcp-server/tsconfig.json orchestrator/apps/fake-mcp-server/tsconfig.json
 COPY orchestrator/apps/fake-mcp-server/src orchestrator/apps/fake-mcp-server/src
@@ -29,7 +29,7 @@ RUN npm run build --workspace=fake-mcp-server && npm prune --omit=dev
 ############################
 # Runtime stage
 ############################
-FROM node:22-bookworm-slim AS runtime
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 

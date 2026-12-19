@@ -1,0 +1,47 @@
+version: 2
+
+updates:
+  # Base images. Every Dockerfile pins its FROM lines by digest (tag kept for
+  # reading), so that every image built from, say, node:22-bookworm-slim
+  # carries the SAME base layers and a node pulls them once, however many
+  # tools, runtimes and services it runs. A pin only stays shared while all
+  # the Dockerfiles move together: hence ONE grouped PR across every
+  # directory, never one PR per Dockerfile, which would leave the images on
+  # different digests again.
+  #
+  # Adding an image: add its Dockerfile's directory here, and copy the base's
+  # current pin from a sibling Dockerfile rather than resolving a new one.
+  - package-ecosystem: docker
+    directories:
+      - /catalog/agents/stub-agent
+      - /catalog/runtimes/claude-code
+      - /catalog/runtimes/opencode
+      - /catalog/tools/github
+      - /catalog/tools/glyph
+      - /catalog/tools/image-gen
+      - /catalog/tools/kubectl-readonly
+      - /catalog/tools/recipe-publisher
+      - /catalog/tools/recipe-scraper
+      - /catalog/tools/signoz-query
+      - /catalog/tools/ssh
+      - /catalog/tools/web-fetch
+      - /catalog/tools/web-search
+      - /e2e/fakes/openai
+      - /orchestrator/apps/fake-mcp-server
+      - /orchestrator/apps/mcp-broker
+      - /orchestrator/controllers/core-controller
+      - /orchestrator/engines/temporal
+      - /orchestrator/sidecars/localtool-executor
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]
+    # Fresh digests (security patches) and patch tags only. A new Node, Python
+    # or Go line changes what agents and local tools run on, so it is a
+    # deliberate change made by hand, across every Dockerfile at once.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    commit-message:
+      prefix: "chore(images)"

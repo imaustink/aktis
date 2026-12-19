@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # connection-broker: holds the third-party credentials a Connection CR names
 # and serves listing, fetch, probes and live reads over them
 # (cmd/connection-broker, packages internal/broker/...; docs/adr/0038 §3).
@@ -10,12 +11,22 @@
 #
 #   docker build -f Dockerfile.connection-broker -t connection-broker:latest orchestrator/engines/temporal
 #   ./scripts/cluster/build-image.sh -t connection-broker:latest -f orchestrator/engines/temporal/Dockerfile.connection-broker orchestrator/engines/temporal
-FROM golang:1.26-alpine AS build
+# Compiled on the BUILD machine's own arch and cross-compiled to the target
+# (CGO is off, so Go needs nothing more): a linux/amd64 image built on an arm64
+# Mac or runner never runs the compiler under QEMU. The cache mounts keep the
+# module download and compiled packages between builds, and are shared by every
+# Dockerfile in this module, so building the second service reuses the first's
+# work. -s -w drops the symbol table and DWARF (a third of the binary); panics
+# keep their stack traces.
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS build
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/connection-broker ./cmd/connection-broker
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w" -o /out/connection-broker ./cmd/connection-broker
 
 # Not distroless, unlike the other images from this module: PDF text comes
 # from poppler's pdftotext (internal/broker/extract), a subprocess, so the
@@ -24,7 +35,7 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/connection-broker ./cmd/connection-
 # Read-only-rootfs friendly: on Linux the PDF is staged in an in-memory file
 # (memfd), so nothing is written to disk; with no memfd it falls back to
 # TMPDIR (/tmp), which then needs an emptyDir.
-FROM alpine:3.22
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 RUN apk add --no-cache poppler-utils ca-certificates \
     && command -v pdftotext >/dev/null
 COPY --from=build /out/connection-broker /connection-broker

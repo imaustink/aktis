@@ -296,18 +296,21 @@ npm run build        # compile to dist/
 npm run dev -- "https://…"   # run from source via tsx
 ```
 
-Requires Node ≥ 20 locally (the image itself runs Node 24 from the Playwright
-base).
+Requires Node ≥ 20 locally (the image itself runs Node 22, on the same
+`node:22-bookworm-slim` base as the other tools).
 
 **Version pinning matters:**
 
 - `playwright` is pinned to an **exact** version in `package.json`, and the
-  Dockerfile base image (`mcr.microsoft.com/playwright:vX.Y.Z-jammy`) **must**
-  match it exactly, or Chromium won't be found at runtime.
+  Dockerfile's `PLAYWRIGHT_VERSION` arg (which installs the browser) **must**
+  match it exactly, or Chromium won't be found at runtime. The image build
+  fails if they differ. Only `chromium-headless-shell` is installed, what a
+  plain headless `chromium.launch()` runs; launching with a `channel` or
+  headed would need the full Chromium build added.
 - `yt-dlp` installs the **latest** release by default (YouTube changes often);
   pin via the `YT_DLP_VERSION` build arg for reproducibility. It's the
   self-contained PyInstaller **onedir** build (`yt-dlp_linux[_aarch64].zip`),
-  not the zipapp: the jammy base's Python 3.10 is too old for current yt-dlp,
+  not the zipapp: the image has no Python, and current yt-dlp needs 3.11+,
   the bundled `curl_cffi` provides the browser impersonation TikTok requires,
   and onedir (unlike onefile) doesn't need to unpack into the `noexec` `/tmp`.
 - The image is only as fresh as its last build: `latest` is resolved at build
@@ -319,7 +322,7 @@ base).
 | ------- | ----------- |
 | `yt-dlp … Please sign in` / bot gate | Stale yt-dlp and/or the default player client. Rebuild to pull latest yt-dlp; alternate `player_client`s are already configured. For truly gated videos, mount cookies via `RECIPE_YTDLP_COOKIES`. |
 | `[TikTok] … Unexpected response from webpage request` | Stale yt-dlp and/or no impersonation support (`curl_cffi`). The image ships the standalone build, which bundles it; rebuild to pull a current yt-dlp. `yt-dlp --list-impersonate-targets` must show Chrome **without** "(unavailable)". |
-| `Invalid response body … Premature close` from the OpenAI SDK | An `openai` SDK version that predates the container's Node runtime (Node 24). Fixed by using `openai@^6`. If you downgrade the SDK, keep it compatible with the base image's Node. |
+| `Invalid response body … Premature close` from the OpenAI SDK | An `openai` SDK version that predates the container's Node runtime (seen on Node 24, the old Playwright base). Fixed by using `openai@^6`. If you downgrade the SDK, keep it compatible with the base image's Node. |
 | `Executable doesn't exist at …headless_shell` | `playwright` npm version drifted from the Dockerfile base image. Pin them to the same version. |
 | `site_blocked` / exit 6 | The site answered automated clients with a bot check (e.g. Cloudflare's `cf-mitigated: challenge`, HTTP 403). The tool doesn't try to get past it. It reads the Internet Archive's most recent copy of the page instead (with a warning naming the snapshot's date, and `provenance.extractor: "wayback+readability"`); `site_blocked` means no archived copy could be used either (none exists, archive.org was unreachable, or `RECIPE_ARCHIVE_FALLBACK=false`). Open the page in a browser and paste the recipe text instead. |
 | Blocked URL / exit 3 | The SSRF guard rejected the URL (non-http(s) scheme or a non-public IP). Expected for internal/metadata targets. |
