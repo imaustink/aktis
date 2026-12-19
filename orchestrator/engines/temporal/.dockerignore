@@ -1,0 +1,15 @@
+# Build context of every Dockerfile.<name> in this module (each runs
+# `COPY . .` and then `go build`). A DENY-list on purpose, like
+# core-controller's: skaffold resolves an artifact's dependencies through this
+# file, and an allow-list (`**` then `!**/*.go`) hides the sources from it, so
+# its cache never invalidates (see that file's header for how that went).
+#
+# What is left out is never an input to `go build` (no //go:embed in the
+# module reads any of it). Keeping it out means a test, a fixture or a doc
+# change no longer invalidates the `COPY . .` layer of all eight images.
+**/*_test.go
+**/testdata
+/docs
+*.md
+/Makefile
+/Dockerfile.*

@@ -233,7 +233,15 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           # Untagged, by digest: tags are applied to the multi-arch manifest in
           # `publish-images`, so a single arch never lands under :latest alone.
-          outputs: type=image,name=ghcr.io/imaustink/agent-controller/${{ matrix.img.image }},push-by-digest=true,name-canonical=true,push=true
+          #
+          # zstd layers: smaller than gzip and several times faster for a node
+          # to unpack, which is most of a cold pod start on the runtime images.
+          # `force-compression` recompresses the base image's layers too, so
+          # every image here carries the same zstd copy of the node/distroless
+          # base and a node pulls it once. Needs containerd >= 1.5 to pull
+          # (prod's k3s nodes run 2.x); `oci-mediatypes` because zstd layers
+          # have no Docker media type.
+          outputs: type=image,name=ghcr.io/imaustink/agent-controller/${{ matrix.img.image }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true,compression=zstd,compression-level=3,force-compression=true
           # Registry cache, per image AND arch, in the image's own GHCR package.
           # Not the GHA cache backend: ~24 images x 2 arches with `mode=max`
           # (which also caches the npm ci / go mod download / apt-get build
@@ -258,7 +266,15 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           # Untagged, by digest: tags are applied to the multi-arch manifest in
           # `publish-images`, so a single arch never lands under :latest alone.
-          outputs: type=image,name=ghcr.io/imaustink/agent-controller/${{ matrix.img.image }},push-by-digest=true,name-canonical=true,push=true
+          #
+          # zstd layers: smaller than gzip and several times faster for a node
+          # to unpack, which is most of a cold pod start on the runtime images.
+          # `force-compression` recompresses the base image's layers too, so
+          # every image here carries the same zstd copy of the node/distroless
+          # base and a node pulls it once. Needs containerd >= 1.5 to pull
+          # (prod's k3s nodes run 2.x); `oci-mediatypes` because zstd layers
+          # have no Docker media type.
+          outputs: type=image,name=ghcr.io/imaustink/agent-controller/${{ matrix.img.image }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true,compression=zstd,compression-level=3,force-compression=true
           # Registry cache, per image AND arch, in the image's own GHCR package.
           # Not the GHA cache backend: ~24 images x 2 arches with `mode=max`
           # (which also caches the npm ci / go mod download / apt-get build

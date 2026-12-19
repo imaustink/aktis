@@ -8,7 +8,7 @@
 ############################
 # Build stage
 ############################
-FROM node:20-bookworm-slim AS build
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
 WORKDIR /repo
 
 # Install across the whole workspace so the local @aktis/messaging
@@ -16,7 +16,7 @@ WORKDIR /repo
 COPY package.json package-lock.json* ./
 COPY framework/messaging/package.json framework/messaging/package.json
 COPY catalog/tools/image-gen/package.json catalog/tools/image-gen/package.json
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
 COPY framework/messaging framework/messaging
 COPY catalog/tools/image-gen/tsconfig.json catalog/tools/image-gen/tsconfig.json
@@ -37,7 +37,7 @@ RUN npm run build --workspace=@aktis/messaging \
 ############################
 # No browser or native tooling needed -- this tool only calls the OpenAI Images
 # API and an S3-compatible object store over HTTPS.
-FROM node:20-bookworm-slim AS runtime
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS runtime
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates \
@@ -51,7 +51,7 @@ COPY --from=build /repo/node_modules ./node_modules
 COPY --from=build /repo/catalog/tools/image-gen/dist ./dist
 COPY --from=build /repo/catalog/tools/image-gen/package.json ./package.json
 
-# node:20-bookworm-slim ships an unprivileged 'node' user.
+# node:22-bookworm-slim ships an unprivileged 'node' user.
 USER node
 
 ENTRYPOINT ["node", "dist/index.js"]

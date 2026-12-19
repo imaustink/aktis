@@ -25,7 +25,7 @@
 # Build stage
 ############################
 # node:22: @anthropic-ai/claude-code requires Node >=22.
-FROM node:22-bookworm-slim AS build
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
 WORKDIR /repo
 
 COPY package.json package-lock.json* ./
@@ -34,7 +34,7 @@ COPY framework/agent-runtime/package.json framework/agent-runtime/package.json
 COPY framework/github-app-auth/package.json framework/github-app-auth/package.json
 COPY framework/swe/package.json framework/swe/package.json
 COPY catalog/runtimes/claude-code/package.json catalog/runtimes/claude-code/package.json
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
 COPY framework/messaging   framework/messaging
 COPY framework/agent-runtime framework/agent-runtime
@@ -71,20 +71,16 @@ RUN npm run build --workspace=@aktis/messaging \
 ############################
 # Runtime stage
 ############################
-FROM node:22-bookworm-slim AS runtime
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS runtime
 
-ARG GH_VERSION=2.63.2
-ARG GO_VERSION=1.24.5
-ARG KUBECTL_VERSION=1.36.6
-ARG AWS_CLI_VERSION=2.31.0
-# 2.1.280+ is required for claude-opus-5-5; the API rejects older CLIs with
-# "does not support this model". 2.1.322 re-checked against claude-runner's
-# contracts: stream-json system/init, assistant text+tool_use, result
-# is_error/subtype/result (a new rate_limit_event type is ignored); the
-# interactive transcript's bridgeSessionId + system/turn_duration; and
-# `agents --json --all` entries' sessionId/cwd/kind/status.
-ARG CLAUDE_CODE_VERSION=2.1.322
-
+# One layer per tool rather than one ~700 MB layer for all of them, ordered
+# from least to most often changed, each ARG declared right above the one layer
+# that reads it. Bumping a version then rebuilds that layer and the ones after
+# it, and a node that already has the image pulls only those; the rest come
+# from its cache. Separate layers also download in parallel, where one big
+# layer is fetched and unpacked as a single stream. Each layer deletes its own
+# downloads, so the split adds no size.
+#
 # Common dev-tool baseline for the agent's own use during a task (build
 # tooling, archive handling, JSON munging, searching a checkout, editing) --
 # so Claude Code doesn't discover a missing tool mid-task and try to apt-get
@@ -114,53 +110,70 @@ RUN apt-get update \
      # Chromium's NSS database ($HOME/.pki/nssdb), the only trust store
      # Chromium on Linux reads (@aktis/swe browserTrust.ts).
      libnss3-tools \
-  # GitHub CLI -- installed from the official release tarball for a hermetic build.
-  # curl retries transient network resets (common on flaky CI runners) instead
-  # of failing the whole build on a single dropped connection. Arch is
-  # detected at build time so this also builds correctly on amd64 runners/nodes.
-  && curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+  # curl is kept at runtime -- the agent's tasks routinely need it (hitting
+  # APIs, downloading assets) and network egress is already unrestricted for
+  # this Job (docs/security.md), so purging it would only cost the agent a
+  # working tool without adding any real containment. The layers below use it.
+  && apt-get clean \
+  && rm -rf /var/lib/apt/lists/*
+
+# Go toolchain -- installed from the official tarball; arch is detected at
+# build time. Its own tests, API listings and docs are not needed to build or
+# test anything, only to work on Go itself.
+ARG GO_VERSION=1.24.5
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+     "https://go.dev/dl/go${GO_VERSION}.linux-$(dpkg --print-architecture).tar.gz" \
+     -o /tmp/go.tar.gz \
+  && tar -xzf /tmp/go.tar.gz -C /usr/local \
+  && rm -rf /tmp/go.tar.gz /usr/local/go/test /usr/local/go/api /usr/local/go/doc
+
+# AWS CLI v2 -- official installer. No credentials or ~/.aws config are baked
+# in; the run pod gets them from its ServiceAccount (EKS Pod Identity / IRSA)
+# where the deployment grants one. Its zip uses uname-style arch names.
+ARG AWS_CLI_VERSION=2.31.0
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+     "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m)-${AWS_CLI_VERSION}.zip" \
+     -o /tmp/awscliv2.zip \
+  && unzip -q /tmp/awscliv2.zip -d /tmp \
+  && /tmp/aws/install -i /usr/local/aws-cli -b /usr/local/bin \
+  && rm -rf /tmp/awscliv2.zip /tmp/aws
+
+# GitHub CLI -- installed from the official release tarball for a hermetic build.
+# curl retries transient network resets (common on flaky CI runners) instead
+# of failing the whole build on a single dropped connection. Arch is
+# detected at build time so this also builds correctly on amd64 runners/nodes.
+ARG GH_VERSION=2.63.2
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
      "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_$(dpkg --print-architecture).tar.gz" \
      -o /tmp/gh.tar.gz \
   && tar -xzf /tmp/gh.tar.gz -C /tmp \
   && rm -f /tmp/gh.tar.gz \
   && mv "/tmp/gh_${GH_VERSION}_linux_$(dpkg --print-architecture)/bin/gh" /usr/local/bin/gh \
-  && rm -rf "/tmp/gh_${GH_VERSION}_linux_$(dpkg --print-architecture)" \
-  # Go toolchain -- installed from the official tarball; arch is detected at build time.
-  && curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
-     "https://go.dev/dl/go${GO_VERSION}.linux-$(dpkg --print-architecture).tar.gz" \
-     -o /tmp/go.tar.gz \
-  && tar -xzf /tmp/go.tar.gz -C /usr/local \
-  && rm -f /tmp/go.tar.gz \
-  # kubectl -- official release binary, checksum-verified. Pinned to the
-  # deployed EKS minor (kubectl supports +/-1 minor of skew). No kubeconfig is
-  # baked in: the agent builds one at runtime (e.g. `aws eks update-kubeconfig`)
-  # under $HOME, which is on the writable /tmp emptyDir.
-  && curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+  && rm -rf "/tmp/gh_${GH_VERSION}_linux_$(dpkg --print-architecture)"
+
+# kubectl -- official release binary, checksum-verified. Pinned to the
+# deployed EKS minor (kubectl supports +/-1 minor of skew). No kubeconfig is
+# baked in: the agent builds one at runtime (e.g. `aws eks update-kubeconfig`)
+# under $HOME, which is on the writable /tmp emptyDir.
+ARG KUBECTL_VERSION=1.36.6
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
      "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/$(dpkg --print-architecture)/kubectl" \
      -o /usr/local/bin/kubectl \
   && echo "$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
      "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/$(dpkg --print-architecture)/kubectl.sha256")  /usr/local/bin/kubectl" \
      | sha256sum -c - \
-  && chmod 755 /usr/local/bin/kubectl \
-  # AWS CLI v2 -- official installer. No credentials or ~/.aws config are baked
-  # in; the run pod gets them from its ServiceAccount (EKS Pod Identity / IRSA)
-  # where the deployment grants one. Its zip uses uname-style arch names.
-  && curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
-     "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m)-${AWS_CLI_VERSION}.zip" \
-     -o /tmp/awscliv2.zip \
-  && unzip -q /tmp/awscliv2.zip -d /tmp \
-  && /tmp/aws/install -i /usr/local/aws-cli -b /usr/local/bin \
-  && rm -rf /tmp/awscliv2.zip /tmp/aws \
-  # Claude Code CLI, pinned (see the note above this Dockerfile's header).
-  && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-  && npm cache clean --force \
-  # curl is kept at runtime -- the agent's tasks routinely need it (hitting
-  # APIs, downloading assets) and network egress is already unrestricted for
-  # this Job (docs/security.md), so purging it would only cost the agent a
-  # working tool without adding any real containment.
-  && apt-get autoremove -y \
-  && apt-get clean \
-  && rm -rf /var/lib/apt/lists/*
+  && chmod 755 /usr/local/bin/kubectl
+
+# 2.1.280+ is required for claude-opus-5-5; the API rejects older CLIs with
+# "does not support this model". 2.1.322 re-checked against claude-runner's
+# contracts: stream-json system/init, assistant text+tool_use, result
+# is_error/subtype/result (a new rate_limit_event type is ignored); the
+# interactive transcript's bridgeSessionId + system/turn_duration; and
+# `agents --json --all` entries' sessionId/cwd/kind/status.
+ARG CLAUDE_CODE_VERSION=2.1.322
+# Claude Code CLI, pinned (see the note above this Dockerfile's header).
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+  && npm cache clean --force
 
 WORKDIR /app
 ENV NODE_ENV=production

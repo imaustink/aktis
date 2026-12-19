@@ -8,13 +8,13 @@
 ############################
 # Build stage
 ############################
-FROM node:20-bookworm-slim AS build
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
 WORKDIR /repo
 
 COPY package.json package-lock.json* ./
 COPY framework/messaging/package.json framework/messaging/package.json
 COPY catalog/tools/signoz-query/package.json catalog/tools/signoz-query/package.json
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
 COPY framework/messaging framework/messaging
 COPY catalog/tools/signoz-query/tsconfig.json catalog/tools/signoz-query/tsconfig.json
@@ -33,7 +33,7 @@ RUN npm run build --workspace=@aktis/messaging \
 ############################
 # Runtime stage
 ############################
-FROM node:20-bookworm-slim AS runtime
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS runtime
 
 WORKDIR /app
 ENV NODE_ENV=production

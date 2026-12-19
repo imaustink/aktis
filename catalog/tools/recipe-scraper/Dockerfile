@@ -5,10 +5,16 @@
 #
 #   docker build -f catalog/tools/recipe-scraper/Dockerfile -t recipe-scraper:latest .
 
+# The browser below is installed by Playwright's own CLI at this version, and
+# must be the build its npm package (package.json's exact "playwright" pin)
+# drives; the build stage fails if the two drift apart.
+ARG PLAYWRIGHT_VERSION=1.65.1
+
 ############################
 # Build stage
 ############################
-FROM node:20-bookworm-slim AS build
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
+ARG PLAYWRIGHT_VERSION
 WORKDIR /repo
 
 # Browsers already ship in the runtime image; don't download them here.
@@ -19,13 +25,17 @@ ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 COPY package.json package-lock.json* ./
 COPY framework/messaging/package.json framework/messaging/package.json
 COPY catalog/tools/recipe-scraper/package.json catalog/tools/recipe-scraper/package.json
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
 COPY framework/messaging framework/messaging
 COPY catalog/tools/recipe-scraper/tsconfig.json catalog/tools/recipe-scraper/tsconfig.json
 COPY catalog/tools/recipe-scraper/src catalog/tools/recipe-scraper/src
 
-RUN npm run build --workspace=@aktis/messaging \
+RUN locked="$(node -p "require('./node_modules/playwright/package.json').version")" \
+  && if [ "$locked" != "$PLAYWRIGHT_VERSION" ]; then \
+       echo "playwright is $locked in package-lock.json but PLAYWRIGHT_VERSION is $PLAYWRIGHT_VERSION: bump them together" >&2; exit 1; \
+     fi \
+  && npm run build --workspace=@aktis/messaging \
   && npm run build --workspace=recipe-scraper \
   && npm prune --omit=dev \
   # Materialize the workspace package into a real directory (not the npm-created
@@ -38,9 +48,22 @@ RUN npm run build --workspace=@aktis/messaging \
 ############################
 # Runtime stage
 ############################
-# Pinned Playwright image bundles Chromium + its OS dependencies.
-# Keep this version in lockstep with the "playwright" dependency in package.json.
-FROM mcr.microsoft.com/playwright:v1.65.1-jammy AS runtime
+# The same node:22 base as every other Node image here (its layers are pulled
+# once per node and shared), plus ONLY the browser this tool launches.
+#
+# Not mcr.microsoft.com/playwright: that image ships Chromium, Firefox and
+# WebKit (~940 MB compressed) on Ubuntu, and the extractors only ever call
+# `chromium.launch()` headless with no `channel`, which runs Playwright's
+# chromium-headless-shell. `--only-shell` installs just that build, and
+# `--with-deps` the Debian libraries it links against.
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS runtime
+ARG PLAYWRIGHT_VERSION
+# Where both the install below and the runtime's `chromium.launch()` look. The
+# default (~/.cache/ms-playwright) would be under the run's HOME, i.e. empty.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps --only-shell chromium \
+  && chmod -R a+rX /ms-playwright \
+  && rm -rf /root/.npm /var/lib/apt/lists/*
 
 # yt-dlp + ffmpeg for audio extraction/transcription.
 # yt-dlp must stay current: YouTube/TikTok et al. change constantly, so an old
@@ -49,8 +72,8 @@ FROM mcr.microsoft.com/playwright:v1.65.1-jammy AS runtime
 # set YT_DLP_VERSION to a tag (e.g. 2026.10.26) to pin for reproducibility.
 #
 # We install the self-contained PyInstaller build, NOT the zipapp `yt-dlp`:
-#   - the zipapp runs on the system Python, and this jammy base only has 3.10,
-#     which current yt-dlp refuses to start on (3.11+ required);
+#   - the zipapp runs on the system Python, and this image has none (current
+#     yt-dlp needs 3.11+ anyway);
 #   - the standalone build bundles curl_cffi, which TikTok's extractor needs
 #     for browser impersonation -- without it TikTok serves a challenge page.
 # It's the *onedir* (.zip) variant on purpose: the onefile binary unpacks its
@@ -92,7 +115,8 @@ COPY --from=build /repo/node_modules ./node_modules
 COPY --from=build /repo/catalog/tools/recipe-scraper/dist ./dist
 COPY --from=build /repo/catalog/tools/recipe-scraper/package.json ./package.json
 
-# The Playwright base image provides an unprivileged 'pwuser'.
-USER pwuser
+# node:22-bookworm-slim ships an unprivileged 'node' user (uid 1000, the same
+# uid the Playwright image's 'pwuser' had).
+USER node
 
 ENTRYPOINT ["node", "dist/index.js"]
