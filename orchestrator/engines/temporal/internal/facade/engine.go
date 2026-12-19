@@ -67,6 +67,18 @@ type TurnOutcome struct {
 	PendingToolCalls []callertools.PendingCall
 	// RunOutcome is a forced agentRef run's raw outcome; the server checks it.
 	RunOutcome json.RawMessage
+	// IdentityLinkPending: Result is a "link your account" prompt, not
+	// finished work. IdentityLink is what the link is keyed on. Relayed to
+	// /invoke pollers: integration-gateway waits on it and re-submits the
+	// event once the human links (runs.EventRunWorkflow).
+	IdentityLinkPending bool
+	IdentityLink        *IdentityLink
+}
+
+// IdentityLink names a pending link: provider and credential subject.
+type IdentityLink struct {
+	Provider string `json:"provider"`
+	Subject  string `json:"subject"`
 }
 
 // IdentityRefusal is the engine's 403 body for an accept-phase identity
@@ -174,6 +186,9 @@ type engineRecord struct {
 	Path             string                    `json:"path,omitempty"`
 	RemoteControlURL string                    `json:"remoteControlUrl,omitempty"`
 	Outcome          json.RawMessage           `json:"outcome,omitempty"`
+	// IdentityLinkPending / IdentityLink: see TurnOutcome.
+	IdentityLinkPending bool          `json:"identityLinkPending,omitempty"`
+	IdentityLink        *IdentityLink `json:"identityLink,omitempty"`
 }
 
 func (e *TemporalEngine) now() time.Time {
@@ -303,7 +318,12 @@ func toOutcome(record engineRecord) TurnOutcome {
 	if len(record.ToolCalls) > 0 {
 		return TurnOutcome{PendingToolCalls: record.ToolCalls}
 	}
-	return TurnOutcome{Result: record.Result, RunOutcome: record.Outcome}
+	return TurnOutcome{
+		Result:              record.Result,
+		RunOutcome:          record.Outcome,
+		IdentityLinkPending: record.IdentityLinkPending,
+		IdentityLink:        record.IdentityLink,
+	}
 }
 
 // autoResumeLink re-submits a turn parked on an outstanding account link to
