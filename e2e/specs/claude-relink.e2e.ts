@@ -66,6 +66,9 @@ const ORIGIN = `https://${HOST}:8443`;
 const URL_ = `${ORIGIN}/v1/messages`;
 const DEAD_TOKEN = `sk-ant-oat01-e2e-dead-${ID}`;
 const FRESH_TOKEN = `sk-ant-oat01-e2e-fresh-${ID}`;
+// What the pod holds in place of the login (egressproxy's placeholder for a
+// claudeOAuth credential with identityProvider claude-remote).
+const PLACEHOLDER = "aktis-placeholder-claudeoauth-idp-claude-remote";
 
 const label = { e2e: "true", "e2e.aktis.ai/event-fixture": FIXTURE };
 // chat.ts's ANY_LINK_PROMPT takes a one-word provider; this one is "Claude
@@ -198,7 +201,12 @@ describe("an expired Claude login on a label-triggered run asks for a link and r
 
     // 4: the gateway re-submits the event once the link lands, with no second
     // label, and the resumed run's request reaches the upstream with the
-    // fresh login.
+    // fresh login. The echo can't show that token: the proxy redacts the
+    // login out of every response body, so the pod reads the placeholder
+    // back. Two things prove it anyway: the proxy never forwards a
+    // placeholder (it drops the header), so an echoed placeholder means a
+    // real token went upstream; and on the dead login the proxy answers 401
+    // without forwarding, so the 200 means that token was the fresh one.
     const result = await waitFor(
       `the resumed run's result on issue #${ISSUE}`,
       async () => (await issueActivity(OWNER, REPO, ISSUE)).comments.find((c) => c.text.includes(STUB_REPLY_MARKER)),
@@ -207,8 +215,12 @@ describe("an expired Claude login on a label-triggered run asks for a link and r
     const line = result.text.split("\n").find((l) => l.startsWith(`claude ${URL_}: `));
     expect(line, `the reply has no line for ${URL_}:\n${result.text}`).toBeDefined();
     expect(line).toMatch(/: 200 /);
-    expect(line).toContain(`Bearer ${FRESH_TOKEN}`);
-    expect(result.text, "the dead token must never reach the upstream").not.toContain(DEAD_TOKEN);
+    expect(line, "the proxy injected the login and redacted it from the echo").toContain(
+      `"authorization":"Bearer ${PLACEHOLDER}"`,
+    );
+    for (const token of [FRESH_TOKEN, DEAD_TOKEN]) {
+      expect(result.text, "the pod never sees a login token").not.toContain(token);
+    }
 
     const runs = (await agentRunDetailsSince(startedAt)).filter((r) => r.agentRef === AGENT);
     expect(runs.length, "one run on the dead login, one after the link").toBeGreaterThanOrEqual(2);
