@@ -28,9 +28,14 @@ type credentials struct {
 // credentialError is a credential the proxy could not produce for a run. Its
 // message is safe to return to the pod and to log: it names sources, never
 // values. cause, when set, is the read that failed (never sent to the pod).
+// relink marks a human's linked login that has expired and could not be
+// renewed: only the human linking again fixes it, so a client is told its
+// login is gone (a 401) rather than that an upstream is down (a 502), which
+// the Claude CLI would retry and then hand back as its turn's output.
 type credentialError struct {
-	msg   string
-	cause error
+	msg    string
+	cause  error
+	relink bool
 }
 
 func (e *credentialError) Error() string { return e.msg }

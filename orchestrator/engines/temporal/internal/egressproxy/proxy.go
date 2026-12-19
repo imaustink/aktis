@@ -411,6 +411,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, id *runIdentity
 				msg = ce.msg
 			}
 			s.log.Warn("egress credential unavailable", "run", id.name(), "host", target.Hostname(), "source", cand.auth.sourceKind(), "error", msg)
+			if ce != nil && ce.relink && cand.auth.ClaudeOAuth != nil {
+				claudeLoggedOut(w, "the gateway could not renew the linked login")
+				return
+			}
 			http.Error(w, "aktis egress proxy: no credential for "+target.Hostname()+": "+msg, http.StatusBadGateway)
 			return
 		}
