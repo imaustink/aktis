@@ -10,8 +10,9 @@ name: CI
 # is deployed by the homelab's Argo CD from the charts release.yml publishes.
 
 on:
+  # Every PR, whatever its base: a PR stacked on another PR's branch gets
+  # the same checks as one against main (they used to skip it entirely).
   pull_request:
-    branches: [main]
     # Skip pure-docs PRs: `paths-ignore` only skips a run when EVERY changed
     # file matches, so a PR that touches both Markdown and code still runs.
     paths-ignore:

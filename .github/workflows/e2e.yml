@@ -20,8 +20,9 @@ name: E2E
 # The cluster-free specs run in ci.yml's quick no-cluster job instead.
 
 on:
+  # Every PR, whatever its base: a PR stacked on another PR's branch gets
+  # the same checks as one against main (they used to skip it entirely).
   pull_request:
-    branches: [main]
   # main's runs keep the per-image build caches warm; a PR's build reads them.
   push:
     branches: [main]
