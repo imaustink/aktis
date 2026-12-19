@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { oneLine, parseFetches, parseToolCalls } from "./directives.js";
+import { loginAccessToken, oneLine, parseClaudeCalls, parseFetches, parseToolCalls } from "./directives.js";
 import { configLine } from "./reply.js";
 
 describe("parseToolCalls", () => {
@@ -28,6 +28,28 @@ describe("parseFetches", () => {
 
   it("ignores plain http", () => {
     expect(parseFetches("[stub-fetch http://h/]")).toEqual([]);
+  });
+});
+
+describe("parseClaudeCalls", () => {
+  it("reads the url", () => {
+    expect(parseClaudeCalls("go [stub-claude https://h:8443/v1/messages] now")).toEqual([{ url: "https://h:8443/v1/messages" }]);
+  });
+
+  it("ignores plain http", () => {
+    expect(parseClaudeCalls("[stub-claude http://h/]")).toEqual([]);
+  });
+});
+
+describe("loginAccessToken", () => {
+  it("reads the access token from a CLI login file", () => {
+    expect(loginAccessToken('{"claudeAiOauth":{"accessToken":"aktis-placeholder-x","expiresAt":1}}')).toBe("aktis-placeholder-x");
+  });
+
+  it("is empty for anything else", () => {
+    expect(loginAccessToken(undefined)).toBe("");
+    expect(loginAccessToken("not json")).toBe("");
+    expect(loginAccessToken('{"e2e":true}')).toBe("");
   });
 });
 
