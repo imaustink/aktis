@@ -53,6 +53,11 @@ const (
 	// its previous episode reported, instead of one extracted from the new
 	// request (continuationRepository).
 	versionPinContinuationRepo = "pin-continuation-repo"
+	// An agent that fails because its stored credential is dead (the
+	// runtime's `*_auth_expired` codes) drops that credential and asks the
+	// human to link again, parking the turn for the gateway to resume,
+	// instead of failing the turn (relinkAfterAuthExpiry).
+	versionRelinkOnAuthExpiry = "relink-on-auth-expiry"
 )
 
 // TurnMeta reports what the agent loop did, for TurnResult/debugging.
@@ -134,7 +139,7 @@ func runAgentTurn(ctx workflow.Context, actx workflow.Context, state *Conversati
 			// Carried like any other delegation's; ConversationWorkflow keeps it
 			// only when this turn itself was a forced agentRef dispatch.
 			agentID := state.ActiveAgentID
-			reply, outcome, preempted, failed := handleAgentUp(ctx, state, agentID, state.ActiveAgentWorkflowID, gen, note)
+			reply, outcome, preempted, failed, _ := handleAgentUp(ctx, state, agentID, state.ActiveAgentWorkflowID, gen, note)
 			meta.Outcome = outcome
 			if err := forcedAgentFailure(ctx, in, agentID, failed, reply); err != nil {
 				return "", meta, nil, err

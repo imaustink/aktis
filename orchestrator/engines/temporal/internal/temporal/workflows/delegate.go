@@ -96,25 +96,7 @@ func delegateToAgent(ctx workflow.Context, actx workflow.Context, state *Convers
 		}
 		state.PendingIdentityLink = nil
 	case authz.KindLinkRequired:
-		meta.Path = "link-required"
-		note("Waiting for an account link")
-		if verdict.Pending != nil {
-			anchor := *verdict.Pending
-			// Capture the goal, not the message that eventually notices the
-			// link landed. Without this the resume re-delegates "ok, linked
-			// it" and the user's actual request is lost.
-			anchor.Request = in.Message
-			anchor.ReadOnly = in.ReadOnly
-			anchor.IdentityOverride = in.IdentityOverride
-			anchor.Outcome = launchOutcome(in, agent.ID, pending)
-			anchor.RequestedBy = &authz.LinkOwner{
-				Subject:     in.Caller.Subject,
-				PerUser:     in.Caller.PerUser,
-				SenderLogin: in.SenderLogin,
-			}
-			state.PendingIdentityLink = &anchor
-		}
-		return verdict.Message, *meta, nil
+		return parkForLink(state, in, agent, pending, verdict, meta, note), *meta, nil
 	case authz.KindRefused:
 		// The caller can't read the repository, or named none. Nothing to
 		// resume: no link they could complete would change the answer.
@@ -174,8 +156,15 @@ func delegateToAgent(ctx workflow.Context, actx workflow.Context, state *Convers
 	state.ActiveAgentReadOnly = in.ReadOnly
 
 	gen := state.beginAgentListen(ctx)
-	reply, outcome, preempted, failed := handleAgentUp(ctx, state, agent.ID, childID, gen, note)
+	reply, outcome, preempted, failed, failureCode := handleAgentUp(ctx, state, agent.ID, childID, gen, note)
 	meta.Outcome = outcome
+	if failed && !preempted {
+		if prompt, parked, err := relinkAfterAuthExpiry(ctx, actx, state, in, agent, meta, note, pending, failureCode); err != nil {
+			return "", *meta, err
+		} else if parked {
+			return prompt, *meta, nil
+		}
+	}
 	if err := forcedAgentFailure(ctx, in, agent.ID, failed, reply); err != nil {
 		return "", *meta, err
 	}
@@ -190,6 +179,83 @@ func delegateToAgent(ctx workflow.Context, actx workflow.Context, state *Convers
 	return reply, *meta, nil
 }
 
+// parkForLink ends a turn on a "link your account" prompt, anchoring the
+// request so the turn resumes once the link lands: the conversation's next
+// turn re-runs it (resumePendingLink), and integration-gateway re-submits a
+// webhook's event (meta.Path "link-required" is what it keys on).
+func parkForLink(state *ConversationState, in TurnInput, agent catalog.AgentDescriptor, pending *authz.PendingLink, verdict authz.Verdict, meta *TurnMeta, note func(string)) string {
+	meta.Path = "link-required"
+	note("Waiting for an account link")
+	if verdict.Pending != nil {
+		anchor := *verdict.Pending
+		// Capture the goal, not the message that eventually notices the
+		// link landed. Without this the resume re-delegates "ok, linked
+		// it" and the user's actual request is lost.
+		anchor.Request = in.Message
+		anchor.ReadOnly = in.ReadOnly
+		anchor.IdentityOverride = in.IdentityOverride
+		anchor.Outcome = launchOutcome(in, agent.ID, pending)
+		anchor.RequestedBy = &authz.LinkOwner{
+			Subject:     in.Caller.Subject,
+			PerUser:     in.Caller.PerUser,
+			SenderLogin: in.SenderLogin,
+		}
+		state.PendingIdentityLink = &anchor
+	}
+	return verdict.Message
+}
+
+// authExpiredProviders maps the runtime's credential-failure codes to the
+// provider whose stored credential the run used (docs/adr/0027 §3): Remote
+// Control authenticates from the `claude-remote` login, every other mode
+// from the `claude` setup-token.
+var authExpiredProviders = map[string]string{
+	"claude_auth_expired":        identitylink.ProviderClaude,
+	"claude_remote_auth_expired": identitylink.ProviderClaudeRemote,
+}
+
+// relinkAfterAuthExpiry recovers an agent that failed because its stored
+// credential is dead (docs/adr/0027 §3): it re-runs the pre-flight with that
+// provider marked expired, which drops the credential and starts a new link,
+// and parks the turn on the prompt exactly as a first-time link does. The
+// human gets the link where the request came from (the chat, or a comment on
+// the issue/PR whose label triggered it), and the request runs again once they
+// link, with no second trigger.
+//
+// parked=false means this was not an auth failure, or the pre-flight did not
+// come back link-required (the drop failed, or a live turn's wait saw the
+// link land already): the caller reports the failure as before. Only the
+// agent's own failure code drives this, never its message text.
+func relinkAfterAuthExpiry(ctx workflow.Context, actx workflow.Context, state *ConversationState, in TurnInput, agent catalog.AgentDescriptor, meta *TurnMeta, note func(string), pending *authz.PendingLink, failureCode string) (prompt string, parked bool, err error) {
+	provider := authExpiredProviders[failureCode]
+	if provider == "" || !containsProvider(agent.IdentityProviders, provider) {
+		return "", false, nil
+	}
+	if workflow.GetVersion(ctx, versionRelinkOnAuthExpiry, workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		return "", false, nil
+	}
+	note("The agent's " + provider + " login has expired; asking for a new link")
+	verdict, _, err := authorizeAgentWith(ctx, actx, in, agent, pending, []string{provider})
+	if err != nil {
+		return "", false, fmt.Errorf("re-authorize %s after an expired %s login: %w", agent.ID, provider, err)
+	}
+	if verdict.Kind != authz.KindLinkRequired {
+		workflow.GetLogger(ctx).Warn("expired credential did not lead to a link prompt; reporting the failure",
+			"agentId", agent.ID, "provider", provider, "verdict", verdict.Kind)
+		return "", false, nil
+	}
+	return parkForLink(state, in, agent, pending, verdict, meta, note), true, nil
+}
+
+func containsProvider(providers []string, want string) bool {
+	for _, p := range providers {
+		if p == want {
+			return true
+		}
+	}
+	return false
+}
+
 // handleAgentUp pumps the active child's up-signals until something ends
 // the turn: progress lines feed the narration; a question ends the turn
 // with the episode still active; final/failed/timeout close the episode.
@@ -202,8 +268,10 @@ func delegateToAgent(ctx workflow.Context, actx workflow.Context, state *Convers
 // this exchange.
 //
 // outcome is the final reply's runner outcome (docs/adr/0052 §2), set only
-// when the episode concluded with a Final message carrying one.
-func handleAgentUp(ctx workflow.Context, state *ConversationState, agentID, childID string, myGeneration int, note func(string)) (message string, outcome json.RawMessage, preempted, failed bool) {
+// when the episode concluded with a Final message carrying one. failureCode
+// is the agent's own failure code (the wire `failed.code`), set only when it
+// failed.
+func handleAgentUp(ctx workflow.Context, state *ConversationState, agentID, childID string, myGeneration int, note func(string)) (message string, outcome json.RawMessage, preempted, failed bool, failureCode string) {
 	upCh := workflow.GetSignalChannel(ctx, AgentUpSignalPrefix+childID)
 	timerCtx, cancelTimer := workflow.WithCancel(ctx)
 	defer cancelTimer()
@@ -219,7 +287,7 @@ func handleAgentUp(ctx workflow.Context, state *ConversationState, agentID, chil
 		// ahead of the preempt channel delivering) must still be caught here
 		// before this call touches upCh again.
 		if state.AgentListenGeneration != myGeneration {
-			return "", nil, true, false
+			return "", nil, true, false, ""
 		}
 
 		var (
@@ -251,7 +319,7 @@ func handleAgentUp(ctx workflow.Context, state *ConversationState, agentID, chil
 		if timedOut {
 			clearActive()
 			_ = workflow.RequestCancelExternalWorkflow(ctx, childID, "").Get(ctx, nil)
-			return fmt.Sprintf("Agent %s didn't respond within %s; I've cancelled it.", agentID, agentEpisodeTimeout), nil, false, true
+			return fmt.Sprintf("Agent %s didn't respond within %s; I've cancelled it.", agentID, agentEpisodeTimeout), nil, false, true, ""
 		}
 		if !received {
 			continue
@@ -261,7 +329,7 @@ func handleAgentUp(ctx workflow.Context, state *ConversationState, agentID, chil
 			note(u.Message)
 		case u.Failed:
 			clearActive()
-			return fmt.Sprintf("Agent %s failed (%s): %s", agentID, u.Code, u.Message), nil, false, true
+			return fmt.Sprintf("Agent %s failed (%s): %s", agentID, u.Code, u.Message), nil, false, true, u.Code
 		case u.Final:
 			clearActive()
 			if u.Result != "" {
@@ -271,10 +339,10 @@ func handleAgentUp(ctx workflow.Context, state *ConversationState, agentID, chil
 				state.AgentContinuations[agentID] = u.Result
 				bankContinuationRepository(state, agentID, u.Outcome)
 			}
-			return u.Message, u.Outcome, false, false
+			return u.Message, u.Outcome, false, false, ""
 		default: // a question — the episode stays active across turns
 			note("Agent " + agentID + " needs input")
-			return u.Message, nil, false, false
+			return u.Message, nil, false, false, ""
 		}
 	}
 }

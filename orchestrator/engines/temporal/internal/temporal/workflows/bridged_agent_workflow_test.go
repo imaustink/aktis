@@ -753,6 +753,88 @@ func TestForcedBridgedAgentFailureFailsTheTurn(t *testing.T) {
 	require.Contains(t, failure.Error(), "it broke")
 }
 
+// A trigger-forced agent whose Claude login died mid-run (the runtime's
+// claude_remote_auth_expired) does not fail the turn: the pre-flight runs again
+// with that provider marked expired, which drops the dead login and starts a
+// new link, and the turn parks link-required. integration-gateway keys on that
+// path to post the prompt on the issue/PR and re-submit the event once the
+// human links (prod, 2026-12-19: an ai-review "succeeded" with the proxy's 502
+// as its review and nobody was asked to link again).
+func TestForcedBridgedAgentAuthExpiryAsksForALinkInsteadOfFailing(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	agent.IdentityProviders = []string{"claude-remote"}
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.resolvedAgent = &agent
+
+	anchor := &authz.PendingLink{
+		AgentID:   agent.ID,
+		Provider:  "claude-remote",
+		Subject:   "github:octocat",
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+		LinkText:  "[link your Claude account](https://aktis.example/connections/link?need=claude-remote)",
+	}
+	calls := 0
+	le.authorizeVerdict = func() authz.Verdict {
+		calls++
+		if calls == 1 {
+			return authz.Verdict{Kind: authz.KindAuthorized}
+		}
+		return authz.Verdict{Kind: authz.KindLinkRequired, Message: "To continue, please " + anchor.LinkText + ".", Pending: anchor}
+	}
+
+	in := workflows.TurnInput{
+		Message:       "Review acme/widgets#42",
+		Caller:        activities.Caller{Subject: "svc:gw", Roles: []string{"agent"}},
+		ForcedAgentID: agent.ID,
+		TriggerName:   "ai-review",
+		ReadOnly:      true,
+	}
+	var result workflows.TurnResult
+	le.sendTurnInput(t, "turn-1", in, &result, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpFailed, Code: "claude_remote_auth_expired", Message: "Claude Code's credentials look expired or invalid: Please run /login"}, 2*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+
+	require.Equal(t, "link-required", result.Meta.Path)
+	require.Contains(t, result.Reply, "link your Claude account")
+	require.Len(t, le.authorizeInputs, 2)
+	require.Empty(t, le.authorizeInputs[0].ExpiredProviders)
+	require.Equal(t, []string{"claude-remote"}, le.authorizeInputs[1].ExpiredProviders,
+		"the second pre-flight must drop the login the run reported dead, or it would hand the same one back")
+	require.True(t, le.authorizeInputs[1].ReadOnly, "the re-authorization keeps the turn read-only")
+}
+
+// Any other failure code fails the forced turn as before, with no second
+// pre-flight: only the agent's own structured code asks for a link.
+func TestForcedBridgedAgentOtherFailureDoesNotAskForALink(t *testing.T) {
+	le := newLoopEnv(t)
+	agent := bridgedAgent()
+	agent.IdentityProviders = []string{"claude-remote"}
+	le.agents = []catalog.AgentDescriptor{agent}
+	le.resolvedAgent = &agent
+
+	in := workflows.TurnInput{
+		Message:       "Review acme/widgets#42",
+		Caller:        activities.Caller{Subject: "svc:gw", Roles: []string{"agent"}},
+		ForcedAgentID: agent.ID,
+		TriggerName:   "ai-review",
+	}
+	var failure error
+	le.sendTurnExpectingFailure(t, "turn-1", in, &failure, time.Millisecond)
+	le.deliverUp(agentrun.UpMessage{Seq: 1, Type: agentrun.UpReady, ContractVersion: agentrun.ContractVersion}, time.Second)
+	le.deliverUp(agentrun.UpMessage{Seq: 2, Type: agentrun.UpFailed, Code: "agent_error", Message: "API Error: 502 login expired"}, 2*time.Second)
+
+	le.env.ExecuteWorkflow(workflows.ConversationWorkflowName, (*workflows.ConversationState)(nil))
+	require.True(t, le.env.IsWorkflowCompleted())
+	require.NoError(t, le.env.GetWorkflowError())
+	require.Error(t, failure)
+	require.Len(t, le.authorizeInputs, 1)
+}
+
 // A conversation that recorded such a turn before the change replays it as it
 // ran: the failure is the turn's reply, not its error.
 func TestForcedBridgedAgentFailureBeforeTheChangeIsAReply(t *testing.T) {

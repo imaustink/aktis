@@ -581,6 +581,57 @@ func TestClaudeRemoteCarriesAWritebackGrantOwnedByTheRun(t *testing.T) {
 		"the grant joins the run's ownership so Kubernetes reclaims it rather than one accumulating per launch")
 }
 
+// A run that reported its claude-remote login dead (claude_remote_auth_expired)
+// is re-authorized with that provider marked expired: the stored login is
+// dropped rather than handed back, so the verdict is a fresh link prompt the
+// turn can park on. Without the drop the relaunch would fail the same way.
+func TestAnExpiredProviderIsDroppedAndLinkedAgain(t *testing.T) {
+	svc, links, _ := newService(t, 0)
+	links.Set(identitylink.ProviderClaudeRemote, "github:imaustink", identitylink.Token{Value: "{\"claudeAiOauth\":{}}"})
+	req := authz.Request{
+		AgentID:           "claude-code-swe-agent",
+		IdentityProviders: []string{"claude-remote"},
+		Identity:          webhookCaller(),
+		SenderLogin:       "imaustink",
+		RunTimeoutSeconds: 1800,
+	}
+
+	verdict, err := svc.Authorize(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, authz.KindAuthorized, verdict.Kind, "a stored login is used as is")
+
+	req.ExpiredProviders = []string{identitylink.ProviderClaudeRemote}
+	verdict, err = svc.Authorize(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, authz.KindLinkRequired, verdict.Kind)
+	require.Contains(t, verdict.Message, "Claude Remote Control")
+	require.NotNil(t, verdict.Pending)
+	token, err := links.Token(context.Background(), identitylink.ProviderClaudeRemote, "github:imaustink")
+	require.NoError(t, err)
+	require.Nil(t, token, "the expired login is dropped at the gateway")
+}
+
+// Only the provider named expired is dropped: an agent's other credentials
+// stay, so the human relinks exactly the one that failed.
+func TestOnlyTheExpiredProviderIsDropped(t *testing.T) {
+	svc, links, _ := newService(t, 0)
+	links.Set(identitylink.ProviderClaudeRemote, "github:imaustink", identitylink.Token{Value: "{\"claudeAiOauth\":{}}"})
+	links.Set(identitylink.ProviderClaude, "github:imaustink", identitylink.Token{Value: "sk-ant-oat-setup"})
+
+	verdict, err := svc.Authorize(context.Background(), authz.Request{
+		AgentID:           "claude-code-swe-agent",
+		IdentityProviders: []string{"claude", "claude-remote"},
+		Identity:          webhookCaller(),
+		SenderLogin:       "imaustink",
+		ExpiredProviders:  []string{identitylink.ProviderClaudeRemote},
+	})
+	require.NoError(t, err)
+	require.Equal(t, authz.KindLinkRequired, verdict.Kind)
+	token, err := links.Token(context.Background(), identitylink.ProviderClaude, "github:imaustink")
+	require.NoError(t, err)
+	require.NotNil(t, token, "the setup-token was fine and stays")
+}
+
 // helpers
 
 type rekeyExpectation struct{ Provider, From, To string }
