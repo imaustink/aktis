@@ -188,6 +188,27 @@ function isAuthFailureDisguisedAsSuccess(text: string | null): boolean {
 }
 
 /**
+ * The CLI's own form for a request it gave up on: "API Error: <status> ...",
+ * optionally led by its "/login" hint. A turn whose output STARTS this way did
+ * no work: the CLI retried, failed and recorded the error as its assistant
+ * text, then wrote `turn_duration` like any finished turn. Anchored to the
+ * start, so a review that quotes an API error mid-text is not caught.
+ */
+const API_ERROR_TURN = /^(?:please run (?:\/login|`claude setup-token`)\s*·\s*)?api error: (\d{3})\b/i;
+
+/**
+ * The HTTP status when a structurally finished turn's whole output is the
+ * CLI's "API Error: <status>" notice, else null. A run on prod reported a
+ * 502 from the egress proxy this way as a SUCCESSFUL review: the error text
+ * became the review and nothing failed. Unlike the credential notices this is
+ * not length-bounded, because the CLI appends the upstream's JSON body.
+ */
+function apiErrorDisguisedAsSuccess(text: string | null): number | null {
+  const m = API_ERROR_TURN.exec(text?.trim() ?? "");
+  return m ? Number(m[1]) : null;
+}
+
+/**
  * Mirrors every progress event to this process's own stderr (visible via
  * `kubectl logs`), in addition to whatever `onProgress` sends to the orchestrator.
  * The stream-json events consumed from the child's stdout are otherwise
@@ -383,10 +404,11 @@ export function runClaudeTurn(prompt: string, opts: ClaudeRunOptions): Promise<C
       // model summary) as the documented last-resort fallback. On a turn that is
       // structurally SUCCESSFUL, the only auth case left is the disguised-as-
       // success trap, caught by the anchored notice check.
+      const apiErrorStatus = hardFailed ? null : apiErrorDisguisedAsSuccess(finalMessage);
       const authError = hardFailed
         ? looksLikeAuthError(`${resultErrorText ?? ""}\n${stderrBuf}\n${finalMessage ?? ""}`)
-        : isAuthFailureDisguisedAsSuccess(finalMessage);
-      const failed = hardFailed || authError;
+        : isAuthFailureDisguisedAsSuccess(finalMessage) || apiErrorStatus === 401;
+      const failed = hardFailed || authError || apiErrorStatus !== null;
       const failureDetail = failed
         ? (finalMessage ?? (stderrBuf.trim() ? clip(stderrBuf, 800) : `claude exited with code ${code ?? "null"}`))
         : null;
@@ -1117,6 +1139,18 @@ export async function runClaudeTurnRemoteControlled(
                 failed: true,
                 failureDetail: st.finalText,
                 authError: true,
+                sessionId: session.sessionId,
+              };
+            }
+            // Likewise a turn whose output is the CLI giving up on a request
+            // ("API Error: 502 ..."): a failure, not a review or a summary.
+            const apiErrorStatus = apiErrorDisguisedAsSuccess(st.finalText);
+            if (apiErrorStatus !== null) {
+              return {
+                finalMessage: null,
+                failed: true,
+                failureDetail: clip(st.finalText?.trim() ?? "", 800),
+                authError: apiErrorStatus === 401,
                 sessionId: session.sessionId,
               };
             }

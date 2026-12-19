@@ -1389,9 +1389,12 @@ func TestClaudeOAuthLinked401ForcesTheGateway(t *testing.T) {
 	}
 }
 
-// An expired linked login the gateway can't renew is a 502 naming why, not a
-// stale copy injected for upstream 401s, and the CLI's own refresh fails too
-// instead of being answered with placeholders it would retry with (ADR 0065).
+// An expired linked login the gateway can't renew is refused, not a stale
+// copy injected for upstream 401s, and the CLI's own refresh fails too instead
+// of being answered with placeholders it would retry with (ADR 0065). Both
+// answers say "logged out" (a 401 authentication_error, an invalid_grant),
+// not "upstream down": a 502 made the CLI retry for minutes and then hand the
+// error back as a successful turn, and the human was never asked to link again.
 func TestClaudeOAuthExpiredLinkedLoginTheGatewayCantRenewFails(t *testing.T) {
 	up := newClaudeUpstream(t)
 	gw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1422,7 +1425,7 @@ func TestClaudeOAuthExpiredLinkedLoginTheGatewayCantRenewFails(t *testing.T) {
 	// The first asks the gateway; the second is inside claudeAskEvery.
 	for i := 0; i < 2; i++ {
 		code, body := get(t, c, "https://api.anthropic.com/v1/x", hdr)
-		if code != http.StatusBadGateway || !strings.Contains(body, "expired") || up.count() != n {
+		if code != http.StatusUnauthorized || !strings.Contains(body, `"authentication_error"`) || !strings.Contains(body, "OAuth token has expired") || up.count() != n {
 			t.Fatalf("request %d: %d %q, upstream saw %d", i, code, body, up.count()-n)
 		}
 	}
@@ -1433,7 +1436,7 @@ func TestClaudeOAuthExpiredLinkedLoginTheGatewayCantRenewFails(t *testing.T) {
 	}
 	b, _ := io.ReadAll(res.Body)
 	res.Body.Close()
-	if res.StatusCode != http.StatusBadGateway || strings.Contains(string(b), "aktis-placeholder") || up.count() != n {
+	if res.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "invalid_grant") || strings.Contains(string(b), "aktis-placeholder") || up.count() != n {
 		t.Fatalf("CLI refresh: %d %q", res.StatusCode, b)
 	}
 }

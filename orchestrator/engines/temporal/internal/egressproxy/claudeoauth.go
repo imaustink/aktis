@@ -542,13 +542,15 @@ func (c *claudeLogins) loadLinked(ctx context.Context, creds *credentials, key s
 	}
 	c.mu.Unlock()
 	// Without a renewal the run keeps the login it has, unless that has
-	// expired: an expired login the gateway can't renew is an error (the
-	// request gets a 502 naming why), not a stale copy (ADR 0065).
+	// expired: an expired login the gateway can't renew is an error, not a
+	// stale copy (ADR 0065). It is the human's login, so the request gets a
+	// 401 telling the CLI it is logged out (the run then fails as an auth
+	// error and the human is asked to link again), not a 502 it would retry.
 	keep := func(why string) (*claudeLogin, error) {
 		if l.usable(c.now()) {
 			return l, nil
 		}
-		return nil, &credentialError{msg: fmt.Sprintf("claudeOAuth identityProvider %s: the linked login has expired and %s", provider, why)}
+		return nil, &credentialError{msg: fmt.Sprintf("claudeOAuth identityProvider %s: the linked login has expired and %s", provider, why), relink: true}
 	}
 	if throttled {
 		return keep("the gateway was asked to renew it less than " + claudeAskEvery.String() + " ago")
@@ -1188,6 +1190,13 @@ func (s *Server) claudeIntercept(w http.ResponseWriter, r *http.Request, id *run
 			if errors.As(err, &ce) {
 				msg = ce.msg
 			}
+			if ce != nil && ce.relink {
+				// The refresh token is as dead as the access token: what a
+				// real token endpoint says, so the CLI stops and asks for a
+				// login instead of retrying.
+				claudeError(w, http.StatusBadRequest, "invalid_grant", "aktis egress proxy: "+msg)
+				return true
+			}
 			claudeError(w, http.StatusBadGateway, "temporarily_unavailable", "aktis egress proxy: "+msg)
 			return true
 		}
@@ -1210,6 +1219,24 @@ func (s *Server) claudeIntercept(w http.ResponseWriter, r *http.Request, id *run
 	s.metrics.inc("aktis_egress_claude_refused_total", "reason", "unknown-placeholder")
 	claudeError(w, http.StatusBadRequest, "invalid_grant", "aktis egress proxy: this token request carries a placeholder the proxy does not hold a login for")
 	return true
+}
+
+// claudeLoggedOut answers an API request whose linked login has expired and
+// could not be renewed the way Anthropic answers an expired token: a 401
+// authentication_error. The Claude CLI then reports "OAuth token has expired"
+// and ends the turn rather than retrying a 5xx for minutes and handing the
+// error text back as its output. The message is kept short and starts with
+// the CLI's own wording so the runtime recognizes it as a credential failure.
+func claudeLoggedOut(w http.ResponseWriter, detail string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"type": "error",
+		"error": map[string]string{
+			"type":    "authentication_error",
+			"message": "OAuth token has expired. Link your Claude account again (aktis egress proxy: " + detail + ")",
+		},
+	})
 }
 
 func claudeError(w http.ResponseWriter, status int, code, desc string) {

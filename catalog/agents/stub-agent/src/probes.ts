@@ -1,13 +1,20 @@
 import http from "node:http";
 import tls from "node:tls";
-import { startToolServer, type AgentSession } from "@aktis/agent-runtime";
+import { AgentFailure, startToolServer, type AgentSession } from "@aktis/agent-runtime";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { oneLine, type FetchDirective, type ToolCallDirective } from "./directives.js";
+import {
+  loginAccessToken,
+  oneLine,
+  type ClaudeDirective,
+  type FetchDirective,
+  type ToolCallDirective,
+} from "./directives.js";
 
 /**
  * The network half of directives.ts. Every probe returns reply lines and never
- * throws: a spec reads what happened off the reply.
+ * throws, so a spec reads what happened off the reply. The one exception is
+ * runClaudeCalls, which fails the run on a 401 the way the claude-code runtime does.
  */
 
 /** Long enough for a human to answer an approval question inside a spec. */
@@ -64,6 +71,34 @@ export async function runFetches(fetches: readonly FetchDirective[], env: NodeJS
     } catch (err) {
       lines.push(`${label}: error ${oneLine(err instanceof Error ? err.message : String(err))}`);
     }
+  }
+  return lines;
+}
+
+/**
+ * One line per call, `claude <url>: <status> <body>`. A 401 throws the AgentFailure
+ * the claude-code runtime throws for a dead login (catalog/runtimes/claude-code
+ * agent.ts), so the orchestrator's recovery for it runs against the stub.
+ */
+export async function runClaudeCalls(calls: readonly ClaudeDirective[], env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  const lines: string[] = [];
+  for (const c of calls) {
+    const token = loginAccessToken(env.CLAUDE_LOGIN_CREDENTIALS_JSON);
+    if (!token) {
+      lines.push(`claude ${c.url}: error no login in CLAUDE_LOGIN_CREDENTIALS_JSON`);
+      continue;
+    }
+    let r: FetchResult;
+    try {
+      r = await fetchOnce({ url: c.url, direct: false, auth: true }, { ...env, STUB_FETCH_PLACEHOLDER: token });
+    } catch (err) {
+      lines.push(`claude ${c.url}: error ${oneLine(err instanceof Error ? err.message : String(err))}`);
+      continue;
+    }
+    if (r.status === 401) {
+      throw new AgentFailure("claude_remote_auth_expired", `Claude Code's credentials look expired or invalid: ${oneLine(r.body)}`);
+    }
+    lines.push(`claude ${c.url}: ${r.status} ${oneLine(r.body)}`);
   }
   return lines;
 }

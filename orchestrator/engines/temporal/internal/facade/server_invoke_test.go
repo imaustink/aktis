@@ -30,6 +30,28 @@ func TestInvokeAnyReplicaAnswersAPollFromTheIDAlone(t *testing.T) {
 	require.Len(t, engine.invoked(), 1)
 }
 
+// A turn parked on a link reaches the poller as one, with what it is keyed
+// on: integration-gateway posts the prompt, waits for that link and
+// re-submits the event. Dropped here, the prompt became the run's result and
+// nothing resumed it (e2e/specs/claude-relink.e2e.ts).
+func TestInvokePollRelaysAPendingLink(t *testing.T) {
+	engine, settle := deferredEngine(t)
+	base := serve(t, &Server{Engine: engine})
+	id := acceptedID(t, postInvoke(t, base, map[string]any{"request": "review it"}, nil))
+	prompt := "To continue, please link your Claude Remote Control account."
+	settle(TurnOutcome{
+		Result:              &prompt,
+		IdentityLinkPending: true,
+		IdentityLink:        &IdentityLink{Provider: "claude-remote", Subject: "github:octocat"},
+	})
+
+	require.Equal(t, map[string]any{
+		"id": id, "status": "succeeded", "result": prompt,
+		"identityLinkPending": true,
+		"identityLink":        map[string]any{"provider": "claude-remote", "subject": "github:octocat"},
+	}, settled(t, base, id))
+}
+
 // Failing to ASK the engine is not the turn failing: the poller is told to
 // ask again, not that its turn is gone.
 func TestInvokePollAnswersPendingWhenTheEngineCannotBeAsked(t *testing.T) {

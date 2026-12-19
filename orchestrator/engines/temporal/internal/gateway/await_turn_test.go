@@ -25,7 +25,9 @@ type fakeUpdateHandle struct {
 	path string
 	// outcome sets TurnResult.Meta.Outcome (docs/adr/0052 §2).
 	outcome string
-	calls   int
+	// link sets TurnResult.Meta.IdentityLink.
+	link  *workflows.IdentityLinkRef
+	calls int
 	// onCall runs before each result is returned, so a test can cancel the
 	// context mid-flight the way a disconnecting client would.
 	onCall func(call int)
@@ -47,6 +49,7 @@ func (f *fakeUpdateHandle) Get(_ context.Context, valuePtr interface{}) error {
 		if f.outcome != "" {
 			out.Meta.Outcome = []byte(f.outcome)
 		}
+		out.Meta.IdentityLink = f.link
 	}
 	return nil
 }

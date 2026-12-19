@@ -216,6 +216,34 @@ export async function seedClaudeCredential(subject: string, kind: "setup-token" 
 }
 
 /**
+ * Seeds a Claude Remote Control login shaped like the CLI's own credentials
+ * file, which the egress proxy parses and injects (docs/adr/0065 §5).
+ * seedClaudeCredential's `{ e2e: true }` blob is enough for a run to launch,
+ * but the proxy cannot serve it.
+ *
+ * `expired` puts expiresAt in the past. There is deliberately never a
+ * refreshToken, so the gateway's refresh has nothing to spend and never calls
+ * the real token endpoint: an expired login is dead deterministically. That
+ * is the state a human's link is in once its refresh token has expired.
+ */
+export async function seedClaudeLogin(subject: string, opts: { accessToken: string; expired?: boolean }): Promise<void> {
+  const encrypt = await fieldEncrypter();
+  const login = {
+    claudeAiOauth: {
+      accessToken: opts.accessToken,
+      expiresAt: Date.now() + (opts.expired ? -60 * 60_000 : 60 * 60_000),
+      scopes: ["user:inference", "user:profile"],
+      subscriptionType: "max",
+    },
+  };
+  await putRecord(PREFIX.login, subject, {
+    kind: "login",
+    createdAt: new Date().toISOString(),
+    credentialsJson: encrypt(JSON.stringify(login)),
+  });
+}
+
+/**
  * Seeds a `github` identity link for a subject, carrying `githubLogin`.
  *
  * This is what gives a CHAT caller a resolvable principal (docs/adr/0031)

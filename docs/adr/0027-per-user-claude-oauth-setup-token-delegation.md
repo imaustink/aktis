@@ -269,3 +269,38 @@ therefore dead code from the day it was written.
   exposes no stable machine-readable code), now including output the CLI
   presents as a normal turn result. A future CLI wording change lands the run
   back in the generic-failure path, not in a wrong-but-confident one.
+
+## Amendment (2026-12-19): the recovery came back after the Go port, and an expired link is no longer a 502
+
+The move of the orchestrator to Go (ADR 0063) carried `*_auth_expired` over
+the wire but dropped `handleAgentTurnFailure`: nothing read the code, nothing
+called the gateway's invalidate route, and an agent whose login had died simply
+failed the turn. On prod an `ai-review` went further and *succeeded*. Its linked
+login's refresh token had expired, so the egress proxy answered every request
+with a 502. The CLI retried that as an outage for about three minutes and then
+returned `API Error: 502 …` as its review. Nobody was asked to link again.
+
+- **The egress proxy** answers a linked login that has expired, and that the
+  gateway could not renew, the way Anthropic answers a dead login: a 401
+  `authentication_error` to API requests and `invalid_grant` to the CLI's own
+  refresh (ADR 0065 §5). The CLI then stops with its "/login" notice instead of
+  retrying.
+- **The runtime** treats a finished turn whose whole output is the CLI's
+  `API Error: <status>` notice as a failure. A 401 counts as an auth failure, so
+  it is reported with the `claude_remote_auth_expired` / `claude_auth_expired`
+  code.
+- **The orchestrator** (`relinkAfterAuthExpiry`, `delegate.go`) maps that code
+  to its provider and runs the authorization pre-flight again with that
+  provider in `ExpiredProviders`. The pre-flight drops the stored credential
+  under the same subject it would have read it from, finds nothing and starts a
+  link. The turn then parks `link-required` like a first-time link: a chat gets
+  the prompt as its reply, and integration-gateway posts it on the issue or PR,
+  waits for the link and re-submits the event. Only the structured code drives
+  this, never message text. Any other failure fails as before.
+
+Known gap: the gateway answers 503 for an expired login whether its refresh was
+*refused* (`invalid_grant`, so a link is the only fix) or failed for a passing
+reason. The proxy therefore treats both as needing a link. For a passing
+failure this asks for an unnecessary link once and drops a refresh token that
+still worked. The refresher already tells the two apart (`StatusRejected`); a
+follow-up should carry that through `/claude-auth/api/credential`.

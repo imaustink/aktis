@@ -53,6 +53,11 @@ const (
 	// its previous episode reported, instead of one extracted from the new
 	// request (continuationRepository).
 	versionPinContinuationRepo = "pin-continuation-repo"
+	// An agent that fails because its stored credential is dead (the
+	// runtime's `*_auth_expired` codes) drops that credential and asks the
+	// human to link again, parking the turn for the gateway to resume,
+	// instead of failing the turn (relinkAfterAuthExpiry).
+	versionRelinkOnAuthExpiry = "relink-on-auth-expiry"
 )
 
 // TurnMeta reports what the agent loop did, for TurnResult/debugging.
@@ -87,6 +92,20 @@ type TurnMeta struct {
 	// dispatched a forced agentRef (see ConversationWorkflow); a chat turn
 	// that happened to delegate never reports one.
 	Outcome json.RawMessage `json:"outcome,omitempty"`
+	// IdentityLink is what a link-required turn is waiting on: the provider
+	// and the subject its flow was started for (parkForLink). /invoke reports
+	// it as identityLink, which is what lets integration-gateway wait on its
+	// own token store and re-submit a webhook's event once the human links.
+	// Without it a parked webhook turn's prompt was posted as its result and
+	// the run ended there.
+	IdentityLink *IdentityLinkRef `json:"identityLink,omitempty"`
+}
+
+// IdentityLinkRef names a pending link: the provider and the subject its
+// credential will be stored under. Never a token.
+type IdentityLinkRef struct {
+	Provider string `json:"provider"`
+	Subject  string `json:"subject"`
 }
 
 // runAgentTurn is the ported agent loop: active agent → event trigger target →
@@ -134,7 +153,7 @@ func runAgentTurn(ctx workflow.Context, actx workflow.Context, state *Conversati
 			// Carried like any other delegation's; ConversationWorkflow keeps it
 			// only when this turn itself was a forced agentRef dispatch.
 			agentID := state.ActiveAgentID
-			reply, outcome, preempted, failed := handleAgentUp(ctx, state, agentID, state.ActiveAgentWorkflowID, gen, note)
+			reply, outcome, preempted, failed, _ := handleAgentUp(ctx, state, agentID, state.ActiveAgentWorkflowID, gen, note)
 			meta.Outcome = outcome
 			if err := forcedAgentFailure(ctx, in, agentID, failed, reply); err != nil {
 				return "", meta, nil, err

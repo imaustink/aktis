@@ -207,6 +207,15 @@ type Request struct {
 	// suppressWriteCredentials. It can only restrict.
 	ReadOnly bool `json:"readOnly,omitempty"`
 
+	// ExpiredProviders are providers whose stored credential a run launched
+	// with it just reported as dead (the runtime's `*_auth_expired` failure
+	// codes, docs/adr/0027 §3). Each is dropped before it is looked up, so the
+	// lookup finds nothing and a fresh link starts: the turn ends link-required
+	// and is resumed once the human links, rather than relaunching on a
+	// credential that will fail the same way. Never applied to a delegated
+	// (webhook sender's) credential, which this turn may not prompt for.
+	ExpiredProviders []string `json:"expiredProviders,omitempty"`
+
 	// DefaultIdentity / AllowedIdentities are the Agent's identity mode
 	// declarations, and IdentityOverride the matched EventTrigger's
 	// target.identity (docs/adr/0049). See ResolveMode. The override is
@@ -718,6 +727,17 @@ func (s *Service) authorize(ctx context.Context, req Request, mode launchMode) (
 		delegated := !req.Identity.PerUser && req.Identity.DelegatedSubject != "" && !RuntimeProviders[step.name] && !step.principalOnly
 		if delegated {
 			credentialSubject = req.Identity.DelegatedSubject
+		}
+
+		if !delegated && !step.principalOnly && containsString(req.ExpiredProviders, step.name) {
+			// Best-effort: a failed drop leaves the dead credential to be
+			// found below and relaunched on, which fails the run again with
+			// the same code rather than hiding it.
+			if err := s.deps.Links.Invalidate(ctx, step.name, credentialSubject); err != nil {
+				log.Printf("[authorization] could not drop the expired %s credential for %s: %v", step.name, credentialSubject, err)
+			} else {
+				log.Printf("[authorization] dropped the expired %s credential for %s; starting a new link", step.name, credentialSubject)
+			}
 		}
 
 		token, err := s.deps.Links.Token(ctx, step.name, credentialSubject)

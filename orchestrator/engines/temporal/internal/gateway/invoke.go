@@ -214,6 +214,15 @@ type invokeRecord struct {
 	// the bridged workflow. Distinct from Result, which stays the reply.
 	// integration-gateway copies it into the run-completion event.
 	Outcome json.RawMessage `json:"outcome,omitempty"`
+	// IdentityLinkPending / IdentityLink: a "succeeded" turn whose Result is
+	// a "link your account" prompt, not finished work, and what that link is
+	// keyed on (workflows.TurnMeta.IdentityLink). integration-gateway posts
+	// the prompt, waits on its own store for that (provider, subject), and
+	// re-submits the event once it lands (runs.EventRunWorkflow). Without
+	// them a webhook turn that parked on a link ended with the prompt as its
+	// result, and nothing resumed it.
+	IdentityLinkPending bool                       `json:"identityLinkPending,omitempty"`
+	IdentityLink        *workflows.IdentityLinkRef `json:"identityLink,omitempty"`
 }
 
 const (
@@ -616,6 +625,11 @@ func (s *Server) handleInvokeStatus(c *gin.Context) {
 			ToolCalls:        result.PendingToolCalls,
 			RemoteControlUrl: result.Meta.RemoteControlUrl,
 			Outcome:          result.Meta.Outcome,
+			// A prompt is not finished work whether or not the caller can
+			// wait on the link: the gateway publishes no run completion for
+			// it. Resuming needs IdentityLink as well.
+			IdentityLinkPending: result.Meta.Path == "link-required",
+			IdentityLink:        result.Meta.IdentityLink,
 		})
 
 	case ctx.Err() != nil && c.Request.Context().Err() == nil, isTransportTimeoutOrCancel(err):

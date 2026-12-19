@@ -1,8 +1,8 @@
 import { runAgent } from "@aktis/agent-runtime";
 import { buildReply, configLine, observedCredentialEnv } from "./reply.js";
 import { isImmediate, readPacing } from "./pacing.js";
-import { parseFetches, parseToolCalls } from "./directives.js";
-import { callToolsViaShim, runFetches } from "./probes.js";
+import { parseClaudeCalls, parseFetches, parseToolCalls } from "./directives.js";
+import { callToolsViaShim, runClaudeCalls, runFetches } from "./probes.js";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -57,6 +57,7 @@ await runAgent(async (session) => {
     configLine(session),
     ...(await callToolsViaShim(session, parseToolCalls(turnText))),
     ...(await runFetches(parseFetches(turnText))),
+    ...(await runClaudeCalls(parseClaudeCalls(turnText))),
   ];
 
   return buildReply(session.goal, observed, { readOnly: session.readOnly, params: session.params }, extra);

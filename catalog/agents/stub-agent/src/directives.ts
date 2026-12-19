@@ -16,6 +16,15 @@
  *       runtime holding only a placeholder would. Reported on a
  *       `fetch <url>: <status> <body>` line, or `fetch <url>: error <message>`.
  *
+ *   [stub-claude <https-url>]
+ *       What the Claude CLI does with a Remote Control login: GETs <url>
+ *       through the egress proxy with `Authorization: Bearer <accessToken>`,
+ *       the access token read from the (placeholder) login file the controller
+ *       put in CLAUDE_LOGIN_CREDENTIALS_JSON. A 401 fails the run with the
+ *       code the claude-code runtime uses for a dead login,
+ *       `claude_remote_auth_expired`; anything else is reported on a
+ *       `claude <url>: <status> <body>` line.
+ *
  * Kept free of network code so the parsing is unit-testable.
  */
 
@@ -28,6 +37,10 @@ export interface FetchDirective {
   url: string;
   direct: boolean;
   auth: boolean;
+}
+
+export interface ClaudeDirective {
+  url: string;
 }
 
 const TOOL_CALL = /\[stub-tool-call\s+(\S+)\s+(\{.*?\})\s*\]/g;
@@ -55,6 +68,28 @@ export function parseFetches(text: string): FetchDirective[] {
     const flags = (m[2] ?? "").trim().split(/\s+/);
     return { url: m[1] as string, direct: flags.includes("direct"), auth: flags.includes("auth") };
   });
+}
+
+const CLAUDE = /\[stub-claude\s+(https:\/\/\S+?)\s*\]/g;
+
+/** Every `[stub-claude ...]` in `text`, in order. */
+export function parseClaudeCalls(text: string): ClaudeDirective[] {
+  return [...text.matchAll(CLAUDE)].map((m) => ({ url: m[1] as string }));
+}
+
+/**
+ * The access token in a Claude CLI login file (`{"claudeAiOauth":{"accessToken":...}}`),
+ * or "" when there is none.
+ */
+export function loginAccessToken(file: string | undefined): string {
+  if (!file) return "";
+  try {
+    const parsed = JSON.parse(file) as { claudeAiOauth?: { accessToken?: unknown } };
+    const token = parsed?.claudeAiOauth?.accessToken;
+    return typeof token === "string" ? token : "";
+  } catch {
+    return "";
+  }
 }
 
 /** One line, at most `max` characters: what a reply line may carry of a result. */

@@ -23,4 +23,10 @@ type InvocationRecord struct {
 	// Outcome is a forced agentRef run's structured outcome (docs/adr/0052 §2),
 	// already accepted by CheckOutcome.
 	Outcome map[string]any `json:"outcome,omitempty"`
+	// IdentityLinkPending / IdentityLink: Result is a "link your account"
+	// prompt; integration-gateway posts it, waits for the link and
+	// re-submits the event. Dropping them here ended a webhook run at the
+	// prompt with nothing resuming it.
+	IdentityLinkPending bool          `json:"identityLinkPending,omitempty"`
+	IdentityLink        *IdentityLink `json:"identityLink,omitempty"`
 }

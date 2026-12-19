@@ -487,6 +487,64 @@ describe("runClaudeTurnRemoteControlled (interactive)", () => {
     expect(result.failureDetail).toBe(notice);
   });
 
+  // Prod, 2026-12-19: an ai-review run's linked login had expired, the egress
+  // proxy answered 502, and the CLI retried for ~3 minutes and then recorded
+  // the error as its assistant text. The run SUCCEEDED with that as the review.
+  it("treats a completed turn whose output is an 'API Error: 5xx' as a failure, not an auth error", async () => {
+    const notice =
+      "API Error: 502 aktis egress proxy: no credential for api.anthropic.com: claudeOAuth identityProvider claude-remote: " +
+      "the linked login has expired and the gateway could not renew it: gateway answered 503. This is a server-side issue, " +
+      "usually temporary — try again in a moment. If it persists, check https://status.claude.com.";
+    const result = await runClaudeTurnRemoteControlled("review the thing", {
+      cwd,
+      env: env({ FAKE_ASSISTANT_TEXT: notice }),
+      settings: {},
+      runId: "run-api-502",
+      pollIntervalMs: 20,
+      maxWaitMs: 5000,
+    });
+
+    expect(result.failed).toBe(true);
+    expect(result.authError).toBe(false);
+    expect(result.finalMessage).toBeNull();
+    expect(result.failureDetail).toBe(notice);
+  });
+
+  // What the CLI writes once the proxy answers an expired linked login with a
+  // 401: longer than the credential-notice bound, because it carries the body.
+  it("treats a long 'API Error: 401' turn as an auth failure", async () => {
+    const notice =
+      'Please run /login · API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired. ' +
+      'Link your Claude account again (aktis egress proxy: the gateway could not renew the linked login)"}}';
+    const result = await runClaudeTurnRemoteControlled("review the thing", {
+      cwd,
+      env: env({ FAKE_ASSISTANT_TEXT: notice }),
+      settings: {},
+      runId: "run-api-401",
+      pollIntervalMs: 20,
+      maxWaitMs: 5000,
+    });
+
+    expect(result.failed).toBe(true);
+    expect(result.authError).toBe(true);
+    expect(result.finalMessage).toBeNull();
+  });
+
+  it("does not mistake a review that quotes an API error for a failure", async () => {
+    const summary = "Reviewed the diff. The retry loop now surfaces API Error: 502 to the caller instead of swallowing it.";
+    const result = await runClaudeTurnRemoteControlled("review the thing", {
+      cwd,
+      env: env({ FAKE_ASSISTANT_TEXT: summary }),
+      settings: {},
+      runId: "run-quotes-api-error",
+      pollIntervalMs: 20,
+      maxWaitMs: 5000,
+    });
+
+    expect(result.failed).toBe(false);
+    expect(result.finalMessage).toBe(summary);
+  });
+
   it("does not mistake a long summary that merely mentions credentials for an auth failure", async () => {
     const summary = `Reviewed the diff. ${"The auth handling looks correct; note the invalid API key branch is untested. ".repeat(4)}`;
     const result = await runClaudeTurnRemoteControlled("review the thing", {

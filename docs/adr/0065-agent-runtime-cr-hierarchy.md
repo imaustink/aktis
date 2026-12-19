@@ -408,8 +408,13 @@ Where the implementation refines or departs from the bullets above:
     forced refresh produced forces nothing more. A login the gateway cannot renew
     (refresh failed, or `GATEWAY_CLAUDE_CREDENTIAL_REFRESH=false`) and that
     has expired is refused, not served stale: the gateway answers 503 and
-    the proxy fails the request (and the CLI's own refresh) with a 502
-    naming why, as for any credential it can't get. The pod no longer writes logins
+    the proxy answers the run the way Anthropic answers an expired token, a
+    401 `authentication_error` (and `invalid_grant` to the CLI's own
+    refresh), naming why. Only the human linking again fixes it, so the CLI
+    must stop and report a logged-out session, which the runtime turns into
+    an auth failure that asks for a link; a 502 made it retry for minutes
+    and then return the error as a successful turn. Other credentials the
+    proxy can't get stay a 502. The pod no longer writes logins
     back; the old `/claude-auth/api/refresh` route stays only for runs
     launched before the upgrade, behind integration-gateway
     `claudeAuth.acceptLegacyRefresh`, and goes in the next release. A static login

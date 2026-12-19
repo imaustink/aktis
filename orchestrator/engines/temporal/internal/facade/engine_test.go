@@ -185,6 +185,15 @@ func TestEnginePassesASucceededRecordsOutcomeThroughAsRunOutcome(t *testing.T) {
 	require.Empty(t, out.RunOutcome)
 }
 
+func TestEnginePassesAPendingLinkThrough(t *testing.T) {
+	link := map[string]any{"provider": "claude-remote", "subject": "github:octocat"}
+	g := newFakeGateway(t, rec("succeeded", map[string]any{"result": "link it", "identityLinkPending": true, "identityLink": link}))
+	out, err := g.engine().Invoke(context.Background(), turn("x"))
+	require.NoError(t, err)
+	require.True(t, out.IdentityLinkPending)
+	require.Equal(t, &IdentityLink{Provider: "claude-remote", Subject: "github:octocat"}, out.IdentityLink)
+}
+
 // Start is the accept and nothing after it: one POST, no poll.
 func TestEngineStartReturnsTheEngineIDWithoutPolling(t *testing.T) {
 	g := newFakeGateway(t, ok("ok"))

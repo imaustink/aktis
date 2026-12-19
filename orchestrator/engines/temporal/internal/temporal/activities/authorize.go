@@ -39,6 +39,9 @@ type AuthorizeInput struct {
 	TargetRepository string `json:"targetRepository,omitempty"`
 	// ReadOnly withholds write-capable credentials; see authz.Request.ReadOnly.
 	ReadOnly bool `json:"readOnly,omitempty"`
+	// ExpiredProviders are dropped and linked afresh; see
+	// authz.Request.ExpiredProviders.
+	ExpiredProviders []string `json:"expiredProviders,omitempty"`
 
 	// DefaultIdentity / AllowedIdentities are the Agent's, IdentityOverride
 	// the matched trigger's (docs/adr/0049); see authz.ResolveMode.
@@ -90,6 +93,7 @@ func (in AuthorizeInput) request() authz.Request {
 		Pending:             in.Pending,
 		TargetRepository:    in.TargetRepository,
 		ReadOnly:            in.ReadOnly,
+		ExpiredProviders:    in.ExpiredProviders,
 		DefaultIdentity:     in.DefaultIdentity,
 		AllowedIdentities:   in.AllowedIdentities,
 		IdentityOverride:    in.IdentityOverride,

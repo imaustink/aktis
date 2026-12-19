@@ -160,7 +160,20 @@ func authorizeAgent(
 	agent catalog.AgentDescriptor,
 	pending *authz.PendingLink,
 ) (authz.Verdict, audit.Launch, error) {
-	if workflow.GetVersion(ctx, versionIdentityModePreflight, workflow.DefaultVersion, 1) == workflow.DefaultVersion &&
+	return authorizeAgentWith(ctx, actx, in, agent, pending, nil)
+}
+
+// authorizeAgentWith is authorizeAgent with providers whose stored credential
+// a run just reported dead (authz.Request.ExpiredProviders).
+func authorizeAgentWith(
+	ctx workflow.Context,
+	actx workflow.Context,
+	in TurnInput,
+	agent catalog.AgentDescriptor,
+	pending *authz.PendingLink,
+	expired []string,
+) (authz.Verdict, audit.Launch, error) {
+	if len(expired) == 0 && workflow.GetVersion(ctx, versionIdentityModePreflight, workflow.DefaultVersion, 1) == workflow.DefaultVersion &&
 		len(agent.IdentityProviders) == 0 {
 		return authz.Verdict{Kind: authz.KindAuthorized}, audit.Launch{}, nil
 	}
@@ -193,7 +206,8 @@ func authorizeAgent(
 		TargetRepository: in.TargetRepository,
 		// Withholds the run's write-capable credential (ADR 0048); see
 		// authz.suppressWriteCredentials.
-		ReadOnly: in.ReadOnly,
+		ReadOnly:         in.ReadOnly,
+		ExpiredProviders: expired,
 		// docs/adr/0049: the Agent's identity mode, and the trigger's
 		// override from the signed dispatch assertion.
 		DefaultIdentity:   agent.DefaultIdentity,

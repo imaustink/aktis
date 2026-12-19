@@ -570,7 +570,10 @@ func (s *Server) engineRecord(ctx context.Context, id, engineID string) (Invocat
 // only once it passes CheckOutcome; the engine already reports one only for
 // a forced agentRef turn (docs/adr/0052 §2).
 func recordFromOutcome(id string, outcome TurnOutcome) InvocationRecord {
-	record := InvocationRecord{ID: id, Status: "succeeded", Result: outcome.Result}
+	record := InvocationRecord{
+		ID: id, Status: "succeeded", Result: outcome.Result,
+		IdentityLinkPending: outcome.IdentityLinkPending, IdentityLink: outcome.IdentityLink,
+	}
 	if outcome.Error != "" {
 		return InvocationRecord{ID: id, Status: "failed", Error: outcome.Error}
 	}
