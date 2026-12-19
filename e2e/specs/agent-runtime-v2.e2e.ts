@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { requireLocalClusterContext } from "../support/guard.js";
-import { claimRuns, cleanupAgentRunsSince, kubectl, kubectlApplyStdin, kubectlJson, runsMark, waitFor } from "../support/k8s.js";
 import { seedAllClaudeCredentials } from "../support/credential-store.js";
+import { claimRuns, cleanupAgentRunsSince, kubectl, kubectlApplyStdin, kubectlJson, runsMark, waitFor } from "../support/k8s.js";
 import {
   applyEventTrigger,
   deleteEventFixtures,
@@ -42,6 +42,13 @@ requireLocalClusterContext();
  */
 
 const FIXTURE = "agent-runtime-v2";
+/**
+ * The identity a sender-less source (generic-hmac here) runs as. The stub-agent
+ * runtime declares the claude and claude-remote identity providers, so a run
+ * launches only once that subject holds both; seeding them here keeps this
+ * file from depending on another file having seeded them first.
+ */
+const SHARED_SUBJECT = "client-integration-gateway";
 const ID = runSuffix();
 const SERVER = `e2e-v2-mcp-${ID}`;
 const RUNTIME = "stub-agent"; // the chart's byo AgentRuntime for the stub
@@ -128,13 +135,10 @@ describe("ADR 0065: Agent -> AgentRevision -> a bridged byo run with tools over 
   let startedAt: Date;
 
   beforeAll(async () => {
+    await seedAllClaudeCredentials(SHARED_SUBJECT);
     startedAt = await runsMark();
     // Every run this file starts restates the ID in its goal.
     claimRuns({ kind: "goal", includes: ID });
-    // Event-launched runs act as the gateway's shared subject, and the stub
-    // declares the Claude providers; seeded here rather than inherited from
-    // whichever event spec happened to run earlier in the same cluster.
-    await seedAllClaudeCredentials("client-integration-gateway");
     await kubectlApplyStdin(JSON.stringify(mcpServer));
     await kubectlApplyStdin(JSON.stringify(agent(AGENT, ["echo", "whoami"], ["whoami"])));
     await kubectlApplyStdin(JSON.stringify(agent(DENY_AGENT, ["echo", "boom"])));
