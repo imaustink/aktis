@@ -1,0 +1,53 @@
+# In-cluster stand-in for the OpenAI API (e2e/fakes/openai).
+#
+# The engine's planner, gates and selectors, catalog-sync, corpus-sync and the
+# orchestrator's caller-tool index all reach "OpenAI" here, through the
+# OPENAI_BASE_URL seam every one of them already has (values-e2e.yaml). The
+# suite then needs no key, costs nothing, and decides the same way every run.
+#
+# Its image is built by up.sh (fake-openai:e2e), not pulled: it carries the
+# embedding model, so the pod never reaches the network.
+#
+# MODE is replaced at apply time: `replay` normally, `record` under
+# e2e/scripts/record-openai.sh, which also creates fake-openai-upstream with a
+# real key. Only this pod mounts that Secret; the stack never sees the key.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-openai
+  labels: { app: fake-openai, e2e: "true" }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: fake-openai }
+  template:
+    metadata:
+      labels: { app: fake-openai, e2e: "true" }
+    spec:
+      containers:
+        - name: server
+          image: fake-openai:e2e
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 8080, name: http }]
+          env:
+            - name: FAKE_OPENAI_MODE
+              value: "REPLACED_MODE"
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef: { name: fake-openai-upstream, key: OPENAI_API_KEY, optional: true }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 1
+            periodSeconds: 1
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 768Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-openai
+  labels: { app: fake-openai, e2e: "true" }
+spec:
+  selector: { app: fake-openai }
+  ports: [{ port: 80, targetPort: http, name: http }]

@@ -13,9 +13,10 @@
 #
 # EVERY secret value referenced here is a throwaway generated at bring-up time
 # by `e2e/scripts/bootstrap-secrets.sh`. Nothing in this file is a real
-# credential, and none of it is shared with any other environment. The one
-# genuinely real key the stack needs (OPENAI_API_KEY, for the orchestrator's
-# planner) is created out-of-band by a human — see that script.
+# credential, and none of it is shared with any other environment. That
+# includes OPENAI_API_KEY: every OpenAI call goes to the in-cluster stand-in
+# (e2e/fakes/openai, `llm.baseURL` and friends below), so the suite needs no
+# real key at all.
 
 temporal-engine:
   # Conversations idle out after 30 minutes here, not the default 7 days:
@@ -55,6 +56,10 @@ temporal-engine:
     apiUrl: "http://fake-github.controller-agent.svc.cluster.local"
     defaultOwner: e2e-org
   llm:
+    # The in-cluster OpenAI stand-in (e2e/fakes/openai): the planner, its
+    # gates and the catalog/corpus embeddings never reach the real API, so the
+    # suite needs no key and decides the same way every run.
+    baseURL: "http://fake-openai.controller-agent.svc.cluster.local/v1"
     # The subchart's own default (`agent-controller-agent-orchestrator`)
     # assumes the `agent-orchestrator` subchart at its OWN release-name-derived
     # secret name, but that subchart sets `fullnameOverride: agent-orchestrator`
@@ -324,6 +329,11 @@ integration-gateway:
     existingSecret: e2e-integration-gateway-secrets
 
 agent-orchestrator:
+  # Caller-tool embeddings (callertools) go to the OpenAI stand-in too; the
+  # chart has no value for the endpoint, so it is plain env.
+  extraEnv:
+    - name: OPENAI_BASE_URL
+      value: "http://fake-openai.controller-agent.svc.cluster.local/v1"
   # The orchestrator's client of the identity-link API: records each verified
   # chat user's email for the Connections page (docs/adr/0046).
   identityLink:
@@ -408,6 +418,8 @@ connection-broker:
     gdrive: "http://fake-gdrive.controller-agent.svc.cluster.local"
     jazzhr: "http://fake-jazzhr.controller-agent.svc.cluster.local"
   embeddings:
+    # corpus-sync embeds through the OpenAI stand-in (e2e/fakes/openai).
+    baseURL: "http://fake-openai.controller-agent.svc.cluster.local/v1"
     # The key name the orchestrator's secret actually uses. Getting this wrong
     # is not a runtime error — the Pod never starts, with
     # CreateContainerConfigError and a message naming the key, which is at

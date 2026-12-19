@@ -34,6 +34,35 @@ data:
     // ring buffer would silently drop the very request an assertion wants.
     const requests = [];
 
+    // A count of recorded requests that /_e2e/reset never lowers, and the
+    // long-polls waiting on it: GET /_e2e/changes?after=N&wait=MS answers as
+    // soon as anything is recorded past N, so the harness's waits wake on the
+    // event instead of polling for it (e2e/support/changes.ts).
+    let recorded = 0;
+    const waiting = new Set();
+    function record(entry) {
+      requests.push(entry);
+      recorded++;
+      for (const wake of [...waiting]) wake();
+    }
+    function changes(url, res) {
+      const after = Number(url.searchParams.get("after") ?? 0);
+      const wait = Math.min(Number(url.searchParams.get("wait") ?? 0), 50000);
+      if (recorded > after || wait <= 0) return json(res, 200, { seq: recorded });
+      let timer;
+      const wake = () => {
+        clearTimeout(timer);
+        waiting.delete(wake);
+        json(res, 200, { seq: recorded });
+      };
+      timer = setTimeout(wake, wait);
+      waiting.add(wake);
+      res.on("close", () => {
+        clearTimeout(timer);
+        waiting.delete(wake);
+      });
+    }
+
     const PAGE_MARKER = "E2E-FAKE-SINK-PAGE-7f3c";
     const PAGE = `<!doctype html><html><head><title>e2e fake-sink page</title></head>` +
       `<body><main><h1>e2e fake-sink page</h1><p>${PAGE_MARKER}: if you can read this, ` +
@@ -54,11 +83,12 @@ data:
         // own probes never look like traffic the system sent.
         if (url.pathname === "/") return json(res, 200, { ok: true });
         if (url.pathname === "/_e2e/requests") return json(res, 200, requests);
+        if (url.pathname === "/_e2e/changes") return changes(url, res);
         if (url.pathname === "/_e2e/reset") { requests.length = 0; return json(res, 200, { ok: true }); }
 
         const headers = {};
         for (const [k, v] of Object.entries(req.headers)) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v);
-        requests.push({
+        record({
           method: req.method,
           path: url.pathname,
           query: url.search,

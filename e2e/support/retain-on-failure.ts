@@ -26,7 +26,8 @@
  * cleanup.
  */
 
-import { afterEach, type TestContext } from "vitest";
+import { afterAll, afterEach, type TestContext } from "vitest";
+import { stopChangeFeed } from "./changes.js";
 
 let sawFailure = false;
 
@@ -51,3 +52,7 @@ afterEach((ctx: TestContext) => {
   // test that fails inside its own hooks still lands here as "fail".
   if (ctx.task.result?.state === "fail") sawFailure = true;
 });
+
+// The change feed's watches belong to the file that started them (support/
+// changes.ts); a later file's first cluster call starts its own.
+afterAll(() => stopChangeFeed());

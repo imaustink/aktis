@@ -9,11 +9,11 @@
 # (docs/local-cluster.md). Re-running regenerates them, which is fine: the stack reads them at
 # pod start, so a `helm upgrade`/rollout picks up new values.
 #
-# The deliberate exception is OPENAI_API_KEY. The orchestrator's planner makes
-# real model calls, so no generated value works — and copying it out of a live
-# cluster to get one would be exfiltrating a production credential into a dev
-# environment. This script refuses to do that and tells you the command to run
-# yourself instead.
+# That includes OPENAI_API_KEY: the stack talks to the in-cluster OpenAI
+# stand-in (e2e/fakes/openai), which ignores it. The one real key, used only
+# to RECORD the stand-in's sample data, lives in its own Secret that only
+# fake-openai mounts (e2e/scripts/record-openai.sh creates it from your
+# environment, never from a live cluster).
 
 set -euo pipefail
 
@@ -192,25 +192,20 @@ fi
 echo "  ✓ fake-https-echo-tls + e2e-egress-upstream-ca"
 
 echo ""
+# The stack's OPENAI_API_KEY is a placeholder: every OpenAI call goes to
+# fake-openai (values-e2e.yaml). Created once and then only patched, so a
+# cluster that predates the stand-in keeps whatever it had.
 if kubectl -n "$NS" get secret agent-orchestrator-secrets >/dev/null 2>&1; then
-  # PATCH, not replace: this secret holds a real OPENAI_API_KEY that this
-  # script must never overwrite. Only the identity-link token is added.
   kubectl -n "$NS" patch secret agent-orchestrator-secrets \
     -p "{\"stringData\":{\"IDENTITY_LINK_GATEWAY_TOKEN\":\"$IDENTITY_LINK_TOKEN\",\"AGENT_SENDER_ASSERTION_SECRET\":\"$SENDER_ASSERTION_SECRET\"}}" >/dev/null
-  echo "  ✓ agent-orchestrator-secrets exists (OPENAI_API_KEY untouched; added IDENTITY_LINK_GATEWAY_TOKEN + AGENT_SENDER_ASSERTION_SECRET)"
+  echo "  ✓ agent-orchestrator-secrets (patched IDENTITY_LINK_GATEWAY_TOKEN + AGENT_SENDER_ASSERTION_SECRET)"
 else
-  cat >&2 <<EOF
-✗ agent-orchestrator-secrets is MISSING and this script will not create it.
-
-  It needs a REAL OPENAI_API_KEY -- the orchestrator's planner/selector makes
-  actual model calls, so no generated value will work. Create it yourself:
-
-    kubectl -n $NS create secret generic agent-orchestrator-secrets \\
-      --from-literal=OPENAI_API_KEY=<your-key> \\
-      --from-literal=AGENT_CALLBACK_SECRET="\$(openssl rand -hex 32)"
-
-EOF
-  exit 1
+  kubectl -n "$NS" create secret generic agent-orchestrator-secrets \
+    --from-literal=OPENAI_API_KEY="e2e-fake-openai" \
+    --from-literal=AGENT_CALLBACK_SECRET="$(openssl rand -hex 32)" \
+    --from-literal=IDENTITY_LINK_GATEWAY_TOKEN="$IDENTITY_LINK_TOKEN" \
+    --from-literal=AGENT_SENDER_ASSERTION_SECRET="$SENDER_ASSERTION_SECRET" >/dev/null
+  echo "  ✓ agent-orchestrator-secrets (OPENAI_API_KEY is a placeholder; fake-openai answers)"
 fi
 
 echo ""
