@@ -806,6 +806,8 @@ func TestForcedBridgedAgentAuthExpiryAsksForALinkInsteadOfFailing(t *testing.T) 
 	require.Equal(t, []string{"claude-remote"}, le.authorizeInputs[1].ExpiredProviders,
 		"the second pre-flight must drop the login the run reported dead, or it would hand the same one back")
 	require.True(t, le.authorizeInputs[1].ReadOnly, "the re-authorization keeps the turn read-only")
+	require.Equal(t, &workflows.IdentityLinkRef{Provider: "claude-remote", Subject: "github:octocat"}, result.Meta.IdentityLink,
+		"what integration-gateway waits on before it re-submits the event")
 }
 
 // Any other failure code fails the forced turn as before, with no second

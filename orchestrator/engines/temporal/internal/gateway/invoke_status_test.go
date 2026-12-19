@@ -21,6 +21,7 @@ import (
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 
+	"github.com/aktisai/orchestrator/engines/temporal/internal/temporal/workflows"
 	"github.com/aktisai/orchestrator/engines/temporal/internal/turnfailure"
 )
 
@@ -102,6 +103,43 @@ func TestHandleInvokeStatusReportsAnUnusableAnswerReadably(t *testing.T) {
 	require.Equal(t, turnfailure.MessageCutOff, body.Error)
 }
 
+// A turn parked on a link reports it as a link, with what the link is keyed
+// on: integration-gateway posts the prompt, waits on its own store for that
+// (provider, subject) and re-submits the event once it lands. Reported as a
+// plain result before, the prompt was posted as the run's result and the run
+// ended there (prod, 2026-12-19).
+func TestHandleInvokeStatusReportsAParkedTurnsPendingLink(t *testing.T) {
+	handle := &fakeUpdateHandle{
+		reply: "To continue, please link your Claude Remote Control account.",
+		path:  "link-required",
+		link:  &workflows.IdentityLinkRef{Provider: "claude-remote", Subject: "github:octocat"},
+	}
+	s := NewServer(&fakeTemporalClient{handle: handle}, "task-queue", nil)
+
+	rec := invokeStatusRequest(t, s, encodeInvocationID("conversation-abc", "6ba7b810-9dad-11d1-80b4-00c04fd430c8"))
+
+	require.Equal(t, 200, rec.Code)
+	require.JSONEq(t, `{
+		"id":"conversation-abc.6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+		"status":"succeeded",
+		"result":"To continue, please link your Claude Remote Control account.",
+		"path":"link-required",
+		"identityLinkPending":true,
+		"identityLink":{"provider":"claude-remote","subject":"github:octocat"}
+	}`, rec.Body.String())
+}
+
+// A finished turn reports no pending link.
+func TestHandleInvokeStatusFinishedTurnHasNoPendingLink(t *testing.T) {
+	handle := &fakeUpdateHandle{reply: "done", path: "agent-routed"}
+	s := NewServer(&fakeTemporalClient{handle: handle}, "task-queue", nil)
+
+	rec := invokeStatusRequest(t, s, encodeInvocationID("conversation-abc", "6ba7b810-9dad-11d1-80b4-00c04fd430c8"))
+
+	require.Equal(t, 200, rec.Code)
+	require.NotContains(t, rec.Body.String(), "identityLink")
+}
+
 // An id naming an update Temporal has never heard of (aged-out workflow, or a
 // caller-forged id) is a 404, distinct from a turn that ran and failed.
 func TestHandleInvokeStatusUnknownUpdateIs404(t *testing.T) {
@@ -147,7 +185,8 @@ func TestHandleInvokeStatusSucceededSurfacesTheLinkRequiredPath(t *testing.T) {
 		"id":"conversation-abc.6ba7b810-9dad-11d1-80b4-00c04fd430c8",
 		"status":"succeeded",
 		"result":"To continue, please link your GitHub account...",
-		"path":"link-required"
+		"path":"link-required",
+		"identityLinkPending":true
 	}`, rec.Body.String())
 }
 

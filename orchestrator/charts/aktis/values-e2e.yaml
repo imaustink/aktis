@@ -212,6 +212,7 @@ integration-gateway:
         "e2e-label-user":      {"subject": "e2e-static-label",      "roles": ["reader", "writer"]},
         "e2e-readonly-user":   {"subject": "e2e-static-readonly",   "roles": ["reader", "writer"]},
         "e2e-gh-trigger-user": {"subject": "e2e-static-gh-trigger", "roles": ["reader", "writer"]},
+        "e2e-relink-user":     {"subject": "e2e-static-relink",     "roles": ["reader", "writer"]},
         "e2e-filtering-user":  {"subject": "e2e-static-filtering",  "roles": ["reader", "writer"]},
         "e2e-resilience-user": {"subject": "e2e-static-resilience", "roles": ["reader", "writer"]}
       }

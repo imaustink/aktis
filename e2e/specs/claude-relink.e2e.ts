@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { requireLocalClusterContext } from "../support/guard.js";
 import { claudeCredentialSubjects, seedClaudeCredential, seedClaudeLogin } from "../support/credential-store.js";
-import { ANY_LINK_PROMPT } from "../support/chat.js";
 import { cleanupAgentRunsSince, claimRuns, kubectl, kubectlApplyStdin, kubectlJson, runsMark, waitFor } from "../support/k8s.js";
 import {
   STUB_REPLY_MARKER,
@@ -50,13 +49,16 @@ requireLocalClusterContext();
 
 const FIXTURE = "claude-relink";
 const ID = runSuffix();
-// This file's own sender, so github:<sender> is no other spec's subject.
-const SENDER = `e2e-relink-${ID}`;
+// This file's own sender (values-e2e.yaml githubIdentities, the allowlist a
+// webhook sender must be on), so github:<sender> is no other spec's subject.
+const SENDER = "e2e-relink-user";
 const SUBJECT = `github:${SENDER}`;
 const OWNER = "e2e-org";
 const REPO = "e2e-repo";
 const LABEL = `e2e-relink-${ID}`;
-const ISSUE = 91_000 + (Date.now() % 9_000);
+// One issue per attempt: a retry must not count the first attempt's comments.
+let attempt = 0;
+const nextIssue = () => 91_000 + (Date.now() % 8_000) + 997 * attempt++;
 const AGENT = `e2e-relink-${ID}`;
 const POLICY = `e2e-relink-${ID}`;
 const HOST = "fake-https-echo.controller-agent.svc.cluster.local";
@@ -66,6 +68,9 @@ const DEAD_TOKEN = `sk-ant-oat01-e2e-dead-${ID}`;
 const FRESH_TOKEN = `sk-ant-oat01-e2e-fresh-${ID}`;
 
 const label = { e2e: "true", "e2e.aktis.ai/event-fixture": FIXTURE };
+// chat.ts's ANY_LINK_PROMPT takes a one-word provider; this one is "Claude
+// Remote Control".
+const LINK_PROMPT = /link your [^\]]*?account/i;
 
 describe("an expired Claude login on a label-triggered run asks for a link and resumes", () => {
   let startedAt: Date;
@@ -75,11 +80,6 @@ describe("an expired Claude login on a label-triggered run asks for a link and r
     startedAt = await runsMark();
     claimRuns({ kind: "goal", includes: ID });
     secret = await githubWebhookSecret();
-
-    // stub-agent's runtime declares claude and claude-remote: the setup-token
-    // is fine, only the Remote Control login is dead.
-    await seedClaudeCredential(SUBJECT, "setup-token");
-    await seedClaudeLogin(SUBJECT, { accessToken: DEAD_TOKEN, expired: true });
 
     await applyManifest("fake-https-echo.yaml");
     await kubectl(["rollout", "status", "deploy/fake-https-echo", "--timeout=180s"]);
@@ -155,6 +155,12 @@ describe("an expired Claude login on a label-triggered run asks for a link and r
   });
 
   it("prompts on the issue, drops the dead login, and re-runs once a fresh one lands", async () => {
+    const ISSUE = nextIssue();
+    // stub-agent's runtime declares claude and claude-remote: the setup-token
+    // is fine, only the Remote Control login is dead. Seeded per attempt: a
+    // retry follows one that replaced it with a fresh login.
+    await seedClaudeCredential(SUBJECT, "setup-token");
+    await seedClaudeLogin(SUBJECT, { accessToken: DEAD_TOKEN, expired: true });
     const { status } = await withGateway((forward) =>
       postGithubDelivery(
         forward,
@@ -177,7 +183,7 @@ describe("an expired Claude login on a label-triggered run asks for a link and r
     // auth code, and the turn parks on a link prompt on the issue.
     const prompt = await waitFor(
       `the link prompt on issue #${ISSUE}`,
-      async () => (await issueActivity(OWNER, REPO, ISSUE)).comments.find((c) => ANY_LINK_PROMPT.test(c.text)),
+      async () => (await issueActivity(OWNER, REPO, ISSUE)).comments.find((c) => LINK_PROMPT.test(c.text)),
       // A Claude link waits on a PTY flow bounded at 30s, behind whatever else
       // the cluster is doing.
       { timeoutMs: 240_000, intervalMs: 1_000 },
@@ -185,7 +191,7 @@ describe("an expired Claude login on a label-triggered run asks for a link and r
     // Seeded straight away: the gateway waits only values-e2e.yaml's
     // resumeWaitMs for the link before calling it abandoned.
     await seedClaudeLogin(SUBJECT, { accessToken: FRESH_TOKEN });
-    expect(prompt.text).toMatch(/claude/i);
+    expect(prompt.text).toMatch(/Claude Remote Control/);
 
     const first = (await agentRunDetailsSince(startedAt)).filter((r) => r.agentRef === AGENT);
     expect(first.length, "the label launched the run that hit the dead login").toBeGreaterThanOrEqual(1);
@@ -211,6 +217,7 @@ describe("an expired Claude login on a label-triggered run asks for a link and r
     const comments = (await issueActivity(OWNER, REPO, ISSUE)).comments;
     expect(comments.filter((c) => c.text.includes(STUB_REPLY_MARKER))).toHaveLength(1);
     expect(comments.some((c) => /API Error: 50\d/.test(c.text))).toBe(false);
+    expect(comments.filter((c) => LINK_PROMPT.test(c.text)), "one prompt, then the resumed result").toHaveLength(1);
     expect(await claudeCredentialSubjects("login")).toContain(SUBJECT);
   });
 });

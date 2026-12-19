@@ -92,6 +92,20 @@ type TurnMeta struct {
 	// dispatched a forced agentRef (see ConversationWorkflow); a chat turn
 	// that happened to delegate never reports one.
 	Outcome json.RawMessage `json:"outcome,omitempty"`
+	// IdentityLink is what a link-required turn is waiting on: the provider
+	// and the subject its flow was started for (parkForLink). /invoke reports
+	// it as identityLink, which is what lets integration-gateway wait on its
+	// own token store and re-submit a webhook's event once the human links.
+	// Without it a parked webhook turn's prompt was posted as its result and
+	// the run ended there.
+	IdentityLink *IdentityLinkRef `json:"identityLink,omitempty"`
+}
+
+// IdentityLinkRef names a pending link: the provider and the subject its
+// credential will be stored under. Never a token.
+type IdentityLinkRef struct {
+	Provider string `json:"provider"`
+	Subject  string `json:"subject"`
 }
 
 // runAgentTurn is the ported agent loop: active agent → event trigger target →

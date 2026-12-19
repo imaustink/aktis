@@ -201,6 +201,7 @@ func parkForLink(state *ConversationState, in TurnInput, agent catalog.AgentDesc
 			SenderLogin: in.SenderLogin,
 		}
 		state.PendingIdentityLink = &anchor
+		meta.IdentityLink = &IdentityLinkRef{Provider: anchor.Provider, Subject: anchor.Subject}
 	}
 	return verdict.Message
 }
