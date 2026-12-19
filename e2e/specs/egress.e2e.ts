@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { requireLocalClusterContext } from "../support/guard.js";
+import { seedAllClaudeCredentials } from "../support/credential-store.js";
 import { claimRuns, cleanupAgentRunsSince, kubectl, kubectlApplyStdin, kubectlJson, runsMark, waitFor } from "../support/k8s.js";
 import {
   agentRunDetailsSince,
@@ -51,6 +52,13 @@ requireLocalClusterContext();
  */
 
 const FIXTURE = "egress";
+/**
+ * The identity a sender-less source (generic-hmac here) runs as. The stub-agent
+ * runtime declares the claude and claude-remote identity providers, so a run
+ * launches only once that subject holds both; seeding them here keeps this
+ * file from depending on another file having seeded them first.
+ */
+const SHARED_SUBJECT = "client-integration-gateway";
 const ID = runSuffix();
 const AGENT = `e2e-egress-${ID}`;
 const POLICY = `e2e-egress-${ID}`;
@@ -83,6 +91,7 @@ describe("ADR 0065 §5: agent pod egress through the proxy", () => {
   let apiOrigin = "";
 
   beforeAll(async () => {
+    await seedAllClaudeCredentials(SHARED_SUBJECT);
     startedAt = await runsMark();
     claimRuns({ kind: "goal", includes: ID });
 
