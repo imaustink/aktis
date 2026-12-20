@@ -82,9 +82,22 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.images) }}
     steps:
       - uses: actions/checkout@v5
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
-        with:
+      # Buildx setup pulls moby/buildkit, and the build pulls base images, both
+      # from Docker Hub with no login. Docker Hub sometimes refuses a runner
+      # outright (403 from auth.docker.io), and fail-fast then cancels every
+      # other image. Each gets one retry after a pause; a real build failure
+      # still fails, just one attempt later.
+      - id: buildx
+        uses: docker/setup-buildx-action@v3
+        continue-on-error: true
+      - if: steps.buildx.outcome == 'failure'
+        run: sleep 30
+      - if: steps.buildx.outcome == 'failure'
+        uses: docker/setup-buildx-action@v3
+      - id: build
+        uses: docker/build-push-action@v6
+        continue-on-error: true
+        with: &build
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           build-args: ${{ matrix.buildArgs }}
@@ -93,6 +106,11 @@ jobs:
           outputs: type=docker,dest=${{ runner.temp }}/image.tar
           cache-from: type=gha,scope=e2e-${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=e2e-${{ matrix.image }}
+      - if: steps.build.outcome == 'failure'
+        run: sleep 30
+      - if: steps.build.outcome == 'failure'
+        uses: docker/build-push-action@v6
+        with: *build
       - if: matrix.load
         uses: actions/upload-artifact@v4
         with:
