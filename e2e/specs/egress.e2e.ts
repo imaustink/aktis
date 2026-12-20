@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { requireLocalClusterContext } from "../support/guard.js";
+import { waitForAgentInCatalog } from "../support/qdrant.js";
 import { seedAllClaudeCredentials } from "../support/credential-store.js";
 import { claimRuns, cleanupAgentRunsSince, kubectl, kubectlApplyStdin, kubectlJson, runsMark, waitFor } from "../support/k8s.js";
 import {
@@ -161,6 +162,9 @@ describe("ADR 0065 §5: agent pod egress through the proxy", () => {
       },
       { timeoutMs: 120_000 },
     );
+    // Served is not yet resolvable: the turn reads the agent from the
+    // engine's catalog, which catalog-sync fills on its own schedule.
+    await waitForAgentInCatalog(AGENT);
     await applyEventTrigger(
       `e2e-egress-${ID}`,
       {
