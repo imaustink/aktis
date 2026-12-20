@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { requireLocalClusterContext } from "../support/guard.js";
+import { waitForAgentInCatalog } from "../support/qdrant.js";
 import { seedAllClaudeCredentials } from "../support/credential-store.js";
 import { claimRuns, cleanupAgentRunsSince, kubectl, kubectlApplyStdin, kubectlJson, runsMark, waitFor } from "../support/k8s.js";
 import {
@@ -118,8 +119,13 @@ interface Revision {
 
 const condition = (cs: Condition[] | undefined, type: string) => cs?.find((c) => c.type === type);
 
+let inCatalog: Promise<void> | undefined;
+
 /** Starts a run of AGENT through a forced trigger; returns its session id and invocation id. */
 async function startRun(kase: string, directive: string): Promise<{ sessionId: string; invocationId: string }> {
+  // Served is not yet resolvable: the turn reads the agent from the engine's
+  // catalog, which catalog-sync fills on its own schedule. Once per file.
+  await (inCatalog ??= waitForAgentInCatalog(AGENT));
   const r = await invokeEventOnceMatched(() =>
     webhookEnvelope("generic-hmac", { e2eRuntimeV2: ID, case: kase, directive }),
   );

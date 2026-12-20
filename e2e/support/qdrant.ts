@@ -186,3 +186,36 @@ export async function payloadNames(baseUrl: string, collection: string, limit = 
   const body = (await res.json()) as { result: { points: { payload?: { name?: string; id?: string } }[] } };
   return body.result.points.map((p) => p.payload?.name ?? p.payload?.id ?? "").filter((n) => n !== "");
 }
+
+/**
+ * Waits until the engine's catalog holds an Agent: the point the workflow
+ * reads when a forced agentRef turn resolves it (RetrievalActivities.
+ * ResolveAgent). The Agent's Ready condition and servingRevision say the
+ * controller compiled it, not that catalog-sync has embedded and indexed it,
+ * which it does asynchronously from a watch. A turn dispatched in between
+ * fails with "forced agent <id> does not exist or is not visible to this
+ * caller" (egress.e2e.ts on main, 2026-12-19, CI under load).
+ */
+export async function waitForAgentInCatalog(agentId: string, timeoutMs = 120_000): Promise<void> {
+  await waitFor(
+    `Agent ${agentId} in the engine's catalog (${COLLECTIONS.agents})`,
+    () =>
+      withQdrant(async (baseUrl) => {
+        const res = await fetchThrough({ baseUrl }, `/collections/${COLLECTIONS.agents}/points/scroll`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            limit: 1,
+            with_payload: false,
+            with_vector: false,
+            filter: { must: [{ key: "id", match: { value: agentId } }] },
+          }),
+        });
+        if (res.status === 404) return undefined; // the collection is not there yet
+        if (!res.ok) throw new Error(`e2e: qdrant scroll ${COLLECTIONS.agents} failed: ${res.status} ${await res.text()}`);
+        const body = (await res.json()) as { result: { points: unknown[] } };
+        return body.result.points.length > 0 ? true : undefined;
+      }),
+    { timeoutMs },
+  );
+}
